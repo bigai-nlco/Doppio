@@ -11,9 +11,9 @@ Start from [Basil](assets/basil.json) for the file structure. Draw the requested
 
 ## Format
 
-- Use exactly three root fields. Set `version` to 1, `name` to 1–28 letters, numbers, spaces or hyphens, and `layers` to an array of 3–48 objects in back-to-front order. Use no leading or trailing spaces. Reserve the built-in names Doppio and Night Roast.
+- Use exactly three root fields. Set `version` to 1, `name` to 1 to 28 letters, numbers, spaces or hyphens, and `layers` to an array of 3 to 48 objects in back-to-front order. Use no leading or trailing spaces. Reserve the built-in names Doppio and Night Roast.
 - Use an opaque `#RRGGBB` string for `fill`. Optional `stroke` uses the same format and requires a `width` from 0.25 to 6. Include `part` and `shape` on every layer.
-- Draw inside a 100 × 100 canvas with the origin at the upper left. Leave some margin for motion. An `ellipse` or `rect` takes `bounds` in the order left, top, width, height. The two dimensions must each be at least 0.25. A `rect` accepts a `radius` up to half the shorter side. A `polygon` takes `points`, an array of 3–32 [x, y] pairs.
+- Draw inside a 100 × 100 canvas with the origin at the upper left. Leave some margin for motion. An `ellipse` or `rect` takes `bounds` in the order left, top, width, height. The two dimensions must each be at least 0.25. A `rect` accepts a `radius` up to half the shorter side. A `polygon` takes `points`, an array of 3 to 32 [x, y] pairs.
 - An optional `states` array restricts visibility to a nonempty list of distinct state IDs. Available IDs are `idle`, `listening`, `thinking`, `working`, `speaking`, `review` and `paused`. Omitting the field includes all states. Every state needs a visible `shell`, `eye` and `mouth`.
 - Keep the JSON under 32 KiB and include only supported keys. The format is entirely self-contained.
 

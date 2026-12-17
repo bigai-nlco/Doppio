@@ -4,7 +4,6 @@ import json
 import math
 import os
 import time
-from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
@@ -279,13 +278,11 @@ class Metrics:
     def __init__(self, output, path="", *, context: Callable[[], tuple[int, int]] | None = None):
         self.output = output
         self.path = Path(path).expanduser() if path else None
-        self.recent = deque(maxlen=256)
         self.context = context
 
     def __call__(self, name, value=1):
         if name not in NAMES or type(value) not in (float, int) or not math.isfinite(value):
             return
-        self.recent.append((name, value))
         if name.endswith("_ms"):
             self.output(name, round(value, 2))
         if not self.path:

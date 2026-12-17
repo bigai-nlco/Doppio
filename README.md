@@ -20,11 +20,11 @@
 <p align="center">
   <a href="https://vimeo.com/1256066666">
     <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238682191-243244fa149332c0323db0ecc7f96d1adefb365990736958445d292998c2f09c-d_1280%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="Watch Introducing Doppio on Vimeo"><br>
-    <strong>Introducing Doppio</strong> · 1:00 · Vimeo
+    <strong>Introducing Doppio</strong>
   </a>
 </p>
 
-Doppio listens while it speaks and works in your apps. Ask it to find a control, annotate a window or edit a document. Halfway through a reply, say **“Wait, keep the title. Change only the second paragraph.”** Doppio stops speaking, keeps your correction and checks the current window before continuing.
+Doppio listens while it speaks and works in your apps. Ask it to find a control, annotate a window or edit a document. Halfway through a reply, say **Wait, keep the title. Change only the second paragraph.** Doppio stops speaking, keeps your correction and checks the current window before continuing.
 
 ## Usage gallery
 
@@ -81,13 +81,7 @@ Doppio listens while it speaks and works in your apps. Ask it to find a control,
 
 The **Swift app** handles capture, playback, overlays and desktop input. The **portable Python controller** calls four independent APIs for decisions, reasoning, transcription and speech synthesis. The two processes exchange typed messages over private pipes.
 
-![Doppio handling an interruption across screen capture, audio, model calls and desktop actions](assets/doppio-architecture.gif)
-
-<p align="center">
-  <a href="assets/doppio-architecture.png">Static diagram</a> ·
-  <a href="docs/architecture.md">System design</a> ·
-  <a href="docs/protocol.md">Session protocol</a>
-</p>
+See the [architecture](docs/architecture.md) and [session protocol](docs/protocol.md).
 
 | During a turn | What happens |
 |---|---|
@@ -146,9 +140,9 @@ decision:
 <details>
 <summary>Use a gateway, OpenRouter or a local GS1 decision server</summary>
 
-- **Reasoning gateway** — Set `reasoning.base_url` to the HTTPS base including any path prefix. Use the model alias and key for that gateway. It must support streaming Responses.
-- **OpenRouter** — Set `decision.base_url` to `https://openrouter.ai/api/v1`, `model` to `typesafe/jev-1.14` and `key_env` to `OPENROUTER_API_KEY`. Add that key to `.env`. Doppio uses the `/decisions` route on this host.
-- **Local GS1** — For a compatible text-only server, replace the whole `decision` block. Adjust the port and model alias to your server. Terra can still receive screen images.
+- **Reasoning gateway**: Set `reasoning.base_url` to the HTTPS base including any path prefix. Use the model alias and key for that gateway. It must support streaming Responses.
+- **OpenRouter**: Set `decision.base_url` to `https://openrouter.ai/api/v1`, `model` to `typesafe/jev-1.14` and `key_env` to `OPENROUTER_API_KEY`. Add that key to `.env`. Doppio uses the `/decisions` route on this host.
+- **Local GS1**: For a compatible text-only server, replace the whole `decision` block. Adjust the port and model alias to your server. Terra can still receive screen images.
 
 ```yaml
 decision:
@@ -175,7 +169,7 @@ make doctor && make run
   <img src="docs/assets/compact.png" width="138" alt="Compact companion">
 </p>
 
-Type **“Open Calculator”** and press Return. Then try **“Circle the clear button.”** Doppio asks for missing details. With control enabled, verified requests can replace content, send messages or change accounts without a second prompt. Only purchases, payments and administrator-level system changes require [Doppio confirmation](docs/safety.md#confirming-consequential-actions). For guidance only, turn off **Settings → Desktop → Run routine actions**.
+Type **Open Calculator** and press Return. Then try **Circle the clear button.** Doppio asks for missing details. With control enabled, verified requests can replace content, send messages or change account settings without a second prompt. Only purchases, payments and administrator-level system changes require [typed or spoken confirmation](docs/safety.md#confirming-consequential-actions). For guidance only, turn off **Settings → Desktop → Run routine actions**.
 
 An explicit request for one press ends after that press. For a requested result, Doppio can inspect a dialog and review the next step. In supported focused editors, it can select a unique visible passage from your instruction and check its formatting. If the editor cannot verify the range or style, Doppio stops.
 
@@ -222,7 +216,7 @@ make probe
 
 </details>
 
-Restart Doppio, enable **Speak** and click the microphone. Try **“Show your replies as captions.”** While it speaks, say **“Move them to the top left and make them larger.”**
+Restart Doppio, enable **Speak** and click the microphone. Try **Show your replies as captions.** While it speaks, say **Move them to the top left and make them larger.**
 
 ## Roadmap
 
@@ -235,7 +229,7 @@ Restart Doppio, enable **Speak** and click the microphone. Try **“Show your re
 
 ## Contribute
 
-**Help build Doppio.** We welcome pull requests that improve window targeting, test interruptions across devices and languages, add app integrations or measure latency.
+We welcome contributions to window targeting, interruption testing, app integrations and latency measurement.
 
 Start with the [developer guide](AGENTS.md). Run `make test-core` for Python and JavaScript or `make test-mac` for Swift. Use `make test-interaction` for offline controller and native input regressions. It builds a separate test executable and leaves the signed app untouched. See [testing with a pinned app](docs/deployment.md#permission-identity-during-development). For a bug report, include the app version, a reproducible step and what you expected to see. Leave out keys, private screenshots and conversation logs.
 

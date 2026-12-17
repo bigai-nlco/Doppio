@@ -24,7 +24,7 @@
   </a>
 </p>
 
-Doppio 在操作应用、回答问题的同时，仍能听到你的指令。你可以让它找按钮、在窗口上画标记，或直接修改文档。它说到一半，你也可以插话说 **“等一下，标题保留，只改第二段。”** Doppio 会停止播报，听完新的要求，再根据窗口里的最新内容继续操作。
+Doppio 操作应用或回答问题时，也会继续听取指令。你可以让它查找按钮、标注窗口或编辑文档。它播报时，你可以直接纠正，例如 **等一下，标题保留，只改第二段。** Doppio 会停止播报，并根据当前窗口继续处理。
 
 ## 使用演示
 
@@ -81,13 +81,7 @@ Doppio 在操作应用、回答问题的同时，仍能听到你的指令。你�
 
 **Swift 客户端**负责画面采集、音频播放、屏幕标注和桌面输入。**跨平台 Python 控制器**分别调用决策、推理、语音识别和语音合成四类 API。两个进程通过私有管道交换有明确类型的消息。
 
-![Doppio 如何在持续采集画面、处理语音和操作桌面时响应用户打断](assets/doppio-architecture.gif)
-
-<p align="center">
-  <a href="assets/doppio-architecture.png">静态架构图</a> ·
-  <a href="docs/architecture.md">系统设计</a> ·
-  <a href="docs/protocol.md">会话协议</a>
-</p>
+参阅[系统架构](docs/architecture.md)和[会话协议](docs/protocol.md)。
 
 | 环节 | 系统如何处理 |
 |---|---|
@@ -146,9 +140,9 @@ decision:
 <details>
 <summary>使用网关、OpenRouter 或本地部署的 GS1 决策服务</summary>
 
-- **推理网关** — 将 `reasoning.base_url` 设为包含必要路径前缀的 HTTPS 基础地址，使用网关提供的模型别名和密钥。网关需要支持流式 Responses 接口。
-- **OpenRouter** — 将 `decision.base_url` 设为 `https://openrouter.ai/api/v1`，`model` 设为 `typesafe/jev-1.14`，`key_env` 设为 `OPENROUTER_API_KEY`。在 `.env` 中补充同名密钥。Doppio 会对这个域名使用 `/decisions` 接口。
-- **本地 GS1** — 如果已部署兼容的纯文本决策服务，用下方配置替换整个 `decision` 段，并按实际情况修改端口和模型别名。Terra 仍可能收到屏幕图像。
+- **推理网关**: 将 `reasoning.base_url` 设为包含必要路径前缀的 HTTPS 基础地址，使用网关提供的模型别名和密钥。网关需要支持流式 Responses 接口。
+- **OpenRouter**: 将 `decision.base_url` 设为 `https://openrouter.ai/api/v1`，`model` 设为 `typesafe/jev-1.14`，`key_env` 设为 `OPENROUTER_API_KEY`。在 `.env` 中补充同名密钥。Doppio 会对这个域名使用 `/decisions` 接口。
+- **本地 GS1**: 如果已部署兼容的纯文本决策服务，用下方配置替换整个 `decision` 段，并按实际情况修改端口和模型别名。Terra 仍可能收到屏幕图像。
 
 ```yaml
 decision:
@@ -175,7 +169,7 @@ make doctor && make run
   <img src="docs/assets/compact.png" width="138" alt="紧凑模式">
 </p>
 
-在悬浮栏输入 **“打开计算器”** 并按回车，再试试 **“圈出清除按钮。”** 信息不足时，Doppio 会追问。启用控制后，Doppio 核实请求和目标即可替换内容、发送消息或更改账户设置，无需再次确认。只有购买、付款和需要管理员权限的系统更改才会触发 [Doppio 确认](docs/safety.md#confirming-consequential-actions)。如果只想看提示，可以关闭 **Settings → Desktop → Run routine actions**。
+在悬浮栏输入 **打开计算器** 并按回车，再试试 **圈出清除按钮。** 信息不足时，Doppio 会追问。启用控制后，Doppio 核实请求和目标即可替换内容、发送消息或更改账户设置，无需再次确认。只有购买、付款和需要管理员权限的系统更改才需要你用[文字或语音确认](docs/safety.md#confirming-consequential-actions)。如果只想看提示，可以关闭 **Settings → Desktop → Run routine actions**。
 
 如果你明确要求只按一次，Doppio 执行后就会停下。如果你指定的是目标，Doppio 可以检查弹出的对话框，再判断下一步。在受支持且已聚焦的编辑器里，它可以选中指令中提到、在可见区域内只出现一次的原文，并检查格式。编辑器无法验证选区或格式时，Doppio 会停止操作。
 
@@ -222,7 +216,7 @@ make probe
 
 </details>
 
-重启 Doppio，开启 **Speak** 并点击麦克风。试试 **“把你的回答显示成字幕。”** 趁它还在说话，接着说 **“移到左上角，再放大一点。”**
+重启 Doppio，开启 **Speak** 并点击麦克风。试试 **把你的回答显示成字幕。** 趁它还在说话，接着说 **移到左上角，再放大一点。**
 
 ## 路线图
 
@@ -235,7 +229,7 @@ make probe
 
 ## 参与贡献
 
-**欢迎一起开发 Doppio。** 你可以提交 Pull Request，帮助改进窗口定位、测试不同设备和语言下的语音打断、接入新应用，或提供可复现的延迟测量结果。
+欢迎提交改进窗口定位、语音打断测试、应用集成或延迟测量的 Pull Request。
 
 先阅读[开发指南](AGENTS.md)。用 `make test-core` 测试 Python 和 JavaScript，用 `make test-mac` 测试 Swift。用 `make test-interaction` 离线回归测试控制流程和原生输入。它会单独编译测试程序，保留已签名的应用。详见[保留已授权版本进行测试](docs/deployment.md#permission-identity-during-development)。反馈问题时，请说明应用版本、复现步骤和预期结果。请勿附上密钥、含隐私的截图或对话记录。
 

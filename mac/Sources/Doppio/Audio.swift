@@ -205,7 +205,6 @@ class Audio {
   var playbackPending: Bool { device?.playbackPending == true }
   var renderReport: Message { meter?.report ?? [:] }
 
-  var needsInputDevice: Bool { true }
   var hasMicrophone: Bool { AudioRoute.current().input != nil }
   var microphoneAuthorized: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
 

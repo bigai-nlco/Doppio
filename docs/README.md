@@ -1,10 +1,10 @@
-# Doppio documentation
+# Documentation
 
 [Quick start](../README.md#quick-start) · [中文快速开始](../README.zh-CN.md#快速开始) · [Development guide](../AGENTS.md)
 
 ## Use Doppio
 
-| Guide | What you’ll find |
+| Guide | Contents |
 |---|---|
 | [Mac companion](interface.md) | First launch, permission prompts, menu controls, keyboard shortcuts and avatars |
 | [Model services](models.md) | Keys, URLs, provider formats, Jev, GS1, Terra and speech configuration |
@@ -16,7 +16,7 @@
 
 ## Build and evaluate
 
-| Guide | What you’ll find |
+| Guide | Contents |
 |---|---|
 | [System architecture](architecture.md) · [Python backend](backend.md) | Process ownership, model routing, cancellation and extension points |
 | [Interaction protocol](protocol.md) · [Wire fixtures](../protocol/README.md) | Message schemas, epochs, freshness, receipts and compatibility tests |

@@ -16,7 +16,7 @@ In a private room, with explicit permission to use the microphone, choose the ch
 |---|---|
 | `make mic-meter` | Opens the default microphone and counts samples locally for five seconds. |
 | `make hardware` | Requests one synthesized phrase from the configured TTS service and measures simultaneous microphone input and playback locally. |
-| `.venv/bin/python -m benchmark.hardware --monitor path/to/clip.wav` | Plays a local 1–10 second, 24 kHz mono PCM16 WAV with the microphone open. |
+| `.venv/bin/python -m benchmark.hardware --monitor path/to/clip.wav` | Plays a local 1 to 10 second, 24 kHz mono PCM16 WAV with the microphone open. |
 
 These checks discard microphone samples. The monitor can measure mixer output. Only a listener can confirm what reached the speakers or headphones. For a provider-only check, `make speech` uses generated input and never opens a device.
 

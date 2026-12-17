@@ -2,7 +2,7 @@
 
 ## Development and release
 
-The Mac app targets macOS 14+. Use Xcode 16 or newer with a macOS SDK and uv with Python 3.13. The JavaScript tests also need Node 22+. The Python service itself supports 3.11–3.14. A binary is built for the host architecture. Test each architecture before advertising support.
+The Mac app targets macOS 14 or newer. Use Xcode 16 or newer with a macOS SDK, uv and Python 3.13. JavaScript tests need Node 22 or newer. The Python service supports Python 3.11 to 3.14. Builds target the host architecture. Test each architecture before advertising support.
 
 ```sh
 make setup

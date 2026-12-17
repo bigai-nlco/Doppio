@@ -402,12 +402,12 @@ import SwiftUI
       }
     }
     mic = microphone
-    if mic && audio.needsInputDevice && !audio.hasMicrophone {
+    if mic && !audio.hasMicrophone {
       mic = false
       status = "No microphone available. Connect one or use the keyboard."
       return
     }
-    if mic && audio.needsInputDevice && !audio.microphoneAuthorized {
+    if mic && !audio.microphoneAuthorized {
       let attempt = epoch
       audio.requestMicrophoneAccess { [weak self] granted in
         DispatchQueue.main.async {

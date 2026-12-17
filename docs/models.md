@@ -10,7 +10,7 @@
 
 After initial permission setup the standalone app creates the directory and a blank private YAML from the packaged template. Development setup preserves existing configuration. The active path is available from **Settings → Models → Config…**. Restart the app after edits. A Finder launch does not normally inherit exports from an interactive shell, so use files for that workflow.
 
-Each endpoint takes `model`, `base_url`, an optional `api_key` and optional `key_env`. The first nonempty value wins in this order — inline key, process variable, matching entry from the dotenv file. Use one literal `NAME=value` per line. Shell execution and interpolation are disabled. Keep private files readable only by the account running Doppio. Both files are ignored by Git. The release audit checks filenames and archive integrity. Do not add secrets to the examples or source.
+Each endpoint takes `model`, `base_url`, an optional `api_key` and optional `key_env`. The first nonempty value wins in this order: inline key, process variable, matching entry from the dotenv file. Use one literal `NAME=value` per line. Shell execution and interpolation are disabled. Keep private files readable only by the account running Doppio. Both files are ignored by Git. The release audit checks filenames and archive integrity. Do not add secrets to the examples or source.
 
 ```sh
 chmod 600 config/credentials.yaml .env
@@ -51,7 +51,7 @@ decision:
   images: true
 ```
 
-Images use unique asset references and the [TypeSafe image opt-in](https://docs.typesafe.ai/images). The transport converts frames outside the 280–1568 pixel range while retaining fractional coordinates. Extreme aspect ratios can be distorted. Benchmark those separately.
+Images use unique asset references and the [TypeSafe image opt-in](https://docs.typesafe.ai/images). The transport converts frames smaller than 280 pixels or larger than 1568 pixels while retaining fractional coordinates. Extreme aspect ratios can be distorted. Benchmark those separately.
 
 To use a [GS1 server](https://github.com/bigai-nlco/GS1/blob/main/docs/api.md), replace the entire decision mapping. Ensure the alias matches the deployed server and remove hosted key names. This changes only the decision service. Recalibrate it on representative decisions.
 

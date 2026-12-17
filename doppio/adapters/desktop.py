@@ -140,18 +140,21 @@ class NativeDesktop:
             future.cancel()
         self.pending.clear()
 
-    def reset(self) -> None:
-        self.revoke()
-        self.frame = None
-        self.shortcut_scope = None
-        self.windows = ()
-        self.image_seq = self._surface_seq = -1
-        self._last_change = (-1, None)
+    def _clear_controls(self) -> None:
         self.controls = []
+        self.shortcut_scope = None
         self.service = None
         self.editor = False
         self._labels_ready.clear()
         self._route_ready.clear()
+
+    def reset(self) -> None:
+        self.revoke()
+        self.frame = None
+        self.windows = ()
+        self.image_seq = self._surface_seq = -1
+        self._last_change = (-1, None)
+        self._clear_controls()
         self.changed.clear()
 
     def observe(self, msg: Observation) -> None:
@@ -171,8 +174,6 @@ class NativeDesktop:
             msg.foreground,
             msg.desktop_unavailable,
         )
-        if msg.image or msg.desktop_unavailable or not same:
-            self.shortcut_scope = None
         if msg.desktop_unavailable:
             # A display filter may be unavailable on an otherwise clear
             # Finder desktop. Never reuse old screen evidence in that state.
@@ -180,19 +181,11 @@ class NativeDesktop:
             if not same:
                 self._surface_seq = msg.seq
             self._last_change = (-1, None)
-            self.controls = []
-            self.service = None
-            self.editor = False
-            self._labels_ready.clear()
-            self._route_ready.clear()
+            self._clear_controls()
             image, captured = "", None
         elif msg.image:
             image, captured = msg.image, msg.captured_at_ns
-            self.controls = []
-            self.service = None
-            self.editor = False
-            self._labels_ready.clear()
-            self._route_ready.clear()
+            self._clear_controls()
             self.image_seq = msg.seq
             if not same:
                 self._surface_seq = msg.seq
@@ -203,6 +196,7 @@ class NativeDesktop:
             # survive any number of heartbeat publications, even before the action receipt.
             image, captured = prior.image, prior.captured_at_ns
         else:
+            self._clear_controls()
             raise ValueError("Missing first image for this surface")
         self.windows = tuple(msg.windows)
         if not same:
@@ -563,12 +557,7 @@ class NativeDesktop:
         try:
             if action["op"] in {"open", "search"}:
                 self.metric("active_service", int(self.service is not None))
-                self.controls = []
-                self.shortcut_scope = None
-                self.service = None
-                self.editor = False
-                self._labels_ready.clear()
-                self._route_ready.clear()
+                self._clear_controls()
             elif action["op"] == "press":
                 self.metric(
                     "in_place_button",

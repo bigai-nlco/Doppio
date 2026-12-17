@@ -3,9 +3,12 @@
 import asyncio
 import base64
 import io
+import json
 import time
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock
 
 from PIL import Image, ImageDraw
@@ -539,7 +542,9 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(desktop.controls, [self.second])
 
     def test_review_and_decision_signals_are_numeric_and_allowlisted(self):
-        metrics = Metrics(Mock())
+        folder = self.enterContext(TemporaryDirectory())
+        path = Path(folder) / "timing.jsonl"
+        metrics = Metrics(Mock(), path, context=lambda: (1, 1))
         for name in REVIEW_TIMINGS:
             Timing(event="timing", epoch=1, turn=1, name=name, ms=4)
         names = (
@@ -554,14 +559,21 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
                 "scan_wait_ms",
                 "intent_prefetch_ms",
                 "window_deferred",
+                "routing_refreshed",
+                "workspace_refreshed",
+                "window_ambiguous",
+                "text_match_failed",
+                "text_scope_failed",
+                "text_safety_failed",
+                "goal_compare",
             }
         )
         for name in names:
             metrics(name, 4)
             metrics(name, "content")
         metrics("unknown", 1)
-        self.assertCountEqual(metrics.recent, [(n, 4) for n in names])
-        records = [dict(epoch=1, turn=1, metric=n, value=x) for n, x in metrics.recent]
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertCountEqual([(r["metric"], r["value"]) for r in records], [(n, 4) for n in names])
         (row,) = summarize(records + records)
         self.assertEqual(row["review_open_count"], 2)
         self.assertEqual(row["review_clarify_count"], 2)
