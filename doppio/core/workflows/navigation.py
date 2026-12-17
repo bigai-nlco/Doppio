@@ -320,6 +320,13 @@ async def next_button(
         evidence["verify_outcome"] = True
         if state.get("pending_question"):
             evidence["pending_question"] = state["pending_question"]
+    effects = {
+        "inspect": "Ordinary step, inspect the new state",
+        "purchase": "Commit a purchase or payment",
+        "admin": "Privileged system change",
+    }
+    if not prompt:
+        effects["finish"] = "Final ordinary step"
     vote = await work.models.ask(
         evidence,
         {
@@ -333,14 +340,14 @@ async def next_button(
                 labels | {"plan": "No single clear ordinary button"},
             ),
             "after_press": question(
-                "Would the step finish the request or need inspection? A requested replacement "
-                "or reset is ordinary. Identify a purchase or administrator-level system change.",
-                {
-                    "finish": "Final ordinary step",
-                    "inspect": "Inspect after an ordinary step",
-                    "purchase": "Commit a purchase or payment",
-                    "admin": "Privileged system change",
-                },
+                (
+                    "What effect would pressing the proposed button have? Every ordinary step "
+                    "will be inspected, even a final one. "
+                    if prompt
+                    else "Would the step finish the request or need inspection? "
+                )
+                + "A requested replacement or reset is ordinary. Identify a purchase or administrator-level system change.",
+                effects,
             ),
         },
         frame.image if prompt else "",
@@ -351,7 +358,7 @@ async def next_button(
         # A restriction survives pre-dispatch reinspection and waits. No
         # authority, selected target or model answer survives with it.
         goal.restrict(vote["after_press"])
-    if not item or vote.get("after_press") not in {"finish", "inspect", "purchase", "admin"}:
+    if not item or vote.get("after_press") not in effects:
         return None
     plan = await button_plan(
         work, item, more=vote["after_press"] == "inspect", reviewed_frame=frame if prompt else None

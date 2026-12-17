@@ -1,6 +1,6 @@
 """Application-independent tools and optional typed integrations, scoped to the actual view."""
 
-from .actions import GUIDE_OPS, UI_OPS
+from .actions import GUIDE_OPS, UI_OPS, Action, Key
 
 APPLICATIONS = {
     "calculator": "com.apple.calculator",
@@ -92,3 +92,12 @@ EDITOR_KEYS = {
         ("Swap fill and stroke", "x", ("shift",)),
     ),
 }
+
+
+def editor_command(scope: str | None, action: Action) -> str | None:
+    """Only the finite local tool menu can supply this grounded description."""
+    if isinstance(action, Key):
+        for name, key, modifiers in EDITOR_KEYS.get(scope, ()):
+            if action.key == key and sorted(action.modifiers) == sorted(modifiers):
+                return name
+    return None

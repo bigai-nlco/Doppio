@@ -53,6 +53,8 @@ macOS decides whether the process has [Accessibility](https://support.apple.com/
 
 ## Exposure
 
+For an active outcome request the controller retains the original view for the duration of the turn. A visual reviewer can receive it alongside a fresh view of the same authorized surface to assess the result. These images stay out of telemetry. The comparison cannot authorize another input. Cross-window pairs are ineligible.
+
 [Window sharing](windows.md) starts on app launch once setup is complete and an eligible surface is available. The microphone waits for explicit activation. Choose **Pause Doppio** from the menu bar to stop screen capture and microphone input. A delayed permission refresh cannot undo a pause. Only one eligible window is streamed at once. The app can switch to a requested background window without giving it focus. The models may receive the names of up to 16 eligible applications or windows, numbered within each application. The window list excludes titles, URLs, native handles and document contents. A selected screenshot can still show them. Check the badge and pause before opening private content. A view-only session permits inspection and blocks desktop input and window activation.
 
 In a development run, raising a photo editor in the background left the coding client in front. One unintended frame went to the configured inference path before sharing stopped. No desktop input followed. For further live checks, start with an empty prompt, confirm the badge, then submit. The host checks the selected window at submission. It checks exact foreground ownership again before global input. This cannot infer which app the operator meant.

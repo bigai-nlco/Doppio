@@ -4,6 +4,8 @@ A voice request can spend time in speech detection, transcription, model calls, 
 
 ## What to measure
 
+Use `routing_refreshed` and `window_ambiguous` to distinguish a late control scan from an unresolved window. For exact text, `text_match_failed`, `text_safety_failed` and `text_scope_failed` precede any native input. Native range and style counters apply only if the controller issued the step. `selection_ms` includes failed reviews. `workspace_refreshed` records a new visual decision before any dispatch. `goal_compare` counts read-only comparisons. Check `goal_done`, the final application state and any subsequent questions separately.
+
 | Interval | Start | Finish |
 |---|---|---|
 | Voice response | End of speech | First audible reply or visible requested effect |

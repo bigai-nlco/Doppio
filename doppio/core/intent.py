@@ -158,12 +158,22 @@ async def classify(
         )
     if direct and "routing" in questions:
         direct.include(questions, text)
+        if direct.table and direct.table.editor:
+            context["foreground_editor"] = (
+                "One eligible text area in the current view. Focus needs a live check."
+            )
+        if direct.table and direct.table.scope:
+            context["foreground_workspace"] = direct.table.scope
         if direct.button:
             # This cue must survive a partial intent vote. The window resolver
             # may see only its own questions, without the shortcut choices.
             context["foreground_button"] = button_name(direct.button["label"])
     if windows:
-        windows.include(questions)
+        windows.include(
+            questions,
+            workspace=context.get("foreground_workspace"),
+            editor=bool(context.get("foreground_editor")),
+        )
         context.update(windows.routing_context())
     try:
         if len(routes) == 1 and source == "typed":

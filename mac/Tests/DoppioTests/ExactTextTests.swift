@@ -35,6 +35,27 @@ final class ExactTextTests: XCTestCase {
   let styleData: Message = ["op": "style_text", "style": "underline", "enabled": true]
   let span = FieldRevision.Span(start: 3, text: "Orbit")!
 
+  func testShortEditorWithoutVisibleRangeNeedsWholeDocumentGeometryAndOwner() throws {
+    let field = CGRect(x: 14, y: 22, width: 230, height: 120)
+    let window = CGRect(x: 0, y: 0, width: 250, height: 128)
+    let line = CGRect(x: 20, y: 26, width: 170, height: 20)
+    func inferred(_ count: Int?, _ box: CGRect?, owned: Bool = true) -> NSRange? {
+      EditorText.boundedRange(
+        total: count, field: field, window: window,
+        bounds: { range in
+          XCTAssertEqual(range, NSRange(location: 0, length: 8))
+          return box
+        }, owns: { _ in owned })
+    }
+    XCTAssertEqual(inferred(8, line), NSRange(location: 0, length: 8))
+    XCTAssertNil(inferred(8, line, owned: false))
+    XCTAssertNil(inferred(8, line.offsetBy(dx: -10, dy: 0)))
+    XCTAssertNil(inferred(8, line.offsetBy(dx: 0, dy: 92)))
+    XCTAssertNil(inferred(8, .zero))
+    XCTAssertNil(inferred(8, nil))
+    for size in [nil, 0, 2001, Int.max] { XCTAssertNil(inferred(size, line)) }
+  }
+
   func testBoundedRangeSourcesNeverReadHiddenValuesOrSplitGraphemes() throws {
     let value = "🌙 Orbit e\u{301}"
     let whole = NSRange(location: 0, length: value.utf16.count)
@@ -140,6 +161,8 @@ final class ExactTextTests: XCTestCase {
     }
     XCTAssertThrowsError(try ExactText.unique("Orbit", visible: "Orbit", start: 4, total: 9))
     XCTAssertThrowsError(try ExactText.unique("é", visible: "e\u{301}", start: 0, total: 2))
+    XCTAssertThrowsError(try ExactText.unique("👩", visible: "👩‍💻", start: 0, total: 5))
+    XCTAssertThrowsError(try ExactText.unique("\u{301}", visible: "e\u{301}", start: 0, total: 2))
     XCTAssertThrowsError(
       try ExactText.unique("Orbit", visible: "Orbit", start: Int.max, total: Int.max))
   }

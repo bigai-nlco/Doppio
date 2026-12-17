@@ -129,6 +129,9 @@ struct ExactText {
       let range = visible.range(of: literal, options: .literal, range: cursor..<visible.endIndex)
     {
       cursor = visible.index(after: range.lowerBound)
+      guard visible.indices.contains(range.lowerBound),
+        range.upperBound == visible.endIndex || visible.indices.contains(range.upperBound)
+      else { continue }
       let before =
         range.lowerBound == visible.startIndex
         ? start > 0 : word(visible[visible.index(before: range.lowerBound)])
@@ -297,9 +300,20 @@ struct FocusedEditor: RangeEditor {
     Accessibility.attribute(node, kAXNumberOfCharactersAttribute) as? Int
   }
 
-  private var visibleRange: NSRange? {
+  private func visibleRange(total: Int?) -> NSRange? {
     var range = CFRange()
-    guard let value = Accessibility.attribute(node, kAXVisibleCharacterRangeAttribute),
+    var result: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(
+      node, kAXVisibleCharacterRangeAttribute as CFString, &result)
+    if status == .attributeUnsupported || status == .noValue {
+      return EditorText.boundedRange(
+        total: total, field: BrowserFields.bounds(of: node), window: surface.bounds,
+        bounds: bounds,
+        owns: { point in
+          (try? DoubleClick.resolve(point, on: surface))?.belongs(to: node) == true
+        })
+    }
+    guard status == .success, let value = result,
       CFGetTypeID(value) == AXValueGetTypeID(),
       AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0,
       range.length > 0, range.location < Int.max - range.length
@@ -321,7 +335,7 @@ struct FocusedEditor: RangeEditor {
   func locate(_ literal: String, image: Data?) async throws -> NSRange {
     guard focused else { throw Failure("Text focus unavailable") }
     let total = count
-    let visible = visibleRange
+    let visible = visibleRange(total: total)
     if let range = visible, range.length <= 2000,
       let text = text(range, total: total, visible: visible)
     {
@@ -397,7 +411,7 @@ struct FocusedEditor: RangeEditor {
     else { throw Failure("Text focus unavailable") }
     let selected = selection
     let total = count
-    let visible = visibleRange
+    let visible = visibleRange(total: total)
     guard total.map({ NSMaxRange(span.range) <= $0 }) ?? true,
       EditorText.matches(
         span, read: text(span.range, total: total, visible: visible),

@@ -37,6 +37,12 @@ def may_have_more_steps(text: str) -> bool:
     return bool(_SEQUENCE.search(QUOTED.sub(" ", text)))
 
 
+def possible_joint_objects(text: str) -> bool:
+    """Only a coordinator can also join objects of one verb. A model must decide."""
+    links = _SEQUENCE.findall(QUOTED.sub(" ", text))
+    return bool(links) and all(link.casefold() == "and" for link in links)
+
+
 _SHORTCUT_HINT = re.compile(
     r"^(?:[a-z0-9]\s+(?:or|/|或)\s+[a-z0-9]|[⌘⌥⌃⇧]+[a-z0-9])\s+"
     r"|\s+\([⌘⌥⌃⇧]*[a-z0-9]\)$",

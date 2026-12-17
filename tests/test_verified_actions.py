@@ -1,10 +1,14 @@
 """Controller regressions use disposable views and the real independent policy review."""
 
 import asyncio
+import base64
+import io
 import time
 import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
+
+from PIL import Image, ImageDraw
 
 from benchmark.voice_monitor import summarize
 from doppio.adapters.desktop import NativeDesktop
@@ -36,7 +40,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         )
         self.models = AsyncMock()
         self.models.select.side_effect = self.review
-        self.models.ask.return_value = {"next_button": "b0", "after_press": "finish"}
+        self.models.ask.return_value = {"next_button": "b0", "after_press": "inspect"}
         self.models.reason.return_value = Plan(alternatives=[Finish(op="done")])
         self.votes = AsyncMock()
         self.votes.ask.side_effect = self.vote
@@ -85,10 +89,16 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.desktop.controls = [self.second] if before.seq == 1 else []
         return self.desktop.frame
 
-    def direct(self, scope):
+    def direct(self, scope, **evidence):
         direct = DirectChoices.snapshot(self.request, self.frame, {"chrome"}, [self.first])
         direct.collect(
-            dict(intent="command", routing="general", direct_target="button", direct_scope=scope)
+            dict(
+                intent="command",
+                routing="general",
+                direct_target="button",
+                direct_scope=scope,
+                **evidence,
+            )
         )
         return direct
 
@@ -106,11 +116,117 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.work.ui.reply.assert_not_called()
 
     async def test_2048_direct_result_continues_past_terminal_hint_and_verifies_board(self):
-        direct = self.direct("outcome")
+        direct = self.direct("outcome", button_goal="outcome")
         self.assertTrue(direct.outcome)
         await execute(self.work, self.request, "speech", "command", direct=direct)
         self.assert_outcome()
         self.assertEqual(self.models.reason.await_count, 1)
+
+    async def test_single_named_button_can_still_be_a_multi_step_outcome(self):
+        self.desktop.frame = self.frame = replace(self.frame, app="example.exporter")
+        self.first["label"] = "New Project"
+        self.request = "Create a new project"
+        self.second.update(label="Start Project", modal=False)
+        direct = DirectChoices.snapshot(self.request, self.frame, {"chrome"}, [self.first])
+        direct.collect(
+            dict(
+                intent="command",
+                routing="general",
+                direct_target="button",
+                direct_scope="single",
+                button_goal="outcome",
+            )
+        )
+        await execute(self.work, self.request, "typed", "command", direct=direct)
+        self.assert_outcome()
+
+    def test_button_without_explicit_stop_evidence_cannot_skip_review(self):
+        direct = self.direct("single")
+        self.assertIsNone(direct.action)
+        self.assertFalse(direct.outcome)
+        self.assertIsNone(self.direct("outcome").action)
+        self.assertIsNone(self.direct("outcome", button_goal="gesture").action)
+
+    @staticmethod
+    def screen(color):
+        output = io.BytesIO()
+        view = Image.new("RGB", (440, 300), "white")
+        ImageDraw.Draw(view).rectangle((120, 150, 280, 180), fill=color)
+        view.save(output, "PNG")
+        return base64.b64encode(output.getvalue()).decode()
+
+    async def test_completion_compares_original_and_final_without_planning_another_action(self):
+        self.desktop.frame = self.frame = replace(
+            self.frame, app="example.converter", image=self.screen("red")
+        )
+        self.first["label"] = "Convert"
+        self.request = "Convert this illustration"
+
+        def settle(before, **kwargs):
+            self.land(before)
+            self.desktop.frame = replace(
+                self.desktop.frame, image=self.screen("blue" if before.seq == 1 else "green")
+            )
+            if before.seq == 2:
+                self.desktop.controls = [self.first]
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = settle
+        self.models.ask.side_effect = [
+            {"next_button": "b0", "after_press": "inspect"},
+            {"completion": "complete", "safe": "allow"},
+        ]
+        await execute(
+            self.work,
+            self.request,
+            "typed",
+            "command",
+            direct=self.direct("outcome", button_goal="outcome"),
+        )
+        self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.models.reason.assert_not_called()
+        self.desktop.metric.assert_any_call("goal_done", 1)
+        evidence, questions, pair = self.models.ask.await_args.args
+        self.assertTrue(evidence["verify_outcome"])
+        self.assertIn("completion", questions)
+        with Image.open(io.BytesIO(base64.b64decode(pair))) as comparison:
+            self.assertGreater(comparison.getpixel((175, 165))[0], 180)
+            self.assertGreater(comparison.getpixel((175, comparison.height - 135))[1], 90)
+
+    async def test_positive_comparison_is_discarded_on_late_dialog_or_surface_change(self):
+        self.desktop.frame = replace(self.frame, image=self.screen("red"))
+
+        def land(before, **kwargs):
+            self.desktop.frame = replace(before, seq=2, image=self.screen("green"))
+            self.desktop.controls = []
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = land
+
+        def check(*args):
+            self.desktop.controls = [self.second]
+            return {"completion": "complete", "safe": "allow"}
+
+        self.models.ask.side_effect = check
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
+        self.desktop.dispatch.assert_awaited_once()
+
+    async def test_an_inconclusive_comparison_cannot_be_overruled_by_done_on_same_image(self):
+        self.desktop.frame = replace(self.frame, image=self.screen("red"))
+
+        def land(before, **kwargs):
+            self.desktop.frame = replace(before, seq=2, image=self.screen("blue"))
+            self.desktop.controls = []
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = land
+        self.models.ask.return_value = {"completion": "inspect", "safe": "allow"}
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.desktop.dispatch.assert_awaited_once()
+        self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
 
     async def test_direct_gesture_on_modal_needs_a_visual_effect_check(self):
         self.first.update(label="Proceed", modal=True)
@@ -124,7 +240,13 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             return result
 
         self.votes.ask.side_effect = decide
-        await execute(self.work, self.request, "typed", "command", direct=self.direct("single"))
+        await execute(
+            self.work,
+            self.request,
+            "typed",
+            "command",
+            direct=self.direct("single", button_goal="gesture"),
+        )
         self.assertEqual(self.votes.ask.await_args.args[2], "initial")
         self.assertEqual(self.desktop.dispatch.await_args.kwargs, {"approval": "purchase"})
         self.assertEqual(self.desktop.dispatch.await_count, 1)
@@ -151,7 +273,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             return current
 
         self.desktop.settle.side_effect = land
-        self.models.ask.return_value = {"next_button": "b0", "after_press": "finish"}
+        self.models.ask.return_value = {"next_button": "b0", "after_press": "inspect"}
         await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.assert_outcome()
         evidence, questions, image = self.models.ask.await_args_list[0].args
@@ -272,7 +394,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
     async def test_repainting_prompt_is_reviewed_afresh_without_losing_confirmation(self):
         self.models.ask.side_effect = [
             {"next_button": "b0", "after_press": "purchase"},
-            {"next_button": "b0", "after_press": "finish"},
+            {"next_button": "b0", "after_press": "inspect"},
         ]
 
         def repaint(state, questions, *args):
@@ -325,6 +447,20 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(UnverifiedReaction):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.desktop.dispatch.assert_awaited_once()
+
+    async def test_closing_a_dialog_back_to_the_original_view_is_not_an_outcome(self):
+        def settle(before, **kwargs):
+            self.land(before)
+            if before.seq == 2:
+                self.desktop.frame = replace(self.frame, seq=3)
+                self.desktop.controls = [self.first]
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = settle
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
 
     async def test_stale_completion_is_never_reported_as_done(self):
         def vote(*args):

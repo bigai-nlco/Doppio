@@ -409,8 +409,27 @@ class SessionController:
         )
         started = time.monotonic()
         origin = self.frame
+        awaiting_controls = not self.desktop.controls and not self.desktop.shortcut_scope
         intent, route, direct = await self.intents.resolve_turn(text, source)
         self.check_current()
+        if (
+            awaiting_controls
+            and self.settings.continuous
+            and route
+            and route.choice == "ask"
+            and origin
+            and origin.foreground
+            and origin.same_surface(self.frame)
+            and route.entries == self.desktop.windows
+            and (self.desktop.controls or self.desktop.shortcut_scope)
+        ):
+            # A cold scan finished during routing. Reconsider an unresolved
+            # window once with the new evidence. Never redirect a bound turn.
+            self.record("routing_refreshed", 1)
+            intent, route, direct = await self.intents.resolve_turn(text, source)
+            self.check_current()
+            if not origin.same_surface(self.frame):
+                raise Rejected("Window changed while identifying the task.")
         self.record("intent_ms", (time.monotonic() - started) * 1000)
         self.record(
             "intent_" + intent

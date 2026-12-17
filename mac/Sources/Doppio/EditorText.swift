@@ -3,6 +3,21 @@ import Foundation
 /// Capabilities vary across Accessibility providers. Keep all text local,
 /// prefer a range read, and never request an unbounded editor value.
 enum EditorText {
+  /// Some editors implement AXBoundsForRange but omit AXVisibleCharacterRange.
+  /// Accept a bounded document only when all glyphs fit the editor and window.
+  /// A missing or clipped box cannot justify reading the whole value.
+  static func boundedRange(
+    total: Int?, field: CGRect?, window: CGRect,
+    bounds: (NSRange) -> CGRect?, owns: (CGPoint) -> Bool
+  ) -> NSRange? {
+    guard let total, (1...2000).contains(total), let field, !field.isEmpty else { return nil }
+    let all = NSRange(location: 0, length: total)
+    guard let box = bounds(all), !box.isEmpty, field.contains(box), window.contains(box),
+      owns(CGPoint(x: box.midX, y: box.midY))
+    else { return nil }
+    return all
+  }
+
   static func read(
     _ range: NSRange, total: Int?, visible: NSRange?,
     plain: () -> String?, attributed: () -> NSAttributedString?, value: () -> String?

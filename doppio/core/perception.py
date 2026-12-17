@@ -146,6 +146,34 @@ def editor_comparison(before: str, after: str) -> str | None:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def outcome_comparison(before: str, after: str) -> str | None:
+    """Two bounded, full views of one surface. Never map input coordinates from this image."""
+    frames = []
+    for encoded in (before, after):
+        if not encoded or len(encoded) > 3_000_000:
+            return None
+        try:
+            with Image.open(io.BytesIO(base64.b64decode(encoded, validate=True))) as source:
+                if source.format not in ("JPEG", "PNG") or max(source.size) > 2048:
+                    return None
+                frames.append(source.convert("RGB"))
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return None
+    if frames[0].size != frames[1].size:
+        return None
+    for view in frames:
+        view.thumbnail((1568, 776), Image.Resampling.LANCZOS)
+    if not ImageChops.difference(*frames).getbbox():
+        return None
+    width, height = frames[0].size
+    pair = Image.new("RGB", (max(width, 280), max(height * 2 + 12, 280)), "#424242")
+    for index, view in enumerate(frames):
+        pair.paste(view, (0, index * (height + 12)))
+    data = io.BytesIO()
+    pair.save(data, "JPEG", quality=91)
+    return base64.b64encode(data.getvalue()).decode("ascii")
+
+
 def edit_comparison(before: str, after: str) -> str | None:
     """Stack the same local region before and after a change. No OCR or expected text."""
     frames = []

@@ -29,7 +29,7 @@ from ..domain.actions import (
     Wait,
 )
 from ..domain.annotations import resolve_overlay
-from ..domain.capabilities import PARENT_SERVICE, available
+from ..domain.capabilities import EDITOR_KEYS, PARENT_SERVICE, available, editor_command
 from ..domain.context import Frame
 from ..domain.decisions import (
     FieldNotPosted,
@@ -183,6 +183,8 @@ def snapshot(work: Work, text: str, source: str, frame: Frame | None, allowed: s
         state.update(
             background=True, controls=work.desktop.controls, continuous=work.settings.continuous
         )
+    elif frame and "key" in allowed and work.desktop.shortcut_scope in EDITOR_KEYS:
+        state["shortcut_scope"] = work.desktop.shortcut_scope
     if work.state.clarification and source in {"speech", "typed"}:
         state["pending_question"] = work.state.clarification
     if work.state.destination and "open" in allowed:
@@ -256,6 +258,7 @@ async def execute(
         if intent in {"up", "down", "left", "right"}:
             verification = "missing_game"
         elif route and route.choice == "ask":
+            work.desktop.metric("window_ambiguous", 1)
             verification = "ambiguous_window"
         if isinstance(problem, UnverifiedReaction):
             verification = "unconfirmed_input"
@@ -358,7 +361,11 @@ async def _execute(
             # same questions a second time or upload the current document.
             work.desktop.metric("direct_launch_fallback", 1)
             intent = "resolve_launch"
-        elif intent == "command" and direct.table and isinstance(direct.action, (Fill, Insert, Key)):
+        elif (
+            intent == "command"
+            and direct.table
+            and isinstance(direct.action, (Fill, Insert, Key, SelectText))
+        ):
             action = direct.action
             tool = isinstance(action, Key)
             if direct.frame.same_view(work.desktop.frame) and (
@@ -620,6 +627,14 @@ async def plan_steps(
         if continuation == "stop":
             work.state.memory = ""
             return
+        if (
+            not continuation
+            and goal.surface
+            and not selected
+            and await goal.complete(work, state, frame)
+        ):
+            work.state.memory = ""
+            return
         link = None
         if frame and not guide and state.get("navigation_progress") == "searched":
             link = await visual_result(work, state, frame)
@@ -802,6 +817,42 @@ async def plan_steps(
             return
         stage = state.get("navigation_progress")
         goal.check_replay(action)
+        scope = state.get("shortcut_scope")
+        if frame and editor_command(scope, action):
+            if (
+                not step
+                and not reinspected
+                and work.max_steps > 1
+                and not guide
+                and work.visual_decisions
+                and frame.foreground
+                and work.settings.continuous
+                and not plan.say
+                and plan._routine is action
+                and not plan._approval
+                and (goal.scope or plan._goal) in {"gesture", "outcome"}
+                and frame.same_surface(work.desktop.frame)
+                and not frame.same_view(work.desktop.frame)
+                and time.monotonic() - frame.received < 12
+            ):
+                # No proposal has crossed the adapter. Retain only the requested
+                # tool, recheck the workspace and require a new visual decision.
+                await work.desktop.visible_controls(budget=0.35)
+                work.ui.check_current()
+                if (
+                    frame.same_surface(work.desktop.frame)
+                    and work.desktop.shortcut_scope == scope
+                    and work.desktop.controls == state.get("controls", [])
+                    and not any(c.get("modal") for c in work.desktop.controls)
+                ):
+                    initial = Plan(alternatives=[action])
+                    initial._goal = goal.scope or plan._goal
+                    table = None
+                    reinspected = True
+                    work.desktop.metric("workspace_refreshed", 1)
+                    continue
+            if work.desktop.shortcut_scope != scope or not frame.same_view(work.desktop.frame):
+                raise MissingTarget("The active editor changed before dispatch.")
         if frame and isinstance(action, Press) and not work.desktop.controls:
             await work.desktop.visible_controls(budget=0.6)
             work.ui.check_current()

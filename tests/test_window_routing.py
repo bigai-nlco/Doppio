@@ -146,6 +146,31 @@ class WindowAdapter(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.desktop.frame.image, str(questions))
         self.assertIn("last task", questions["window"]["criteria"]["w1"])
 
+    def test_foreground_hint_is_scoped_to_the_captured_window_and_contains_no_document_data(self):
+        duplicate = tuple(WindowEntry(key=k, name="Editor", front=k == A) for k in (A, B))
+        for foreground in (True, False):
+            target = A if foreground else B
+            view = Frame(
+                1,
+                "private",
+                "example",
+                "screenshot",
+                time.monotonic(),
+                target=target,
+                foreground=foreground,
+            )
+            route = WindowRoute.snapshot(view, duplicate, None)
+            questions = {}
+            route.include(questions, workspace="timeline")
+            choices = questions["window"]["criteria"]
+            self.assertEqual("active timeline" in choices["w0"], foreground)
+            self.assertNotIn("active timeline", choices["w1"])
+            self.assertNotIn("private", str(questions))
+            self.assertNotIn("screenshot", str(questions))
+            self.assertNotIn(target, str(questions))
+            route.include(questions, workspace="unverified workspace title")
+            self.assertNotIn("unverified workspace title", str(questions))
+
 
 class WindowSession(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -212,6 +237,26 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("windows", state)
         self.assertEqual(self.session.state.task_window, B)
         self.assertFalse(self.emitted("action"))
+
+    async def test_late_scan_can_resolve_one_cold_foreground_ambiguity(self):
+        def vote(state, questions, *_):
+            if self.models.ask.await_count == 1:
+                self.send(
+                    "controls",
+                    seq=1,
+                    window="window-" + A,
+                    items=[dict(id="f" * 16, role="AXFocusedField", label="Private text")],
+                )
+                return dict(routing="general", window="ask", visibility="inspect")
+            self.assertTrue(state["foreground_editor"])
+            return dict(routing="general", window="w0", visibility="inspect")
+
+        self.models.ask.side_effect = vote
+        self.send("say", text="Select the last word of this paragraph.")
+        await self.drain()
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.assertEqual(self.session.state.task_window, A)
+        self.assertFalse(self.emitted("target_window"))
 
     async def test_identical_app_labels_require_disambiguation(self):
         self.session.accept(

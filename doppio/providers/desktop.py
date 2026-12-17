@@ -25,15 +25,30 @@ class _ProposalReview:
 
 
 def escalation_reason(key: str) -> str:
-    if key.startswith("scope"):
+    if key.startswith("scope") or key == "direct_scope":
         return "scope"
     if key.startswith("check_") or key in {"safe", "release", "trim"}:
         return "safety"
     if key in {"window", "distinction", "visibility"}:
         return "window"
-    if key.startswith("table_") or key in {"pick", "target", "next_button", "matches", "activate"}:
+    if key.startswith("table_") or key in {
+        "pick",
+        "target",
+        "direct_target",
+        "next_button",
+        "matches",
+        "activate",
+    }:
         return "target"
-    if key in {"goal", "remaining", "after_press", "useful", "inspect_results"}:
+    if key in {
+        "goal",
+        "completion",
+        "button_goal",
+        "remaining",
+        "after_press",
+        "useful",
+        "inspect_results",
+    }:
         return "goal"
     if key in {"intent", "routing"}:
         return "intent"
@@ -97,9 +112,10 @@ class DesktopModels(Models):
         )
         reviewer = _ProposalReview(self, plan) if plan._reasoned or named_step else None
         started = time.monotonic()
-        action = await super().select(plan, state, image, fmt, reviewer=reviewer)
-        self.metric("selection_ms", (time.monotonic() - started) * 1000)
-        return action
+        try:
+            return await super().select(plan, state, image, fmt, reviewer=reviewer)
+        finally:
+            self.metric("selection_ms", (time.monotonic() - started) * 1000)
 
     async def ask(
         self,
@@ -110,10 +126,22 @@ class DesktopModels(Models):
         *,
         proposal: Plan | None = None,
     ) -> dict[str, str]:
+        votes = await self._decide(state, questions, image, fmt, proposal)
+        if "selection_verified" in state:
+            if votes.get("safe") != "allow":
+                self.metric("text_safety_failed", 1)
+            elif votes.get("matches") != "yes":
+                self.metric("text_match_failed", 1)
+            elif votes.get("scope_a0") != "routine":
+                self.metric("text_scope_failed", 1)
+        return votes
+
+    async def _decide(self, state, questions, image, fmt, proposal):
         # Visual checks with a binding denial must never be downgraded to
         # advisory votes, even when the planner already proposed the action.
         verify_view = (
             "selection_verified" in state
+            or bool(state.get("workspace_command"))
             or state.get("modal_target") is True
             or state.get("verify_outcome") is True
             or bool(questions.keys() & {"trim", "release", "capture"})
@@ -137,18 +165,31 @@ class DesktopModels(Models):
             self.metric("decision_unavailable", 1)
             accepted = {}
 
-        # Optional shortcuts never cause a separate escalation. An absent vote
-        # cannot authorize an action, even if the rest of the batch succeeded.
+        # For a finite workspace menu, resolve the missing votes together
+        # instead of generating arbitrary tool arguments. Explicit "none",
+        # unrelated routes and refusals are never reconsidered here.
+        tool = accepted.get("table_tool")
+        nominated = (
+            "table_tool" in questions
+            and (tool in questions["table_tool"]["criteria"] or "table_extent" in questions)
+            and tool != "none"
+            and accepted.get("direct_target", "tool") == "tool"
+            and accepted.get("direct_scope") != "other"
+            and accepted.get("table_extent", "one") == "one"
+            and accepted.get("routing") == "general"
+            and accepted.get("intent", "command") == "command"
+        )
         for key, skip in (("direct_target", "plan"), ("direct_scope", "other")):
-            if key in questions:
+            if key in questions and not nominated:
                 accepted.setdefault(key, skip)
         if "direct_target" in questions:
-            if accepted["direct_target"] == "plan":
+            if accepted.get("direct_target") == "plan":
                 self.metric("direct_target_missing", 1)
             elif accepted.get("direct_scope") not in {"single", "outcome"}:
                 self.metric("direct_scope_other", 1)
             elif (
                 state.get("source") == "typed"
+                and accepted.get("direct_target")
                 and "intent" in questions
                 and "intent" not in accepted
                 and set(questions["intent"]["criteria"]) == {"command", "left", "right", "up", "down"}
@@ -229,17 +270,25 @@ class DesktopModels(Models):
         # the nominated operation must still be resolved with its evidence.
         required = {
             "edit": {"table_field", "table_literal"},
-            "tool": {"table_tool"},
-        }.get(accepted.get("direct_target"), set())
-        if accepted.get("direct_scope") == "other" or accepted.get("intent", "command") != "command":
+            "range": {"table_span", "table_style", "table_extent"},
+            "tool": {"table_tool", "table_extent"},
+            "button": {"button_goal"},
+        }.get("tool" if nominated else accepted.get("direct_target"), set())
+        if (
+            accepted.get("direct_scope") == "other"
+            or accepted.get("intent", "command") != "command"
+            or accepted.get("table_extent") == "multiple"
+            or (accepted.get("table_tool") == "none" and accepted.get("direct_target") == "tool")
+        ):
             required = set()
-        for key in ("table_field", "table_literal", "table_tool"):
-            if key in questions and key not in required:
+        dependent = {k for k in questions if k.startswith("table_") or k == "button_goal"}
+        for key in dependent:
+            if key not in required:
                 accepted.pop(key, None)
         pending = {
             k: q
             for k, q in questions.items()
-            if k not in accepted and (not k.startswith("table_") or k in required)
+            if k not in accepted and (k not in dependent or k in required)
         }
         if proposal and (chosen := accepted.get("pick")):
             # A concluded choice cannot be changed by resolving a different

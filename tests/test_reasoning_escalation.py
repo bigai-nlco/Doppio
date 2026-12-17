@@ -41,6 +41,7 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
                 routing="launch",
                 direct_target="button",
                 direct_scope="outcome",
+                button_goal="outcome",
                 window="none",
                 visibility="inspect",
                 distinction="unclear",
@@ -59,6 +60,20 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(button["id"], str(state))
             self.assertEqual(route.choice, window)
             self.assertTrue(direct.outcome)
+
+    async def test_nominated_button_still_requires_an_independent_stop_decision(self):
+        frame = Frame(1, "w", "studio", "private image", 1)
+        button = {"id": "c" * 16, "role": "AXButton", "label": "New Session"}
+        text = "Start a new session"
+        direct = DirectChoices.snapshot(text, frame, {"chrome"}, [button])
+        self.gateway._decision.ask.side_effect = Abstained(
+            dict(routing="general", direct_target="button", direct_scope="single")
+        )
+        self.gateway._reasoning.resolve.return_value = dict(button_goal="outcome")
+        await classify(self.gateway, text, "typed", "", False, [], continuous=True, direct=direct)
+        self.assertEqual(set(self.gateway._reasoning.resolve.await_args.args[1]), {"button_goal"})
+        self.assertEqual(direct.action.id, button["id"])
+        self.assertTrue(direct.outcome)
 
     async def test_partial_answer_keeps_explicit_stop_and_does_not_pass_untrusted_scores(self):
         self.gateway._decision.ask.side_effect = Abstained({"check_a0": "deny"})

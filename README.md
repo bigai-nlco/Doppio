@@ -93,7 +93,7 @@ The **Swift app** handles capture, playback, overlays and desktop input. The **p
 |---|---|
 | Observe | ScreenCaptureKit requests up to 20 frames per second. While the controller acknowledges one frame, the Mac keeps only the newest waiting frame. |
 | Decide | Jev can select a visible control directly. The [desktop controller](docs/backend.md#decision-recovery) gives it up to 1.4 seconds for text or 2.5 seconds with an image. Terra resolves uncertain choices and plans multi-step work. |
-| Act | The Mac checks the window, target and permissions before input. The controller uses fresh screen evidence to decide what to do next. Routine edits can stay silent. |
+| Act | The Mac checks the window, target and permissions before input. For exact formatting it verifies the selected range before applying a style. For a requested result the controller checks fresh evidence across steps. A request for one click stops after that click. |
 | Interrupt | Speech recognition continues during playback. A new utterance cancels pending work and queued audio. The controller ignores late results from the interrupted turn. |
 
 ## Quick start
