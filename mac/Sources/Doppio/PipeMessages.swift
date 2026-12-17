@@ -63,6 +63,13 @@ enum ServiceEvent: String, CaseIterable {
       } else if let routine = record["routine"], !Self.flag(routine) {
         return nil
       }
+      if let raw = record["approval"], !(raw is NSNull) {
+        guard self == .action, let value = raw as? String, ActionApproval(rawValue: value) != nil,
+          record["routine"] as? Bool != true,
+          let action = record["action"] as? Message, let op = action["op"] as? String,
+          ActionApproval.operations.contains(op)
+        else { return nil }
+      }
     default: break
     }
   }
@@ -90,12 +97,16 @@ enum ClientMessage {
     ["event": "control", "epoch": epoch, "mode": stop ? "stop" : "pause"]
   }
 
-  static func controls(epoch: Int, window: String, seq: Int, items: [Message], page: URL? = nil)
+  static func controls(
+    epoch: Int, window: String, seq: Int, items: [Message], page: URL? = nil,
+    shortcutScope: String? = nil
+  )
     -> Message
   {
     var data: Message = [
       "event": "controls", "epoch": epoch, "window": window, "seq": seq, "items": items,
     ]
+    if let shortcutScope { data["shortcut_scope"] = shortcutScope }
     guard let page else { return data }
     if let service = Chrome.service(page) {
       data["service"] = service

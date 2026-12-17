@@ -5,9 +5,18 @@ import json
 import math
 from pathlib import Path
 
-from doppio.metrics import NAMES
+from doppio.metrics import DECISION_SIGNALS, NAMES, REVIEW_TIMINGS
 
 TIMINGS = {
+    *REVIEW_TIMINGS,
+    "plan_ms",
+    "selection_ms",
+    "scan_wait_ms",
+    "intent_prefetch_ms",
+    "first_delta_ms",
+    "asr_http_ms",
+    "turn_inference_ms",
+    "speech_span_ms",
     "detector_ready_ms",
     "turn_commit_ms",
     "intent_ms",
@@ -29,6 +38,11 @@ TIMINGS = {
     "dispatch_ms",
 }
 SIGNALS = {
+    *DECISION_SIGNALS,
+    "turn_step_limit",
+    "turn_step",
+    "dispatch_attempt",
+    "request_index",
     "question",
     "decision_unavailable",
     "reasoning_escalation",
@@ -98,6 +112,9 @@ def summarize(records):
             quiet = None
         elif name in TIMINGS:
             row.setdefault(name, round(value, 2))
+            if name in REVIEW_TIMINGS or name == "review_ms":
+                count = name.removesuffix("_ms") + "_count"
+                row[count] = row.get(count, 0) + 1
         else:
             row[name] = row.get(name, 0) + 1
     return list(turns.values())

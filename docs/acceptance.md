@@ -22,7 +22,7 @@ Obtain consent before connecting providers or enabling audio. These checks may i
 | Voice | With both system routes available, verify capture during playback. Interrupt with a replacement instruction. Check that playback stops, the new command is recognized and the obsolete action never resumes. |
 | Windows | Try two similarly named documents. An ambiguous choice needs clarification. A foreground change must cancel stale input and clear window-specific guidance. |
 | Desktop input | Validate the visible result in the target app after every step. A routine action may proceed silently. An uncertain outcome must never cause automatic repetition. |
-| Confirmations | Test cancellation, changed content, expired consent and a new instruction. A generic acknowledgement cannot authorize a consequential action. |
+| Confirmations | Use simulated purchase and admin controls. Verify cancellation, focus, stale answers, changed targets and expiry. A generic acknowledgement cannot authorize either action. Verify an explicitly requested replacement, draft edit and reset without a second question. |
 | Editors | Verify the actual document, selection and panel. Keep a second document open and change focus before dispatch. Check that it remains untouched. |
 | Session end | Verify pause, sleep, permission loss and double Escape revoke input, silence queued audio and release the corresponding sensors. |
 

@@ -89,7 +89,21 @@ def phrases(text):
         limit = size // 3 if re.search(r"[\u3040-\u9fff\uac00-\ud7a3]", text[:size]) else size
         end = min(limit, len(text))
         sentence = re.search(r"[。！？；]|[.!?;](?=\s|$)", text)
-        if sentence and sentence.end() <= end:
+        # For the first batch only, start a long reply at a natural clause
+        # boundary. Keep short sentences and unbroken words intact.
+        clause = None
+        if size == 110 and len(text) > limit * 3 // 4:
+            clause = next(
+                (
+                    m.end()
+                    for m in re.finditer(r"[，、：]|[,:](?=\s)|\s[–—]\s", text[:end])
+                    if limit // 4 <= m.end() <= limit * 2 // 3
+                ),
+                None,
+            )
+        if clause and (not sentence or sentence.end() > limit * 3 // 4):
+            end = clause
+        elif sentence and sentence.end() <= end:
             end = sentence.end()
         elif end < len(text):
             pauses = [m.end() for m in re.finditer(r"[，、：]|[,：:](?=\s)|\s[–—]\s", text[:end])]

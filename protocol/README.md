@@ -6,7 +6,7 @@ offline after setup. They need no credentials, desktop permissions or live model
 
 ## What the checks cover
 
-The [v1 schema](doppio-protocol.v1.json) describes one JSON record on either inherited
+The [v2 schema](doppio-protocol.v2.json) describes one JSON record on either inherited
 pipe. Its `$defs.client` and `$defs.service` entries select the direction. The
 [generator](contract.py) uses the service's [inbound validator](../doppio/domain/events.py),
 the [action types](../doppio/domain/actions.py) and the input size limit from the
@@ -31,7 +31,9 @@ The version identifies a checked-in contract. There is no version field on the p
   them. Timestamp comparisons preserve integer nanoseconds above 2⁵³.
 * [Scenarios](fixtures/scenarios.json) exercise delayed frames, receipt matching,
   cancellation, takeover, stale turns, routine eligibility and playback completion.
-  A Python eligibility vote may still require native review. A synthesis completion
+  The `approval` field can restrict a foreground action to a purchase or admin
+  confirmation. It cannot accompany `routine=true` or grant authority. The host
+  can independently require a stricter check on a verified target. A synthesis completion
   record says nothing about whether the device has drained its queue.
 * Swift checks the service envelope before delivery, including the distinction
   between JSON booleans and numbers. The native gate remains responsible for

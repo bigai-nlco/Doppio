@@ -11,7 +11,7 @@ async def score_round(work: Work, action: Round, frame: Frame | None) -> None:
         raise Rejected("Photo Booth and a visual decision endpoint are required")
     capture = action.capture_if != "never" and action.shutter is not None
     if capture:
-        await work.desktop.dispatch(action.model_dump(), frame)
+        await work.desktop.dispatch(action.model_dump(), frame, routine=True)
     frame = await work.desktop.next_frame(frame.seq, frame.window)
     options = {
         "rock": "Closed fist, fingers curled in.",

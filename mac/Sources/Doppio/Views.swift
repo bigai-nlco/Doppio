@@ -62,7 +62,7 @@ struct Bar: View {
   }
 
   private var inputPrompt: String {
-    if model.review != nil { return model.listening ? "Talk or type" : "Type your answer" }
+    if model.review != nil { return model.listening ? "Talk or click to type" : "Click to type" }
     if model.paused { return "Paused · Type a task" }
     return model.listening ? "Talk or type" : "Control computer"
   }
@@ -147,7 +147,7 @@ struct Bar: View {
       CommandField(
         text: $model.draft, prompt: inputPrompt,
         label: model.paused ? "Paused. Submit a task to resume sharing." : "Task",
-        keepFocus: model.keepFocus, submit: model.submit
+        keepFocus: model.keepFocus && model.review == nil, submit: model.submit
       ).frame(maxWidth: .infinity)
       if model.waitingForStart {
         ProgressView().controlSize(.small).accessibilityLabel("Starting Doppio")
@@ -209,6 +209,12 @@ struct Bar: View {
           ))
         Text(verbatim: confirmation.hint).font(.callout)
           .fixedSize(horizontal: false, vertical: true)
+        HStack {
+          Button("Cancel") { model.respond(to: review.token, approve: false) }
+          Spacer()
+          Button(confirmation.actionLabel) { model.respond(to: review.token, approve: true) }
+            .disabled(!model.canApproveReview)
+        }.id(review.token)
       }
     }.padding(14).frame(width: 348).background(
       .regularMaterial, in: RoundedRectangle(cornerRadius: 18)

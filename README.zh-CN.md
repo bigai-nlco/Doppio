@@ -167,7 +167,7 @@ decision:
 make doctor && make run
 ```
 
-`make doctor` 在本地检查配置。`make run` 首次运行时会构建 Mac 应用。请为 Doppio 开启**辅助功能**和**屏幕与系统音频录制**权限，然后点击 **Continue**。如果暂时没有语音服务，在 **Settings → General** 中关闭 **Speak**。
+`make doctor` 在本地检查配置。`make run` 首次运行时会构建 Mac 应用。请在 macOS 中为 Doppio 开启**辅助功能**和**屏幕与系统音频录制**权限。两项授权生效后，设置窗口会自动关闭。如需验证身份，请在 macOS 中完成。如果暂时没有语音服务，在 **Settings → General** 中关闭 **Speak**。
 
 <p align="center">
   <img src="docs/assets/idle.png" width="252" alt="输入指令或打开麦克风">
@@ -175,7 +175,9 @@ make doctor && make run
   <img src="docs/assets/compact.png" width="138" alt="紧凑模式">
 </p>
 
-在悬浮栏输入 **“打开计算器”** 并按回车，再试试 **“圈出清除按钮。”** 信息不足时，Doppio 会追问。执行重要操作前，它会提示你用文字或语音确认。如果只想看提示，可以关闭 **Settings → Desktop → Run routine actions**。
+在悬浮栏输入 **“打开计算器”** 并按回车，再试试 **“圈出清除按钮。”** 信息不足时，Doppio 会追问。启用控制后，Doppio 核实请求和目标即可替换内容、发送消息或更改账户设置，无需再次确认。只有购买、付款和需要管理员权限的系统更改才会触发 [Doppio 确认](docs/safety.md#confirming-consequential-actions)。如果只想看提示，可以关闭 **Settings → Desktop → Run routine actions**。
+
+如果你明确要求只按一次，Doppio 执行后就会停下。如果你指定的是目标，Doppio 可以检查弹出的对话框，再判断下一步。在受支持且已聚焦的编辑器里，它可以选中指令中提到、在可见区域内只出现一次的原文，并检查格式。编辑器无法验证选区或格式时，Doppio 会停止操作。
 
 > [!IMPORTANT]
 > 完成设置后，Doppio 会自动共享任务窗口。发出指令前请查看共享标识。访达没有打开窗口时，共享画面可能包含桌面图标。屏幕内容和指令可能会发送给模型服务商，API 调用可能产生费用。麦克风默认关闭。选择 **Pause Doppio** 可暂停共享和收音，连按两次 **Escape** 可结束会话。[隐私与控制](docs/safety.md)
@@ -235,7 +237,7 @@ make probe
 
 **欢迎一起开发 Doppio。** 你可以提交 Pull Request，帮助改进窗口定位、测试不同设备和语言下的语音打断、接入新应用，或提供可复现的延迟测量结果。
 
-先阅读[开发指南](AGENTS.md)。用 `make test-core` 测试 Python 和 JavaScript，用 `make test-mac` 测试 Swift。反馈问题时，请说明应用版本、复现步骤和预期结果。请勿附上密钥、含隐私的截图或对话记录。
+先阅读[开发指南](AGENTS.md)。用 `make test-core` 测试 Python 和 JavaScript，用 `make test-mac` 测试 Swift。用 `make test-interaction` 离线回归测试控制流程和原生输入。它会单独编译测试程序，保留已签名的应用。详见[保留已授权版本进行测试](docs/deployment.md#permission-identity-during-development)。反馈问题时，请说明应用版本、复现步骤和预期结果。请勿附上密钥、含隐私的截图或对话记录。
 
 [Python 控制器](docs/backend.md) · [Mac 客户端](docs/interface.md) · [应用集成](docs/adapters/README.md) · [基准评测](benchmark/README.md) · [自定义头像](skills/create-avatar/SKILL.md)
 

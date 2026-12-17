@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import ConfigDict, Field, TypeAdapter, model_validator
 
 from doppio.adapters.stdio import MAX_LINE
 from doppio.domain import actions as a
@@ -13,7 +13,7 @@ from doppio.domain.events import MESSAGES, Epoch, Window, WindowKey
 from doppio.domain.schema import Strict
 
 ROOT = Path(__file__).resolve().parent
-VERSION = 1
+VERSION = 2
 SPEC = ROOT / f"doppio-protocol.v{VERSION}.json"
 Counter = Annotated[int, Field(ge=0, le=2**63 - 1)]
 
@@ -44,6 +44,8 @@ DesktopAction = Annotated[
     | a.CanvasText
     | a.Scroll
     | a.Key
+    | a.SelectText
+    | a.StyleText
     | a.TypeText
     | a.Fill
     | a.Insert
@@ -155,6 +157,25 @@ class Proposal(BoundRequest):
     event: Literal["action"]
     action: DesktopAction
     routine: bool = False
+    approval: a.Approval | None = None
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "if": {"required": ["approval"], "properties": {"approval": {"type": "string"}}},
+            "then": {
+                "properties": {
+                    "routine": {"const": False},
+                    "action": {"properties": {"op": {"enum": sorted(a.APPROVAL_OPS)}}},
+                }
+            },
+        }
+    )
+
+    @model_validator(mode="after")
+    def verified_scope(self):
+        if self.approval and (self.routine or self.action.op not in a.APPROVAL_OPS):
+            raise ValueError("Invalid approval scope")
+        return self
 
 
 class TargetWindow(BoundRequest):

@@ -5,6 +5,26 @@ import XCTest
 @testable import Doppio
 
 final class CommandFieldTests: XCTestCase {
+  @MainActor func testPanelHandoffRefusesMarkedTextAndEndsCommittedEditing() {
+    _ = NSApplication.shared
+    let panel = SessionPanel(
+      contentRect: NSRect(x: 0, y: 0, width: 240, height: 56),
+      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    let editor = NSTextView(frame: panel.frame)
+    panel.contentView = editor
+    XCTAssertTrue(panel.makeFirstResponder(editor))
+    editor.setMarkedText(
+      "ni", selectedRange: NSRange(location: 2, length: 0),
+      replacementRange: NSRange(location: NSNotFound, length: 0))
+    XCTAssertFalse(panel.releaseCommandFocus())
+    XCTAssertTrue(editor.hasMarkedText())
+    XCTAssertTrue(panel.firstResponder === editor)
+    editor.unmarkText()
+    XCTAssertTrue(panel.releaseCommandFocus())
+    XCTAssertFalse(panel.firstResponder === editor)
+    XCTAssertFalse(panel.isVisible)
+  }
+
   @MainActor func testClickRequestsPanelKeysAndDoesNotDragWindow() {
     _ = NSApplication.shared
     let field = CommandTextField()

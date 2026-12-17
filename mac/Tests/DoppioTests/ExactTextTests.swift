@@ -1,0 +1,281 @@
+import AppKit
+import XCTest
+
+@testable import Doppio
+
+/// A disposable rich-text document. No windows, event posting or pasteboard.
+private final class LocalDocument: RangeEditor {
+  let content = NSMutableAttributedString(string: "🌙 Orbit draft", attributes: [.underlineStyle: 0])
+  var selection: NSRange? = NSRange(location: 0, length: 0)
+  var selectionOffset = 0
+  var focused = true
+  var acknowledge = true
+  var posts = 0
+  func current(_ span: FieldRevision.Span) -> Bool {
+    focused && span.matches((content.string as NSString).substring(with: span.range))
+  }
+  func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool? {
+    style.state(content.attributedSubstring(from: span.range))
+  }
+  func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64 {
+    guard valid() else { throw Failure("Revoked") }
+    selection = NSRange(location: span.range.location + selectionOffset, length: span.range.length)
+    return 12
+  }
+  func post(_ style: ExactText.Style) throws -> UInt64 {
+    posts += 1
+    if acknowledge, let selection {
+      content.addAttribute(.underlineStyle, value: style.enabled ? 1 : 0, range: selection)
+    }
+    return 34
+  }
+}
+
+final class ExactTextTests: XCTestCase {
+  let styleData: Message = ["op": "style_text", "style": "underline", "enabled": true]
+  let span = FieldRevision.Span(start: 3, text: "Orbit")!
+
+  func testBoundedRangeSourcesNeverReadHiddenValuesOrSplitGraphemes() throws {
+    let value = "🌙 Orbit e\u{301}"
+    let whole = NSRange(location: 0, length: value.utf16.count)
+    var reads = 0
+    func read(_ range: NSRange, visible: NSRange?, total: Int? = nil) -> String? {
+      EditorText.read(
+        range, total: total ?? whole.length, visible: visible,
+        plain: { nil }, attributed: { nil },
+        value: {
+          reads += 1
+          return value
+        })
+    }
+    XCTAssertEqual(read(span.range, visible: whole), "Orbit")
+    XCTAssertNil(read(span.range, visible: span.range))
+    XCTAssertNil(read(span.range, visible: nil))
+    XCTAssertNil(read(span.range, visible: whole, total: 2001))
+    XCTAssertNil(read(NSRange(location: Int.max, length: 2), visible: whole))
+    XCTAssertEqual(reads, 1)
+    XCTAssertNil(read(NSRange(location: 0, length: 1), visible: whole))
+    XCTAssertNil(read(NSRange(location: 9, length: 1), visible: whole))
+    XCTAssertNil(read(span.range, visible: NSRange(location: 0, length: 23), total: 23))
+    XCTAssertEqual(
+      EditorText.read(
+        span.range, total: nil, visible: nil,
+        plain: { nil }, attributed: { NSAttributedString(string: "Orbit") },
+        value: {
+          XCTFail()
+          return nil
+        }), "Orbit")
+    XCTAssertNil(
+      EditorText.read(
+        span.range, total: 100, visible: nil,
+        plain: { "stale!" },
+        attributed: {
+          XCTFail()
+          return nil
+        },
+        value: {
+          XCTFail()
+          return nil
+        }))
+  }
+
+  func testDirectSelectionRequiresVisibleRangeOrAnOwnedGlyph() {
+    let field = CGRect(x: 10, y: 20, width: 300, height: 100)
+    let window = CGRect(x: 0, y: 0, width: 400, height: 300)
+    let visible = NSRange(location: 0, length: 14)
+    func permitted(
+      _ range: NSRange?, _ box: CGRect? = nil, writable: Bool = true,
+      selected: Bool = false, owned: Bool = true
+    ) -> Bool {
+      EditorText.visible(
+        span.range, in: range, glyph: box, field: field, window: window,
+        direct: writable || selected, owns: { _ in owned })
+    }
+    XCTAssertTrue(permitted(visible))
+    XCTAssertTrue(permitted(visible, writable: false, selected: true))
+    XCTAssertFalse(permitted(visible, writable: false))
+    XCTAssertFalse(permitted(visible, owned: false))
+    XCTAssertFalse(permitted(nil))
+    XCTAssertFalse(permitted(NSRange(location: 4, length: 9)))
+    XCTAssertFalse(permitted(visible, CGRect(x: -40, y: 0, width: 22, height: 18)))
+    XCTAssertTrue(permitted(nil, CGRect(x: 18, y: 26, width: 22, height: 18), writable: false))
+  }
+
+  func testPreselectionMustHaveExactRangeBytesAndNoConflictingEvidence() {
+    XCTAssertTrue(EditorText.matches(span, read: nil, selected: span.range, selectedText: "Orbit"))
+    XCTAssertFalse(EditorText.matches(span, read: nil, selected: spanZero, selectedText: "Orbit"))
+    XCTAssertFalse(
+      EditorText.matches(span, read: "orbit", selected: span.range, selectedText: "Orbit"))
+    XCTAssertFalse(
+      EditorText.matches(span, read: "Orbit", selected: span.range, selectedText: "Orbits"))
+    XCTAssertFalse(EditorText.matches(span, read: nil, selected: span.range, selectedText: nil))
+  }
+
+  func testLocalTextCropPreservesScaleOrientationAndNegativeDisplayOrigin() throws {
+    let window = CGRect(x: -800, y: 50, width: 800, height: 600)
+    let crop = try XCTUnwrap(
+      VisibleText.Crop(
+        field: CGRect(x: -700, y: 150, width: 400, height: 200),
+        window: window, width: 1200, height: 900))
+    XCTAssertEqual(crop.pixels, CGRect(x: 150, y: 150, width: 600, height: 300))
+    XCTAssertEqual(
+      crop.center(CGRect(x: 0.2, y: 0.7, width: 0.1, height: 0.1)), CGPoint(x: -600, y: 200))
+    XCTAssertNil(crop.center(CGRect(x: -0.1, y: 0, width: 0.5, height: 0.5)))
+    XCTAssertNil(VisibleText.Crop(field: window, window: window, width: 4096, height: 2048))
+  }
+
+  func testBoundedVisibleMatchUsesUTF16AndExactWords() throws {
+    let text = "🌙 Orbiting Orbit."
+    XCTAssertEqual(
+      try ExactText.unique("Orbit", visible: text, start: 5, total: 30),
+      NSRange(location: 17, length: 5))
+    XCTAssertEqual(try ExactText.unique("月光", visible: "看月光。", start: 0, total: 4).location, 1)
+    XCTAssertEqual(try ExactText.unique("हवा", visible: "हवा!", start: 0, total: 4).length, 3)
+    for visible in [
+      "Orbit Orbit", "Orbits", "orbit", "βOrbit", "Orbit_2", "Only",
+      String(repeating: " ", count: 2001) + "Orbit",
+    ] {
+      XCTAssertThrowsError(
+        try ExactText.unique("Orbit", visible: visible, start: 0, total: visible.utf16.count))
+    }
+    XCTAssertThrowsError(try ExactText.unique("Orbit", visible: "Orbit", start: 4, total: 9))
+    XCTAssertThrowsError(try ExactText.unique("é", visible: "e\u{301}", start: 0, total: 2))
+    XCTAssertThrowsError(
+      try ExactText.unique("Orbit", visible: "Orbit", start: Int.max, total: Int.max))
+  }
+
+  func testSelectionCannotNameScreenOnlyTextOrSupplyOffsets() throws {
+    let data: Message = ["op": "select_text", "text": "Orbit", "then": styleData]
+    XCTAssertEqual(try ExactText.literal(data, request: "Underline Orbit"), "Orbit")
+    XCTAssertThrowsError(try ExactText.literal(data, request: "Underline a name"))
+    XCTAssertThrowsError(
+      try ExactText.literal(data.merging(["offset": 2]) { _, new in new }, request: "Orbit"))
+    XCTAssertThrowsError(
+      try ExactText.Style(["op": "style_text", "enabled": 1, "style": "underline"]))
+    XCTAssertFalse(DoubleClick.acceptsChild("AXStaticText", hasAction: true))
+  }
+
+  func testUnknownMixedOrInteractiveStyleCannotToggle() throws {
+    let style = try ExactText.Style(styleData)
+    let rich = NSMutableAttributedString(string: "Orbit")
+    XCTAssertNil(style.state(rich))
+    rich.addAttribute(.underlineStyle, value: 1, range: spanZero)
+    XCTAssertEqual(style.state(rich), true)
+    rich.addAttribute(.underlineStyle, value: 0, range: NSRange(location: 2, length: 2))
+    XCTAssertNil(style.state(rich))
+    rich.addAttribute(.underlineStyle, value: 0, range: spanZero)
+    XCTAssertEqual(style.state(rich), false)
+    rich.addAttribute(.link, value: "example", range: spanZero)
+    XCTAssertNil(style.state(rich))
+  }
+
+  private var spanZero: NSRange { NSRange(location: 0, length: 5) }
+
+  @MainActor func testInProcessAppKitEditorReadsPlainAndUnderlinedAccessibilityRuns() throws {
+    _ = NSApplication.shared
+    let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 720, height: 155))
+    field.isRichText = true
+    field.string = "🌙 Orbit draft"
+    let before = field.string
+    let range = try ExactText.unique("Orbit", visible: before, start: 0, total: before.utf16.count)
+    field.setAccessibilitySelectedTextRange(range)
+    XCTAssertEqual(field.accessibilitySelectedTextRange(), range)
+    let style = try ExactText.Style(styleData)
+    let plain = try XCTUnwrap(field.accessibilityAttributedString(for: range))
+    let plainRTF = try XCTUnwrap(field.accessibilityRTF(for: range))
+    XCTAssertEqual(style.state(plain) { plainRTF }, false)
+    XCTAssertNil(
+      style.state(plain) { field.accessibilityRTF(for: NSRange(location: 9, length: 5)) })
+    XCTAssertNil(style.state(plain) { Data(repeating: 0, count: 16385) })
+    field.underline(nil)
+    let underlined = try XCTUnwrap(field.accessibilityAttributedString(for: range))
+    XCTAssertEqual(style.state(underlined), true)
+    XCTAssertNil(style.state(plain) { field.accessibilityRTF(for: range) })
+    XCTAssertEqual(before, field.string)
+    for i in 0..<field.attributedString().length {
+      let value =
+        field.attributedString().attribute(.underlineStyle, at: i, effectiveRange: nil) as? Int
+      XCTAssertEqual(value ?? 0, NSLocationInRange(i, range) ? 1 : 0)
+    }
+    field.underline(nil)
+    let cleared = try XCTUnwrap(field.accessibilityAttributedString(for: range))
+    XCTAssertEqual(style.state(cleared) { field.accessibilityRTF(for: range) }, false)
+  }
+
+  @MainActor func testVerifiedRangeOnlyAndDesiredStateIsIdempotent() async throws {
+    let editor = LocalDocument()
+    let before = editor.content.string
+    let style = try ExactText.Style(styleData)
+    let selected = try await ExactText.apply(
+      editor, span: span, initial: editor.selection!, style: nil, prior: nil
+    ) { true }
+    XCTAssertEqual(selected.0, "Exact selection verified.")
+    XCTAssertEqual(editor.selection, span.range)
+    XCTAssertNotNil(selected.1)
+    let same = try await ExactText.apply(
+      editor, span: span, initial: span.range, style: nil, prior: nil
+    ) { true }
+    XCTAssertEqual(same.0, "Exact selection verified.")
+    XCTAssertNil(same.1)
+    for prior in [false, true] {
+      let result = try await ExactText.apply(
+        editor, span: span, initial: span.range, style: style, prior: prior
+      ) { true }
+      XCTAssertEqual(result.0, prior ? "Style already set." : "Style verified.")
+    }
+    XCTAssertEqual(editor.posts, 1)
+    XCTAssertEqual(before, editor.content.string)
+    for i in 0..<editor.content.length {
+      XCTAssertEqual(
+        editor.content.attribute(.underlineStyle, at: i, effectiveRange: nil) as? Int,
+        NSLocationInRange(i, span.range) ? 1 : 0)
+    }
+  }
+
+  @MainActor func testWrongWordLostFocusChangedTextAndUnknownDeliveryNeverRetry() async throws {
+    let style = try ExactText.Style(styleData)
+    for mode in ["neighbor", "blur", "changed", "revoked", "unknown", "staleStyle"] {
+      let editor = LocalDocument()
+      editor.selectionOffset = mode == "neighbor" ? 1 : 0
+      do {
+        _ = try await ExactText.apply(
+          editor, span: span, initial: editor.selection!, style: nil, prior: nil
+        ) { true }
+        editor.focused = mode != "blur"
+        if mode == "changed" { editor.content.replaceCharacters(in: span.range, with: "Other") }
+        editor.acknowledge = mode != "unknown"
+        _ = try await ExactText.apply(
+          editor, span: span, initial: span.range, style: style, prior: mode == "staleStyle"
+        ) { mode != "revoked" }
+        XCTFail(mode)
+      } catch { XCTAssertEqual(editor.posts, mode == "unknown" ? 1 : 0, mode) }
+    }
+  }
+
+  func testModalControlsAreScopedAndNeverIncludeTheParent() {
+    let node = AXUIElementCreateSystemWide()
+    let parent = Control(id: "a", role: "AXButton", title: "Next", point: .zero, element: node)
+    var child = parent
+    child.dialog = 7
+    child.enabled = true
+    let scoped = Accessibility.scoped([parent, child], dialogs: [7])
+    XCTAssertEqual(scoped.count, 1)
+    XCTAssertEqual(scoped.first?.json["modal"] as? Bool, true)
+    XCTAssertEqual(scoped.first?.json["enabled"] as? Bool, true)
+    XCTAssertTrue(Accessibility.scoped([parent, child], dialogs: [7, 8]).isEmpty)
+    XCTAssertTrue(Accessibility.isDialog("AXGroup", subrole: "AXApplicationDialog", modal: false))
+  }
+
+  func testVerifiedTextDoesNotOpenAConfirmation() throws {
+    for op in ["select_text", "style_text"] {
+      XCTAssertNil(
+        try ActionApproval.resolve(
+          ["routine": true], op: op,
+          labels: ["Buy now"], requested: true))
+      XCTAssertThrowsError(
+        try ActionApproval.resolve(
+          ["approval": "purchase"], op: op,
+          labels: [], requested: true))
+    }
+  }
+}

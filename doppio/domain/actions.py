@@ -8,6 +8,8 @@ from .schema import Strict
 
 Unit = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 Direction = Literal["left", "right", "up", "down"]
+Approval = Literal["purchase", "admin"]
+APPROVAL_OPS = frozenset({"press", "click", "key", "drag", "type", "fill", "insert"})
 MarkColor = (
     Literal[
         "cream",
@@ -179,6 +181,28 @@ class Key(Strict):
     modifiers: list[Literal["cmd", "ctrl", "alt", "shift"]] = Field(default_factory=list, max_length=4)
 
 
+class StyleText(Strict):
+    """Set a style on a previously verified exact selection once."""
+
+    op: Literal["style_text"]
+    style: Literal["bold", "italic", "underline"]
+    enabled: bool
+
+
+class SelectText(Strict):
+    """Select one visible, verbatim span in the focused editor."""
+
+    op: Literal["select_text"]
+    text: str = Field(min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
+    then: StyleText | None = None
+
+    @model_validator(mode="after")
+    def visible(self):
+        if not self.text.strip() or self.text != self.text.strip():
+            raise ValueError("Select visible text without surrounding whitespace")
+        return self
+
+
 class TypeText(Strict):
     op: Literal["type"]
     text: str = Field(min_length=1, max_length=2000, pattern=r"^[^\x00-\x08\x0b-\x1f\x7f]+$")
@@ -340,6 +364,8 @@ Action = Annotated[
     | CanvasText
     | Scroll
     | Key
+    | SelectText
+    | StyleText
     | TypeText
     | Fill
     | Insert
@@ -366,6 +392,8 @@ class Plan(Strict):
     # Origin and authority are separate. Neither is accepted in model JSON.
     _reasoned: bool = PrivateAttr(default=False)
     _routine: Action | None = PrivateAttr(default=None)
+    _approval: Approval | None = PrivateAttr(default=None)
+    _goal: Literal["gesture", "outcome", "sequence"] | None = PrivateAttr(default=None)
     alternatives: list[Action] = Field(min_length=1, max_length=4)
     say: str = Field(default="", max_length=500)
     memory: str = Field(default="", max_length=1100)
@@ -374,6 +402,10 @@ class Plan(Strict):
     @model_validator(mode="after")
     def check_captions(self):
         for item in self.alternatives:
+            if isinstance(item, (SelectText, StyleText)) and (
+                len(self.alternatives) != 1 or self.say or (self.more and isinstance(item, StyleText))
+            ):
+                raise ValueError("Exact text needs one silent proposal")
             if isinstance(item, Revise) and self.more:
                 raise ValueError("A revision is terminal")
             if isinstance(item, (Fill, Insert, Revise)) and len(self.alternatives) != 1:

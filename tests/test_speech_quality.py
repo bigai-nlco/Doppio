@@ -69,6 +69,18 @@ class SpeechQuality(unittest.IsolatedAsyncioTestCase):
         chunks = list(phrases(sentence * 3))
         self.assertTrue(all(len(x) <= 160 and x for x in chunks))
 
+    def test_shorter_first_clause_never_discards_a_correction(self):
+        for first, rest in (
+            (
+                "The current document is open,",
+                "but the last update is still pending and needs to be checked in the editor.",
+            ),
+            ("已经选中了当前段落，", "不过当前格式还没有核实，请先检查选中的文字，然后再继续。"),
+        ):
+            pieces = list(phrases(first + " " + rest))
+            self.assertEqual(pieces[0], first)
+            self.assertEqual(" ".join(pieces[1:]), rest)
+
     def test_pre_roll_preserves_quiet_speech_and_unknown_audio(self):
         silence = bytes(240 * 2 * 40)
         soft = array("h", [25] * 240).tobytes()

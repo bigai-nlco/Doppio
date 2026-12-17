@@ -22,7 +22,8 @@ enum BackgroundControls {
       guard role == "AXButton", subrole == nil || subrole == "AXUnknown",
         enabled == true, !hidden, pressable,
         !bounds.isNull, !bounds.isInfinite, bounds.size.width > 0, bounds.size.height > 0,
-        target.bounds.contains(bounds), let label = labels.first, !label.isEmpty,
+        target.bounds.contains(bounds), ActionApproval.protectedLabel(labels) == nil,
+        let label = labels.first, !label.isEmpty,
         labels.allSatisfy({
           $0.count <= 128 && !RoutineInput.sensitive($0) && !Chrome.isSend($0)
             && $0.rangeOfCharacter(from: .controlCharacters) == nil

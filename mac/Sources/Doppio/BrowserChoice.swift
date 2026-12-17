@@ -89,7 +89,9 @@ struct BrowserChoice {
       item.id
         == Accessibility.controlID(
           surface, role: item.role, title: item.title, center: center, url: nil, pageURL: url,
-          root: CFHash(page), element: CFHash(item.element))
+          root: CFHash(page), element: CFHash(item.element),
+          dialog: item.role == "AXButton" ? item.dialog : nil),
+      item.dialog.map({ Accessibility.ownsDialog($0, element: item.element) }) ?? true
     else { throw Failure("View changed before dispatch") }
     if let reason = reviewReason(role: item.role, labels: labels, page: url) { throw reason }
     return Self(control: item, document: page, location: url, field: nil)

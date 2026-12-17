@@ -23,6 +23,7 @@ class Models:
         self.config = config
         self.metric = metric
         self.pool = {}
+        self._request_index = 0
         self.detector = Detector(config.asr)
         self._stack: AsyncExitStack | None = None
         self._reasoning: Responses
@@ -62,6 +63,8 @@ class Models:
     async def ask(
         self, state: dict, questions: dict, image: str = "", fmt: str = "jpg"
     ) -> dict[str, str]:
+        self._request_index += 1
+        self.metric("request_index", self._request_index)
         return await self._decision.ask(state, questions, image, fmt)
 
     async def reason(

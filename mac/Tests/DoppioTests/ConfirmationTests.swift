@@ -7,67 +7,89 @@ final class ConfirmationTests: XCTestCase {
   private let window = Surface(
     app: Chrome.bundle, pid: 1, id: 42, bounds: CGRect(x: 0, y: 0, width: 700, height: 500))
 
-  func testRippleConfirmationRequiresTheNamedEffectAndCorrectEditor() {
-    let action: Message = ["op": "key", "key": "delete", "modifiers": ["shift"]]
-    for chinese in [true, false] {
-      let question = Confirmation(action, chinese: chinese, app: "com.adobe.PremierePro.27")
-      XCTAssertEqual(question.answer("Yes"), .clarify)
-      XCTAssertEqual(question.answer("Use this key"), .redirect)
-      XCTAssertEqual(question.answer("Remove the segment"), .proceed)
-      XCTAssertEqual(question.answer("确认删除片段"), .proceed)
-      XCTAssertEqual(question.answer("取消"), .cancel)
-      XCTAssertEqual(
-        Confirmation(action, chinese: chinese, app: Chrome.bundle)
-          .answer("Remove the segment"), .redirect)
+  func testOnlyPurchasesAndSystemAdministrationAskForApproval() throws {
+    for op in [
+      "send", "send_visible", "round", "revise", "compose", "clock", "press",
+      "select_text", "style_text", "key", "drag", "click", "track",
+    ] {
+      XCTAssertNil(
+        try ActionApproval.resolve(
+          ["routine": true], op: op,
+          labels: ["Replace contents", "Discard progress", "Send", "删除", "Change account profile"],
+          requested: true))
+      XCTAssertThrowsError(try ActionApproval.resolve([:], op: op, labels: [], requested: true))
+      XCTAssertThrowsError(
+        try ActionApproval.resolve(["routine": true], op: op, labels: [], requested: false))
     }
+    for kind in [ActionApproval.purchase, .admin] {
+      XCTAssertEqual(
+        try ActionApproval.resolve(
+          ["approval": kind.rawValue], op: "key",
+          labels: [], requested: true), kind)
+      XCTAssertThrowsError(
+        try ActionApproval.resolve(
+          ["approval": kind.rawValue, "routine": true],
+          op: "press", labels: [], requested: true))
+      XCTAssertThrowsError(
+        try ActionApproval.resolve(
+          ["approval": kind.rawValue],
+          op: "send", labels: [], requested: true))
+    }
+    for label in ["Buy now", "确认支付", "Place order"] {
+      XCTAssertEqual(
+        try ActionApproval.resolve(
+          ["routine": true], op: "press",
+          labels: [label], requested: true), .purchase)
+    }
+    for label in ["Install driver", "需要管理员权限", "Run as administrator"] {
+      XCTAssertEqual(
+        try ActionApproval.resolve(
+          ["routine": true], op: "click",
+          labels: [label], requested: true), .admin)
+    }
+    XCTAssertThrowsError(
+      try ActionApproval.resolve(
+        ["approval": "admin"], op: "press",
+        labels: ["Pay now"], requested: true))
+    XCTAssertNil(ActionApproval.protectedLabel(["Purchase history", "Administrator guide"]))
+    XCTAssertThrowsError(
+      try ActionApproval.resolve(
+        ["routine": 1], op: "press",
+        labels: [], requested: true))
   }
 
   func testConfirmationsNameTheCurrentEffect() {
-    for op in [
-      "send", "send_visible", "revise", "compose", "round", "click", "press", "type", "key",
-    ] {
+    for effect in [ActionApproval.purchase, .admin] {
       for chinese in [true, false] {
-        let q = Confirmation(["op": op], chinese: chinese)
+        let q = Confirmation(effect, chinese: chinese)
         XCTAssertEqual(q.answer(q.question), .redirect)
+        XCTAssertEqual(q.answer(q.actionLabel), .proceed)
+        XCTAssertEqual(q.spokenAnswer(q.question), .clarify)
         for yes in ["Yes", "好。", "Ok!", "确认"] { XCTAssertEqual(q.answer(yes), .clarify) }
         for no in ["No", "取消。", "Stop!", "不要"] { XCTAssertEqual(q.answer(no), .cancel) }
-        for other in [
-          "", "change it first", "Don't send this email", "Send it?", "Send it to someone else",
-          "确认发送邮件但是先修改标题",
-        ] {
+        for other in ["", "change it first", "Send this email", "Approve purchase?", "确认购买但是先修改"] {
           XCTAssertEqual(q.answer(other), .redirect)
-        }
-        let expect: Confirmation.Answer =
-          ["send", "send_visible"].contains(op) ? .proceed : .redirect
-        for phrase in ["Send this email.", "确认发送邮件！", "Send it"] {
-          XCTAssertEqual(q.answer(phrase), expect)
         }
       }
     }
-    let photo = Confirmation(["op": "round"], chinese: true)
-    XCTAssertTrue(Confirmation.chinese(photo.question))
-    XCTAssertEqual(photo.answer("我们同意拍照"), .proceed)
-    let remove = Confirmation(["op": "revise", "after": ""], chinese: false)
-    XCTAssertEqual(remove.answer("Remove that text"), .proceed)
-    XCTAssertEqual(remove.answer("Replace that text"), .redirect)
-    let play = Confirmation(["op": "play"], chinese: false)
-    XCTAssertEqual(play.answer("yes"), .proceed)
+    XCTAssertEqual(Confirmation(.admin, chinese: false).answer("Approve purchase"), .redirect)
+    XCTAssertEqual(Confirmation(.purchase, chinese: true).answer("确认系统更改"), .redirect)
   }
 
-  func testSpokenQuestionExcludesUntrustedMailAndLocalDetailsExcludeHTML() {
-    let details =
-      #"{"sender":"example","recipients":["first","second"],"body":"local message","subject":"title","html":"secret markup","draft":"secret ID"}"#
-    let op: Message = ["op": "send", "subject": "untrusted", "recipient": "private"]
-    let preview = Confirmation.details(op, target: window, binding: details)
-    for value in ["example", "first", "second", "local message", "title"] {
-      XCTAssertTrue(preview.contains(value))
-      XCTAssertFalse(Confirmation(op, chinese: false).question.contains(value))
+  func testOnlyProtectedControlsGetLocalDetailsAndNoLabelsAreSpoken() {
+    let title = "Pay 25 for order XYZ"
+    let op: Message = ["op": "press", "id": "opaque"]
+    let preview = Confirmation.details(op, target: window, binding: title)
+    XCTAssertTrue(preview.contains(title))
+    XCTAssertFalse(preview.contains("opaque"))
+    for chinese in [true, false] {
+      let question = Confirmation(.purchase, chinese: chinese)
+      XCTAssertFalse(question.question.contains(title))
+      XCTAssertEqual(question.answer(title), .redirect)
     }
-    XCTAssertFalse(preview.contains("secret"))
-    XCTAssertFalse(Confirmation(op, chinese: true).question.contains("private"))
-    let typed = Confirmation.details(
-      ["op": "revise", "before": "old", "after": "new"], target: window, binding: "Field")
-    XCTAssertTrue(typed.contains("old") && typed.contains("new"))
+    for action in ["send", "send_visible", "revise", "compose", "round"] {
+      XCTAssertEqual(Confirmation.details(["op": action], target: window, binding: "private"), "")
+    }
   }
 
   func testRoutineEditorScopeAndSameFieldChecks() throws {
@@ -102,11 +124,10 @@ final class ConfirmationTests: XCTestCase {
   func testDoubleClickRunsOnlyOnTextInTheRoutineScope() throws {
     let word: Message = ["op": "click", "button": "double", "x": 0.3, "y": 0.3]
     XCTAssertEqual(DoubleClick.point(word, on: window), window.point(word))
-    let confirmation = Confirmation(word, chinese: false)
-    XCTAssertEqual(confirmation.answer("Click it"), .redirect)
-    XCTAssertEqual(confirmation.answer("Double click it."), .proceed)
-    XCTAssertEqual(confirmation.answer("确认双击"), .proceed)
-    XCTAssertEqual(confirmation.answer("yes"), .clarify)
+    XCTAssertNil(
+      try ActionApproval.resolve(
+        ["routine": true], op: "click",
+        labels: ["Select text"], requested: true))
     for extra: Message in [
       ["x": NSNumber(value: true)], ["y": 1.01], ["x": Double.nan], ["button": "left"],
       ["op": "drag"], ["end": ["x": 0.4, "y": 0.4]], ["modifiers": ["cmd"]],
@@ -186,8 +207,9 @@ final class ConfirmationTests: XCTestCase {
     let frame = Snapshot(surface: window, digest: Data(), time: 0, seq: 1)
     model.presentConfirmation(
       Review(
-        id: "current", action: ["op": "send"], frame: frame,
-        expires: ProcessInfo.processInfo.systemUptime + 20, preview: "test", binding: "local"))
+        id: "current", action: ["op": "press"], frame: frame,
+        expires: ProcessInfo.processInfo.systemUptime + 20, preview: "test", binding: "local",
+        approval: .purchase))
     let onset: Message = ["event": "confirmation_onset", "epoch": 0, "turn": 2, "id": "current"]
     let final: Message = [
       "event": "confirmation_text", "epoch": 0, "turn": 2, "id": "current", "text": "yes",
@@ -195,6 +217,9 @@ final class ConfirmationTests: XCTestCase {
     model.receive(final)
     XCTAssertEqual(model.status, "Listening")
     model.receive(onset)
+    XCTAssertFalse(model.canApproveReview)
+    model.respond(to: model.review!.token, approve: true)
+    XCTAssertEqual(model.status, "Listening")
     model.receive(["event": "partial", "epoch": 0, "turn": 2, "text": "yes"])
     model.receive(["event": "reply", "epoch": 0, "turn": 2, "text": "yes"])
     for change: Message in [["id": "other"], ["epoch": 1], ["turn": 1]] {
@@ -211,6 +236,89 @@ final class ConfirmationTests: XCTestCase {
     model.presentConfirmation(nil)
   }
 
+  @MainActor func testOnlyTheLiveReviewCanReleaseTheKeyboardAndProceed() {
+    let model = Companion(
+      readDesktopAccess: { DesktopAccess(accessibility: true, screenRecording: true) },
+      capture: IsolatedCapture(), activity: IsolatedActivity(), audio: IsolatedAudio())
+    model.active = true
+    var releases = 0
+    model.releaseCommandFocus = {
+      releases += 1
+      return releases > 1
+    }
+    func makeReview(_ lifetime: Double) -> Review {
+      Review(
+        id: "same", action: ["op": "press"],
+        frame: Snapshot(
+          surface: window, digest: Data([1]), time: 0, seq: 1),
+        expires: ProcessInfo.processInfo.systemUptime + lifetime, preview: "local", binding: "",
+        approval: .purchase)
+    }
+    let expired = makeReview(-1)
+    model.presentConfirmation(expired)
+    model.respond(to: expired.token, approve: true)
+    let first = makeReview(20)
+    model.presentConfirmation(first)
+    model.draft = "Approve purchase"
+    let next = makeReview(20)
+    model.presentConfirmation(next)
+    model.respond(to: first.token, approve: true)
+    model.respond(to: next.token, approve: true)
+    model.submit()
+    XCTAssertTrue(model.status.contains("expired"))
+    XCTAssertEqual(releases, 0)
+    model.respond(to: next.token, approve: true)
+    XCTAssertNotEqual(model.status, "Thinking…")
+    XCTAssertEqual(releases, 1)
+    model.draft = "Approve purchase"
+    model.submit()
+    XCTAssertEqual(releases, 2)
+    XCTAssertEqual(model.status, "Thinking…")
+  }
+
+  @MainActor func testReviewedShortcutWaitsForExactPixelsAndAbortsOnLostAuthority() async throws {
+    let frame = Snapshot(surface: window, digest: Data([1]), time: 0, seq: 5)
+    let change = Snapshot(surface: window, digest: Data([2]), time: 1, seq: 6)
+    let restored = Snapshot(surface: window, digest: Data([1]), time: 2, seq: 7)
+    let review = Review(
+      id: "test", action: ["op": "key"], frame: frame, expires: 30,
+      preview: "local", binding: "", approval: .purchase)
+    var polls = 0
+    try await review.revalidate(
+      current: {
+        polls += 1
+        return polls == 1 ? change : restored
+      }, now: { 10 }, check: {})
+    XCTAssertEqual(polls, 2)
+    var hidden = restored
+    hidden.foreground = false
+    let other = Surface(app: window.app, pid: window.pid, id: 43, bounds: window.bounds)
+    for (actual, expected) in [
+      (hidden, "Review foreground changed"),
+      (Snapshot(surface: other, digest: frame.digest, time: 2, seq: 8), "Review window changed"),
+      (Snapshot(surface: window, digest: frame.digest, time: 2, seq: 4), "Review window changed"),
+      (change, "Review image changed"),
+    ] {
+      do {
+        try await review.revalidate(current: { actual }, now: { 10 }, check: {}, timeout: .zero)
+        XCTFail("Changed review passed")
+      } catch let failure as Failure { XCTAssertEqual(failure.message, expected) }
+    }
+    for cause in ["Review expired", "Review protected input", "Review permission changed"] {
+      var attempts = 0
+      do {
+        try await review.revalidate(
+          current: { attempts == 1 ? change : restored },
+          now: { attempts == 1 && cause == "Review expired" ? 30 : 10 },
+          check: {
+            attempts += 1
+            if attempts > 1 { throw Failure(cause) }
+          })
+        XCTFail("Lost authority passed")
+      } catch let failure as Failure { XCTAssertEqual(failure.message, cause) }
+    }
+  }
+
   @MainActor func testExpiredTypedAnswerCannotBecomeANewCommand() {
     let model = Companion(
       readDesktopAccess: { DesktopAccess(accessibility: true, screenRecording: true) },
@@ -219,9 +327,9 @@ final class ConfirmationTests: XCTestCase {
     let frame = Snapshot(surface: window, digest: Data(), time: 0, seq: 1)
     model.presentConfirmation(
       Review(
-        id: "one", action: ["op": "send"], frame: frame, expires: 100, preview: "test",
-        binding: "local"))
-    model.draft = "Send this email"
+        id: "one", action: ["op": "press"], frame: frame, expires: 100, preview: "test",
+        binding: "local", approval: .purchase))
+    model.draft = "Approve purchase"
     model.presentConfirmation(nil)
     model.submit()
     XCTAssertTrue(model.status.contains("expired"))

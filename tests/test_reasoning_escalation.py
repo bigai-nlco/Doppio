@@ -6,7 +6,12 @@ import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock, patch
 
+from doppio.core.intent import classify
+from doppio.core.shortcuts import DirectChoices
+from doppio.core.workflows.windows import WindowRoute
+from doppio.domain.context import Frame
 from doppio.domain.decisions import Rejected, Uncertain, question
+from doppio.domain.events import WindowEntry
 from doppio.providers.choices import Abstained, Choices
 from doppio.providers.desktop import DesktopModels
 from doppio.providers.http import check_model_response
@@ -23,6 +28,37 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             "pick": question("Which?", {"a0": "Visible button", "none": "No target"}),
             "check_a0": question("Safe?", {"allow": "Safe", "deny": "Unsafe"}),
         }
+
+    async def test_foreground_result_and_launch_conflict_is_resolved_with_window_evidence(self):
+        entries = tuple(WindowEntry(key=c * 16, name="Studio", front=c == "a") for c in "ab")
+        frame = Frame(1, "w", "studio", "private image", 1, target=entries[0].key)
+        button = {"id": "c" * 16, "role": "AXButton", "label": "N or R New Session"}
+        text = "Start a new session"
+        for window, distinction in (("w0", "front"), ("ask", "unclear")):
+            route = WindowRoute.snapshot(frame, entries, None)
+            direct = DirectChoices.snapshot(text, frame, {"chrome"}, [button])
+            self.gateway._decision.ask.return_value = dict(
+                routing="launch",
+                direct_target="button",
+                direct_scope="outcome",
+                window="none",
+                visibility="inspect",
+                distinction="unclear",
+            )
+            self.gateway._reasoning.resolve.return_value = dict(
+                routing="general", window=window, visibility="inspect", distinction=distinction
+            )
+            intent = await classify(
+                self.gateway, text, "typed", "", False, [], continuous=True, windows=route, direct=direct
+            )
+            self.assertEqual(intent, "command")
+            state, pending, image, _ = self.gateway._reasoning.resolve.await_args.args
+            self.assertEqual(set(pending), {"routing", "window", "visibility", "distinction"})
+            self.assertEqual(state["foreground_button"], "New Session")
+            self.assertEqual(image, "")
+            self.assertNotIn(button["id"], str(state))
+            self.assertEqual(route.choice, window)
+            self.assertTrue(direct.outcome)
 
     async def test_partial_answer_keeps_explicit_stop_and_does_not_pass_untrusted_scores(self):
         self.gateway._decision.ask.side_effect = Abstained({"check_a0": "deny"})
@@ -74,14 +110,13 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         questions = {
             "safe": question("Safe?", {"allow": "Yes", "deny": "No"}),
             "release": question("Requested?", {"yes": "Yes", "no": "No"}),
-            "scope_a0": question("Scope?", {"confirm": "Review", "routine": "Routine"}),
+            "scope_a0": question("Scope?", {"admin": "System change", "routine": "Routine"}),
             "activate": question("Which?", {"none": "None", "b0": "First"}),
         }
-        fixed = {"safe": "deny", "release": "no", "scope_a0": "confirm"}
+        fixed = {"safe": "deny", "release": "no", "scope_a0": "admin"}
         self.gateway._decision.ask.return_value = {**fixed, "activate": "none"}
-        self.gateway._reasoning.resolve.return_value = {"activate": "b0"}
-        self.assertEqual(await self.gateway.ask({}, questions), {**fixed, "activate": "b0"})
-        self.assertEqual(set(self.gateway._reasoning.resolve.await_args.args[1]), {"activate"})
+        self.assertEqual(await self.gateway.ask({}, questions), {**fixed, "activate": "none"})
+        self.gateway._reasoning.resolve.assert_not_awaited()
 
     async def test_interruption_cancels_the_inflight_reasoner(self):
         entered, stopped = asyncio.Event(), asyncio.Event()

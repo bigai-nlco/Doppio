@@ -196,7 +196,7 @@ final class BrowserCanvasTests: XCTestCase {
       })
     let automatic = Review(
       id: review.id, action: action, frame: review.frame, expires: 10,
-      preview: "Example", binding: "", routine: true)
+      preview: "Example", binding: "", validation: .scoped)
     XCTAssertThrowsError(
       try BrowserCanvas.reviewedDrag(automatic) {
         XCTFail("Routine")

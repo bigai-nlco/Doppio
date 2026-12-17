@@ -167,7 +167,7 @@ Use `DOPPIO_CONFIG` and `DOPPIO_ENV` to override file locations. See [model serv
 make doctor && make run
 ```
 
-`make doctor` checks configuration offline. `make run` builds the Mac app on first use. Allow **Accessibility** and **Screen & System Audio Recording**, then click **Continue**. Turn off **Settings → General → Speak** if you have no speech service.
+`make doctor` checks configuration offline. `make run` builds the Mac app on first use. Allow **Accessibility** and **Screen & System Audio Recording** in macOS. Setup closes automatically when both are available. Authenticate only in macOS if prompted. Turn off **Settings → General → Speak** if you have no speech service.
 
 <p align="center">
   <img src="docs/assets/idle.png" width="252" alt="Type a command or turn on the microphone">
@@ -175,7 +175,9 @@ make doctor && make run
   <img src="docs/assets/compact.png" width="138" alt="Compact companion">
 </p>
 
-Type **“Open Calculator”** and press Return. Then try **“Circle the clear button.”** Doppio can ask for missing details or request a typed or spoken confirmation before a consequential action. For guidance only, turn off **Settings → Desktop → Run routine actions**.
+Type **“Open Calculator”** and press Return. Then try **“Circle the clear button.”** Doppio asks for missing details. With control enabled, verified requests can replace content, send messages or change accounts without a second prompt. Only purchases, payments and administrator-level system changes require [Doppio confirmation](docs/safety.md#confirming-consequential-actions). For guidance only, turn off **Settings → Desktop → Run routine actions**.
+
+An explicit request for one press ends after that press. For a requested result, Doppio can inspect a dialog and review the next step. In supported focused editors, it can select a unique visible passage from your instruction and check its formatting. If the editor cannot verify the range or style, Doppio stops.
 
 > [!IMPORTANT]
 > Sharing starts automatically after setup. Check the window badge before entering a request. A clear Finder desktop can include desktop icons. Screen content and instructions may reach your providers and incur charges. The microphone starts off. Choose **Pause Doppio** to stop sharing and listening, or press **Escape twice** to end the session. [Privacy and controls](docs/safety.md)
@@ -235,7 +237,7 @@ Restart Doppio, enable **Speak** and click the microphone. Try **“Show your re
 
 **Help build Doppio.** We welcome pull requests that improve window targeting, test interruptions across devices and languages, add app integrations or measure latency.
 
-Start with the [developer guide](AGENTS.md). Run `make test-core` for Python and JavaScript or `make test-mac` for Swift. For a bug report, include the app version, a reproducible step and what you expected to see. Leave out keys, private screenshots and conversation logs.
+Start with the [developer guide](AGENTS.md). Run `make test-core` for Python and JavaScript or `make test-mac` for Swift. Use `make test-interaction` for offline controller and native input regressions. It builds a separate test executable and leaves the signed app untouched. See [testing with a pinned app](docs/deployment.md#permission-identity-during-development). For a bug report, include the app version, a reproducible step and what you expected to see. Leave out keys, private screenshots and conversation logs.
 
 [Python controller](docs/backend.md) · [Mac companion](docs/interface.md) · [App integrations](docs/adapters/README.md) · [Benchmarks](benchmark/README.md) · [Create an avatar](skills/create-avatar/SKILL.md)
 

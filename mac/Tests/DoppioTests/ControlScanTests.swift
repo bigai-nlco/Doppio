@@ -49,6 +49,21 @@ final class ControlScanTests: XCTestCase {
     XCTAssertNil(empty.message(epoch: 1, from: start, through: frame(5, 10.1, 2)))
   }
 
+  func testDialogAndEditorHintsExpireOnRepaint() throws {
+    let start = frame(1, 1, 1)
+    let end = frame(2, 1.1, 2)
+    let dialog = ControlScan(
+      items: [["role": "AXButton", "modal": true]], page: URL(string: "https://example.org"))
+    XCTAssertNil(dialog.message(epoch: 1, from: start, through: end))
+    let drawing = ControlScan(items: [], page: nil, drawing: true)
+    XCTAssertEqual(
+      drawing.message(epoch: 1, from: start, through: start)?["shortcut_scope"] as? String,
+      "drawing")
+    XCTAssertNil(drawing.message(epoch: 1, from: start, through: end))
+    let covered = frame(4, 1.2, 1, foreground: false)
+    XCTAssertNil(drawing.message(epoch: 1, from: covered, through: covered)?["shortcut_scope"])
+  }
+
   func testButtonCanContainInertDecorationButNoNestedInteraction() throws {
     XCTAssertTrue(Accessibility.passiveChild("AXStaticText", labels: ["Start"]))
     XCTAssertTrue(Accessibility.passiveChild("AXImage", labels: []))

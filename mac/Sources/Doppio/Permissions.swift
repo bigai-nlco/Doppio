@@ -42,7 +42,7 @@ enum PrivacyPane: String {
 
 struct PermissionsView: View {
   @ObservedObject var model: Companion
-  var finishSetup: (() -> Void)?
+  var setup = false
   private var access: DesktopAccess { model.desktopAccess }
   @State private var failedToOpen = false
   @State private var microphone = AVAuthorizationStatus.notDetermined
@@ -96,7 +96,7 @@ struct PermissionsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      if finishSetup != nil {
+      if setup {
         VStack(spacing: 8) {
           AppBadge(size: 60)
           Text("Allow desktop access").font(.title.bold())
@@ -125,7 +125,7 @@ struct PermissionsView: View {
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
 
-      if let finishSetup {
+      if setup {
         HStack {
           Label(
             "\(access.grantedCount) of 2 allowed",
@@ -133,8 +133,6 @@ struct PermissionsView: View {
           ).foregroundStyle(.secondary)
           Spacer()
           Button("Quit Doppio") { NSApp.terminate(nil) }
-          Button("Continue", action: finishSetup)
-            .keyboardShortcut(.defaultAction).disabled(!access.complete)
         }.padding(.top, 8)
       } else {
         Text("Optional").font(.headline).padding(.top, 8)
@@ -151,7 +149,7 @@ struct PermissionsView: View {
       }
     }
     .task {
-      guard finishSetup == nil else { return }
+      guard !setup else { return }
       while !Task.isCancelled {
         microphone = AVCaptureDevice.authorizationStatus(for: .audio)
         try? await Task.sleep(for: .seconds(2))

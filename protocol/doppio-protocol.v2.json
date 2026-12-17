@@ -1,0 +1,2794 @@
+{
+  "$defs": {
+    "Audio": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "audio",
+          "title": "Event",
+          "type": "string"
+        },
+        "pcm": {
+          "maxLength": 65536,
+          "minLength": 1,
+          "title": "Pcm",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "pcm"
+      ],
+      "title": "Audio",
+      "type": "object"
+    },
+    "Cancel": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "cancel",
+          "title": "Event",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "event"
+      ],
+      "title": "Cancel",
+      "type": "object"
+    },
+    "CanvasText": {
+      "additionalProperties": false,
+      "description": "A single new, literal label on a verified drawing surface.",
+      "properties": {
+        "color": {
+          "enum": [
+            "black",
+            "red",
+            "green",
+            "blue",
+            "orange"
+          ],
+          "title": "Color",
+          "type": "string"
+        },
+        "op": {
+          "const": "canvas_text",
+          "title": "Op",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "title": "Text",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "op",
+        "text",
+        "color"
+      ],
+      "title": "CanvasText",
+      "type": "object"
+    },
+    "Click": {
+      "additionalProperties": false,
+      "properties": {
+        "button": {
+          "default": "left",
+          "enum": [
+            "left",
+            "double",
+            "right",
+            "option"
+          ],
+          "title": "Button",
+          "type": "string"
+        },
+        "op": {
+          "const": "click",
+          "title": "Op",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "op"
+      ],
+      "title": "Click",
+      "type": "object"
+    },
+    "Clock": {
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "default": false,
+          "title": "Create",
+          "type": "boolean"
+        },
+        "op": {
+          "const": "clock",
+          "title": "Op",
+          "type": "string"
+        },
+        "size": {
+          "default": 800,
+          "maximum": 1600,
+          "minimum": 300,
+          "title": "Size",
+          "type": "integer"
+        },
+        "style": {
+          "enum": [
+            "school",
+            "railway"
+          ],
+          "title": "Style",
+          "type": "string"
+        },
+        "ticking": {
+          "default": false,
+          "title": "Ticking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "op",
+        "style"
+      ],
+      "title": "Clock",
+      "type": "object"
+    },
+    "Confirmation": {
+      "additionalProperties": false,
+      "description": "Only the native writer may hold one request for a conversational answer.",
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "confirmation",
+          "title": "Event",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "phase": {
+          "enum": [
+            "ask",
+            "close",
+            "redirect"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
+        "question": {
+          "default": "",
+          "maxLength": 240,
+          "title": "Question",
+          "type": "string"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "turn",
+        "id",
+        "phase"
+      ],
+      "title": "Confirmation",
+      "type": "object"
+    },
+    "ConfirmationOnset": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "confirmation_onset",
+          "title": "Event",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "id"
+      ],
+      "title": "ConfirmationOnset",
+      "type": "object"
+    },
+    "ConfirmationText": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "confirmation_text",
+          "title": "Event",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 5000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "id",
+        "text"
+      ],
+      "title": "ConfirmationText",
+      "type": "object"
+    },
+    "Control": {
+      "additionalProperties": false,
+      "properties": {
+        "apps": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Apps"
+        },
+        "assisted": {
+          "default": false,
+          "title": "Assisted",
+          "type": "boolean"
+        },
+        "continuous": {
+          "default": false,
+          "title": "Continuous",
+          "type": "boolean"
+        },
+        "control": {
+          "default": false,
+          "title": "Control",
+          "type": "boolean"
+        },
+        "effort": {
+          "default": "default",
+          "enum": [
+            "default",
+            "none",
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Effort",
+          "type": "string"
+        },
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "control",
+          "title": "Event",
+          "type": "string"
+        },
+        "instructions": {
+          "default": "",
+          "maxLength": 16384,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "mic": {
+          "default": false,
+          "title": "Mic",
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "start",
+            "pause",
+            "stop"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "pace": {
+          "default": "normal",
+          "enum": [
+            "slow",
+            "normal",
+            "fast"
+          ],
+          "title": "Pace",
+          "type": "string"
+        },
+        "proactive": {
+          "default": false,
+          "title": "Proactive",
+          "type": "boolean"
+        },
+        "revision": {
+          "default": false,
+          "title": "Revision",
+          "type": "boolean"
+        },
+        "voice": {
+          "default": false,
+          "title": "Voice",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "mode"
+      ],
+      "title": "Control",
+      "type": "object"
+    },
+    "Controls": {
+      "additionalProperties": false,
+      "properties": {
+        "editor": {
+          "default": false,
+          "title": "Editor",
+          "type": "boolean"
+        },
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "controls",
+          "title": "Event",
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/Element"
+          },
+          "maxItems": 50,
+          "title": "Items",
+          "type": "array"
+        },
+        "seq": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seq"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "enum": [
+                "gmail",
+                "excalidraw",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service"
+        },
+        "shortcut_scope": {
+          "anyOf": [
+            {
+              "enum": [
+                "timeline",
+                "drawing"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shortcut Scope"
+        },
+        "window": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Window",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "window",
+        "items"
+      ],
+      "title": "Controls",
+      "type": "object"
+    },
+    "Drag": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/Point"
+        },
+        "op": {
+          "const": "drag",
+          "title": "Op",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "op",
+        "end"
+      ],
+      "title": "Drag",
+      "type": "object"
+    },
+    "Element": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enabled"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "modal": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Modal"
+        },
+        "role": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "label"
+      ],
+      "title": "Element",
+      "type": "object"
+    },
+    "Fatal": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "fatal",
+          "title": "Event",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "message"
+      ],
+      "title": "Fatal",
+      "type": "object"
+    },
+    "FieldEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "title": "FieldEntry",
+      "type": "object"
+    },
+    "Fill": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FieldEntry"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "op": {
+          "const": "fill",
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "fields"
+      ],
+      "title": "Fill",
+      "type": "object"
+    },
+    "FrameAck": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "frame_ack",
+          "title": "Event",
+          "type": "string"
+        },
+        "seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "seq"
+      ],
+      "title": "FrameAck",
+      "type": "object"
+    },
+    "Hit": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "hit",
+          "title": "Op",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "op"
+      ],
+      "title": "Hit",
+      "type": "object"
+    },
+    "Insert": {
+      "additionalProperties": false,
+      "description": "Insert at a verified caret in one named editor, never replace a selection.",
+      "properties": {
+        "id": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "op": {
+          "const": "insert",
+          "title": "Op",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "op"
+      ],
+      "title": "Insert",
+      "type": "object"
+    },
+    "Invalidate": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "invalidate",
+          "title": "Event",
+          "type": "string"
+        },
+        "takeover": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Takeover"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event"
+      ],
+      "title": "Invalidate",
+      "type": "object"
+    },
+    "Key": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "pattern": "^([a-z0-9]|left|right|up|down|tab|enter|escape|space|backspace|delete|home|end|minus|plus|comma|period|slash|backslash)$",
+          "title": "Key",
+          "type": "string"
+        },
+        "modifiers": {
+          "items": {
+            "enum": [
+              "cmd",
+              "ctrl",
+              "alt",
+              "shift"
+            ],
+            "type": "string"
+          },
+          "maxItems": 4,
+          "title": "Modifiers",
+          "type": "array"
+        },
+        "op": {
+          "const": "key",
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "key"
+      ],
+      "title": "Key",
+      "type": "object"
+    },
+    "Mail": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "compose",
+          "title": "Op",
+          "type": "string"
+        },
+        "paragraphs": {
+          "items": {
+            "$ref": "#/$defs/Paragraph"
+          },
+          "maxItems": 20,
+          "title": "Paragraphs",
+          "type": "array"
+        },
+        "subject": {
+          "maxLength": 200,
+          "title": "Subject",
+          "type": "string"
+        },
+        "underline": {
+          "default": "",
+          "maxLength": 80,
+          "title": "Underline",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "subject",
+        "paragraphs"
+      ],
+      "title": "Mail",
+      "type": "object"
+    },
+    "Mark": {
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "anyOf": [
+            {
+              "enum": [
+                "cream",
+                "red",
+                "blue",
+                "green",
+                "white",
+                "yellow",
+                "black",
+                "orange",
+                "purple",
+                "pink",
+                "navy",
+                "teal",
+                "cyan",
+                "gray",
+                "brown"
+              ],
+              "type": "string"
+            },
+            {
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "type": "string"
+            },
+            {
+              "enum": [
+                "auto",
+                "transparent"
+              ],
+              "type": "string"
+            }
+          ],
+          "default": "auto",
+          "title": "Background"
+        },
+        "background_opacity": {
+          "default": 0.92,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Background Opacity",
+          "type": "number"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "enum": [
+                "cream",
+                "red",
+                "blue",
+                "green",
+                "white",
+                "yellow",
+                "black",
+                "orange",
+                "purple",
+                "pink",
+                "navy",
+                "teal",
+                "cyan",
+                "gray",
+                "brown"
+              ],
+              "type": "string"
+            },
+            {
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "type": "string"
+            }
+          ],
+          "default": "cream",
+          "title": "Color"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "opacity": {
+          "default": 1,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Opacity",
+          "type": "number"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "maxItems": 64,
+          "title": "Points",
+          "type": "array"
+        },
+        "shape": {
+          "default": "label",
+          "enum": [
+            "label",
+            "arrow",
+            "ring",
+            "check",
+            "box",
+            "line",
+            "path"
+          ],
+          "title": "Shape",
+          "type": "string"
+        },
+        "size": {
+          "default": 27,
+          "maximum": 120,
+          "minimum": 12,
+          "title": "Size",
+          "type": "integer"
+        },
+        "stroke": {
+          "default": 3,
+          "maximum": 14,
+          "minimum": 1,
+          "title": "Stroke",
+          "type": "number"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        },
+        "text": {
+          "default": "",
+          "maxLength": 600,
+          "title": "Text",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "id"
+      ],
+      "title": "Mark",
+      "type": "object"
+    },
+    "Metric": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "metric",
+          "title": "Event",
+          "type": "string"
+        },
+        "ms": {
+          "minimum": 0,
+          "title": "Ms",
+          "type": "number"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "name",
+        "ms"
+      ],
+      "title": "Metric",
+      "type": "object"
+    },
+    "Move": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "enum": [
+            "left",
+            "right",
+            "up",
+            "down"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "op": {
+          "const": "move",
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "direction"
+      ],
+      "title": "Move",
+      "type": "object"
+    },
+    "Notice": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "enum": [
+            "status",
+            "pause",
+            "mic_error",
+            "error"
+          ],
+          "title": "Event",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "message"
+      ],
+      "title": "Notice",
+      "type": "object"
+    },
+    "Observation": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "App",
+          "type": "string"
+        },
+        "captured_at_ns": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Captured At Ns"
+        },
+        "desktop": {
+          "default": false,
+          "title": "Desktop",
+          "type": "boolean"
+        },
+        "desktop_unavailable": {
+          "default": false,
+          "title": "Desktop Unavailable",
+          "type": "boolean"
+        },
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "frame",
+          "title": "Event",
+          "type": "string"
+        },
+        "foreground": {
+          "default": true,
+          "title": "Foreground",
+          "type": "boolean"
+        },
+        "image": {
+          "default": "",
+          "maxLength": 3000000,
+          "title": "Image",
+          "type": "string"
+        },
+        "seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        },
+        "window": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Window",
+          "type": "string"
+        },
+        "windows": {
+          "items": {
+            "$ref": "#/$defs/WindowEntry"
+          },
+          "maxItems": 16,
+          "title": "Windows",
+          "type": "array"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "app",
+        "window",
+        "seq"
+      ],
+      "title": "Observation",
+      "type": "object"
+    },
+    "Open": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "open",
+          "title": "Op",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,90}$",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "target"
+      ],
+      "title": "Open",
+      "type": "object"
+    },
+    "Paragraph": {
+      "additionalProperties": false,
+      "properties": {
+        "font": {
+          "default": "Arial",
+          "enum": [
+            "Arial",
+            "Georgia",
+            "Comic Sans MS",
+            "Verdana",
+            "Courier New",
+            "Times New Roman"
+          ],
+          "title": "Font",
+          "type": "string"
+        },
+        "size": {
+          "default": 16,
+          "maximum": 48,
+          "minimum": 10,
+          "title": "Size",
+          "type": "integer"
+        },
+        "text": {
+          "maxLength": 1000,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "Paragraph",
+      "type": "object"
+    },
+    "Photo": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "photo",
+          "title": "Op",
+          "type": "string"
+        },
+        "winner": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Winner",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "op",
+        "winner"
+      ],
+      "title": "Photo",
+      "type": "object"
+    },
+    "Play": {
+      "additionalProperties": false,
+      "properties": {
+        "autonomous": {
+          "default": false,
+          "title": "Autonomous",
+          "type": "boolean"
+        },
+        "directions": {
+          "items": {
+            "enum": [
+              "left",
+              "right",
+              "up",
+              "down"
+            ],
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Directions",
+          "type": "array"
+        },
+        "interval_ms": {
+          "default": 260,
+          "maximum": 3000,
+          "minimum": 60,
+          "title": "Interval Ms",
+          "type": "integer"
+        },
+        "op": {
+          "const": "play",
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "title": "Play",
+      "type": "object"
+    },
+    "Playback": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmation": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirmation"
+        },
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "pcm",
+          "title": "Event",
+          "type": "string"
+        },
+        "pcm": {
+          "maxLength": 5120,
+          "minLength": 1,
+          "title": "Pcm",
+          "type": "string"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "pcm"
+      ],
+      "title": "Playback",
+      "type": "object"
+    },
+    "Point": {
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "Point",
+      "type": "object"
+    },
+    "Press": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "op": {
+          "const": "press",
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "id"
+      ],
+      "title": "Press",
+      "type": "object"
+    },
+    "Proposal": {
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "approval": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval"
+        ]
+      },
+      "properties": {
+        "action": {
+          "discriminator": {
+            "mapping": {
+              "canvas_text": "#/$defs/CanvasText",
+              "click": "#/$defs/Click",
+              "clock": "#/$defs/Clock",
+              "compose": "#/$defs/Mail",
+              "drag": "#/$defs/Drag",
+              "fill": "#/$defs/Fill",
+              "hit": "#/$defs/Hit",
+              "insert": "#/$defs/Insert",
+              "key": "#/$defs/Key",
+              "move": "#/$defs/Move",
+              "open": "#/$defs/Open",
+              "photo": "#/$defs/Photo",
+              "play": "#/$defs/Play",
+              "press": "#/$defs/Press",
+              "revise": "#/$defs/Revise",
+              "round": "#/$defs/Round",
+              "sample": "#/$defs/Sample",
+              "scan": "#/$defs/Scan",
+              "scroll": "#/$defs/Scroll",
+              "search": "#/$defs/Search",
+              "select_text": "#/$defs/SelectText",
+              "send": "#/$defs/Send",
+              "send_visible": "#/$defs/SendVisible",
+              "style_text": "#/$defs/StyleText",
+              "track": "#/$defs/Track",
+              "type": "#/$defs/TypeText",
+              "video": "#/$defs/Video"
+            },
+            "propertyName": "op"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Click"
+            },
+            {
+              "$ref": "#/$defs/Drag"
+            },
+            {
+              "$ref": "#/$defs/CanvasText"
+            },
+            {
+              "$ref": "#/$defs/Scroll"
+            },
+            {
+              "$ref": "#/$defs/Key"
+            },
+            {
+              "$ref": "#/$defs/SelectText"
+            },
+            {
+              "$ref": "#/$defs/StyleText"
+            },
+            {
+              "$ref": "#/$defs/TypeText"
+            },
+            {
+              "$ref": "#/$defs/Fill"
+            },
+            {
+              "$ref": "#/$defs/Insert"
+            },
+            {
+              "$ref": "#/$defs/Revise"
+            },
+            {
+              "$ref": "#/$defs/Press"
+            },
+            {
+              "$ref": "#/$defs/Open"
+            },
+            {
+              "$ref": "#/$defs/Search"
+            },
+            {
+              "$ref": "#/$defs/Play"
+            },
+            {
+              "$ref": "#/$defs/Track"
+            },
+            {
+              "$ref": "#/$defs/Clock"
+            },
+            {
+              "$ref": "#/$defs/Scan"
+            },
+            {
+              "$ref": "#/$defs/Video"
+            },
+            {
+              "$ref": "#/$defs/Mail"
+            },
+            {
+              "$ref": "#/$defs/Send"
+            },
+            {
+              "$ref": "#/$defs/SendVisible"
+            },
+            {
+              "$ref": "#/$defs/Round"
+            },
+            {
+              "$ref": "#/$defs/Move"
+            },
+            {
+              "$ref": "#/$defs/Hit"
+            },
+            {
+              "$ref": "#/$defs/Sample"
+            },
+            {
+              "$ref": "#/$defs/Photo"
+            }
+          ],
+          "title": "Action"
+        },
+        "approval": {
+          "anyOf": [
+            {
+              "enum": [
+                "purchase",
+                "admin"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approval"
+        },
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "action",
+          "title": "Event",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "routine": {
+          "default": false,
+          "title": "Routine",
+          "type": "boolean"
+        },
+        "seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "window": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Window",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "id",
+        "window",
+        "seq",
+        "event",
+        "action"
+      ],
+      "then": {
+        "properties": {
+          "action": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "click",
+                  "drag",
+                  "fill",
+                  "insert",
+                  "key",
+                  "press",
+                  "type"
+                ]
+              }
+            }
+          },
+          "routine": {
+            "const": false
+          }
+        }
+      },
+      "title": "Proposal",
+      "type": "object"
+    },
+    "Ready": {
+      "additionalProperties": false,
+      "properties": {
+        "endpoints": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Endpoints",
+          "type": "object"
+        },
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "ready",
+          "title": "Event",
+          "type": "string"
+        },
+        "minutes": {
+          "maximum": 240,
+          "minimum": 1,
+          "title": "Minutes",
+          "type": "integer"
+        },
+        "missing": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing",
+          "type": "array"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "endpoints",
+        "missing",
+        "minutes"
+      ],
+      "title": "Ready",
+      "type": "object"
+    },
+    "Receipt": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "receipt",
+          "title": "Event",
+          "type": "string"
+        },
+        "focus_verified": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Focus Verified"
+        },
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "info": {
+          "default": "",
+          "maxLength": 65536,
+          "title": "Info",
+          "type": "string"
+        },
+        "posted_at_ns": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Posted At Ns"
+        },
+        "result": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "id",
+        "result"
+      ],
+      "title": "Receipt",
+      "type": "object"
+    },
+    "Reply": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "reply",
+          "title": "Event",
+          "type": "string"
+        },
+        "spoken": {
+          "title": "Spoken",
+          "type": "boolean"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "text",
+        "spoken"
+      ],
+      "title": "Reply",
+      "type": "object"
+    },
+    "Revise": {
+      "additionalProperties": false,
+      "description": "Review one change to a proven, still-focused insertion.",
+      "properties": {
+        "after": {
+          "maxLength": 1000,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "title": "After",
+          "type": "string"
+        },
+        "before": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "title": "Before",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "op": {
+          "const": "revise",
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "before",
+        "after"
+      ],
+      "title": "Revise",
+      "type": "object"
+    },
+    "Round": {
+      "additionalProperties": false,
+      "properties": {
+        "capture_if": {
+          "default": "never",
+          "enum": [
+            "left",
+            "right",
+            "never"
+          ],
+          "title": "Capture If",
+          "type": "string"
+        },
+        "left": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Left",
+          "type": "string"
+        },
+        "op": {
+          "const": "round",
+          "title": "Op",
+          "type": "string"
+        },
+        "right": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Right",
+          "type": "string"
+        },
+        "show_gesture": {
+          "default": false,
+          "title": "Show Gesture",
+          "type": "boolean"
+        },
+        "shutter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "op",
+        "left",
+        "right"
+      ],
+      "title": "Round",
+      "type": "object"
+    },
+    "Sample": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "sample",
+          "title": "Op",
+          "type": "string"
+        },
+        "seconds": {
+          "maximum": 86400,
+          "minimum": 0,
+          "title": "Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "op",
+        "seconds"
+      ],
+      "title": "Sample",
+      "type": "object"
+    },
+    "Scan": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 86400,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End"
+        },
+        "op": {
+          "const": "scan",
+          "title": "Op",
+          "type": "string"
+        },
+        "samples": {
+          "default": 24,
+          "maximum": 48,
+          "minimum": 2,
+          "title": "Samples",
+          "type": "integer"
+        },
+        "start": {
+          "default": 0,
+          "maximum": 86400,
+          "minimum": 0,
+          "title": "Start",
+          "type": "number"
+        },
+        "subject": {
+          "maxLength": 220,
+          "minLength": 2,
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "subject"
+      ],
+      "title": "Scan",
+      "type": "object"
+    },
+    "Scene": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "overlay",
+          "title": "Event",
+          "type": "string"
+        },
+        "marks": {
+          "items": {
+            "$ref": "#/$defs/Mark"
+          },
+          "maxItems": 25,
+          "title": "Marks",
+          "type": "array"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "window": {
+          "anyOf": [
+            {
+              "maxLength": 2048,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "marks"
+      ],
+      "title": "Scene",
+      "type": "object"
+    },
+    "Scroll": {
+      "additionalProperties": false,
+      "properties": {
+        "lines": {
+          "maximum": 25,
+          "minimum": -25,
+          "title": "Lines",
+          "type": "integer"
+        },
+        "op": {
+          "const": "scroll",
+          "title": "Op",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "op",
+        "lines"
+      ],
+      "title": "Scroll",
+      "type": "object"
+    },
+    "Search": {
+      "additionalProperties": false,
+      "description": "Only search text. The host owns the browser and the destination.",
+      "properties": {
+        "op": {
+          "const": "search",
+          "title": "Op",
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 384,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "query"
+      ],
+      "title": "Search",
+      "type": "object"
+    },
+    "SelectText": {
+      "additionalProperties": false,
+      "description": "Select one visible, verbatim span in the focused editor.",
+      "properties": {
+        "op": {
+          "const": "select_text",
+          "title": "Op",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "title": "Text",
+          "type": "string"
+        },
+        "then": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyleText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "op",
+        "text"
+      ],
+      "title": "SelectText",
+      "type": "object"
+    },
+    "Send": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "send",
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "title": "Send",
+      "type": "object"
+    },
+    "SendVisible": {
+      "additionalProperties": false,
+      "description": "A single, visible send control with material details for operator review.",
+      "properties": {
+        "op": {
+          "const": "send_visible",
+          "title": "Op",
+          "type": "string"
+        },
+        "recipient": {
+          "maxLength": 254,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Recipient",
+          "type": "string"
+        },
+        "subject": {
+          "maxLength": 200,
+          "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+          "title": "Subject",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "op",
+        "recipient",
+        "subject"
+      ],
+      "title": "SendVisible",
+      "type": "object"
+    },
+    "Signal": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "enum": [
+            "idle",
+            "release",
+            "listening",
+            "question",
+            "pcm_end"
+          ],
+          "title": "Event",
+          "type": "string"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event"
+      ],
+      "title": "Signal",
+      "type": "object"
+    },
+    "StyleText": {
+      "additionalProperties": false,
+      "description": "Set a style on a previously verified exact selection once.",
+      "properties": {
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "op": {
+          "const": "style_text",
+          "title": "Op",
+          "type": "string"
+        },
+        "style": {
+          "enum": [
+            "bold",
+            "italic",
+            "underline"
+          ],
+          "title": "Style",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "style",
+        "enabled"
+      ],
+      "title": "StyleText",
+      "type": "object"
+    },
+    "Submit": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "say",
+          "title": "Event",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 65536,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "text"
+      ],
+      "title": "Submit",
+      "type": "object"
+    },
+    "Takeover": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "takeover",
+          "title": "Event",
+          "type": "string"
+        },
+        "serial": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Serial",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "serial"
+      ],
+      "title": "Takeover",
+      "type": "object"
+    },
+    "TargetWindow": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "target_window",
+          "title": "Event",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "present": {
+          "title": "Present",
+          "type": "boolean"
+        },
+        "seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "window": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Window",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "id",
+        "window",
+        "seq",
+        "event",
+        "key",
+        "present"
+      ],
+      "title": "TargetWindow",
+      "type": "object"
+    },
+    "Text": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "enum": [
+            "partial",
+            "utterance"
+          ],
+          "title": "Event",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "text"
+      ],
+      "title": "Text",
+      "type": "object"
+    },
+    "Timing": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "timing",
+          "title": "Event",
+          "type": "string"
+        },
+        "ms": {
+          "maximum": 3600000,
+          "minimum": 0,
+          "title": "Ms",
+          "type": "number"
+        },
+        "name": {
+          "enum": [
+            "visible_ms",
+            "stop_ms",
+            "playback_ms",
+            "review_ms",
+            "approved_ms",
+            "review_open_ms",
+            "review_clarify_ms",
+            "review_cancel_ms",
+            "review_redirect_ms",
+            "review_expire_ms",
+            "review_revoke_ms"
+          ],
+          "title": "Name",
+          "type": "string"
+        },
+        "turn": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Turn"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "name",
+        "ms"
+      ],
+      "title": "Timing",
+      "type": "object"
+    },
+    "Track": {
+      "additionalProperties": false,
+      "properties": {
+        "instruction": {
+          "maxLength": 200,
+          "minLength": 2,
+          "title": "Instruction",
+          "type": "string"
+        },
+        "op": {
+          "const": "track",
+          "title": "Op",
+          "type": "string"
+        },
+        "seconds": {
+          "default": 60,
+          "maximum": 65,
+          "minimum": 1,
+          "title": "Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "op",
+        "instruction"
+      ],
+      "title": "Track",
+      "type": "object"
+    },
+    "TypeText": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "type",
+          "title": "Op",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x08\\x0b-\\x1f\\x7f]+$",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "text"
+      ],
+      "title": "TypeText",
+      "type": "object"
+    },
+    "Video": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "video",
+          "title": "Op",
+          "type": "string"
+        },
+        "play": {
+          "default": false,
+          "title": "Play",
+          "type": "boolean"
+        },
+        "seconds": {
+          "maximum": 86400,
+          "minimum": 0,
+          "title": "Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "op",
+        "seconds"
+      ],
+      "title": "Video",
+      "type": "object"
+    },
+    "ViewChanged": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "view_changed",
+          "title": "Event",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "event"
+      ],
+      "title": "ViewChanged",
+      "type": "object"
+    },
+    "WindowEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "front": {
+          "title": "Front",
+          "type": "boolean"
+        },
+        "key": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "name",
+        "front"
+      ],
+      "title": "WindowEntry",
+      "type": "object"
+    },
+    "client": {
+      "discriminator": {
+        "mapping": {
+          "audio": "#/$defs/Audio",
+          "cancel": "#/$defs/Cancel",
+          "confirmation": "#/$defs/Confirmation",
+          "control": "#/$defs/Control",
+          "controls": "#/$defs/Controls",
+          "frame": "#/$defs/Observation",
+          "receipt": "#/$defs/Receipt",
+          "say": "#/$defs/Submit",
+          "takeover": "#/$defs/Takeover",
+          "timing": "#/$defs/Timing",
+          "view_changed": "#/$defs/ViewChanged"
+        },
+        "propertyName": "event"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Control"
+        },
+        {
+          "$ref": "#/$defs/Observation"
+        },
+        {
+          "$ref": "#/$defs/Controls"
+        },
+        {
+          "$ref": "#/$defs/Audio"
+        },
+        {
+          "$ref": "#/$defs/Submit"
+        },
+        {
+          "$ref": "#/$defs/Cancel"
+        },
+        {
+          "$ref": "#/$defs/Takeover"
+        },
+        {
+          "$ref": "#/$defs/Receipt"
+        },
+        {
+          "$ref": "#/$defs/Confirmation"
+        },
+        {
+          "$ref": "#/$defs/Timing"
+        },
+        {
+          "$ref": "#/$defs/ViewChanged"
+        }
+      ]
+    },
+    "service": {
+      "discriminator": {
+        "mapping": {
+          "action": "#/$defs/Proposal",
+          "confirmation_onset": "#/$defs/ConfirmationOnset",
+          "confirmation_text": "#/$defs/ConfirmationText",
+          "error": "#/$defs/Notice",
+          "fatal": "#/$defs/Fatal",
+          "frame_ack": "#/$defs/FrameAck",
+          "idle": "#/$defs/Signal",
+          "invalidate": "#/$defs/Invalidate",
+          "listening": "#/$defs/Signal",
+          "metric": "#/$defs/Metric",
+          "mic_error": "#/$defs/Notice",
+          "overlay": "#/$defs/Scene",
+          "partial": "#/$defs/Text",
+          "pause": "#/$defs/Notice",
+          "pcm": "#/$defs/Playback",
+          "pcm_end": "#/$defs/Signal",
+          "question": "#/$defs/Signal",
+          "ready": "#/$defs/Ready",
+          "release": "#/$defs/Signal",
+          "reply": "#/$defs/Reply",
+          "status": "#/$defs/Notice",
+          "target_window": "#/$defs/TargetWindow",
+          "utterance": "#/$defs/Text"
+        },
+        "propertyName": "event"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Fatal"
+        },
+        {
+          "$ref": "#/$defs/Ready"
+        },
+        {
+          "$ref": "#/$defs/Signal"
+        },
+        {
+          "$ref": "#/$defs/Notice"
+        },
+        {
+          "$ref": "#/$defs/Text"
+        },
+        {
+          "$ref": "#/$defs/Reply"
+        },
+        {
+          "$ref": "#/$defs/ConfirmationOnset"
+        },
+        {
+          "$ref": "#/$defs/ConfirmationText"
+        },
+        {
+          "$ref": "#/$defs/Invalidate"
+        },
+        {
+          "$ref": "#/$defs/FrameAck"
+        },
+        {
+          "$ref": "#/$defs/Scene"
+        },
+        {
+          "$ref": "#/$defs/Playback"
+        },
+        {
+          "$ref": "#/$defs/Metric"
+        },
+        {
+          "$ref": "#/$defs/Proposal"
+        },
+        {
+          "$ref": "#/$defs/TargetWindow"
+        }
+      ]
+    }
+  },
+  "$id": "urn:doppio:protocol:v2",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/client"
+    },
+    {
+      "$ref": "#/$defs/service"
+    }
+  ],
+  "title": "Doppio inherited pipes",
+  "x-client-record-bytes": 4194304
+}

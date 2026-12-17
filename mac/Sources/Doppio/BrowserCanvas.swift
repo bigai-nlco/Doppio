@@ -324,7 +324,7 @@ final class BrowserCanvas {
     _ review: Review, valid: () -> Bool
   ) throws -> UInt64 {
     let target = review.frame.surface
-    guard !review.routine, !review.preview.isEmpty, review.frame.foreground,
+    guard review.validation == .bound, review.frame.foreground,
       case .drag(let path) = Gesture(review.action, on: target),
       permitted(target), valid(), NSEvent.pressedMouseButtons == 0,
       let page = Accessibility.document(target),

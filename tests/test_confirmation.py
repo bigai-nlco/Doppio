@@ -163,6 +163,17 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.s.pending)
         self.s.run.assert_not_called()
 
+    async def test_same_effect_rearms_without_speaking_or_execing_twice(self):
+        self.s.accept(self.request)
+        await asyncio.sleep(0)
+        self.phase("close")
+        self.s.accept(self.request)
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.output("pcm")), 1)
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertEqual(self.s.confirmation.id, self.token)
+        self.assertFalse(self.output("confirmation_text"))
+
     async def test_ordinary_speech_still_revokes_immediately(self):
         self.s.heard("start", "")
         self.s.accept(self.request)

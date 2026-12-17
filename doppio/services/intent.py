@@ -8,16 +8,23 @@ from ..core.intent import interpret
 from ..core.ports import Decisions, Desktop, Metric
 from ..core.shortcuts import DirectChoices
 from ..core.workflows.windows import WindowRoute
-from ..domain.context import Conversation
+from ..domain.context import Conversation, Frame
 from .jobs import Jobs
 
 Prediction = tuple[str, WindowRoute | None, DirectChoices | None]
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class Candidate:
     text: str
     prediction: asyncio.Task[Prediction]
+    frame: Frame | None
+    evidence: tuple
+    started: float
+    finished: float | None = None
+
+    def completed(self, _task) -> None:
+        self.finished = time.monotonic()
 
 
 class IntentCache:
@@ -58,7 +65,12 @@ class IntentCache:
                 and not self.state.visible()
             ):
                 direct = DirectChoices.snapshot(
-                    text, self.desktop.frame, self.applications, self.desktop.controls
+                    text,
+                    self.desktop.frame,
+                    self.applications,
+                    self.desktop.controls,
+                    scope=self.desktop.shortcut_scope,
+                    edits=self.state.insertion is None,
                 )
         intent = await interpret(
             self.models,
@@ -76,6 +88,8 @@ class IntentCache:
                 and not any(item["role"].endswith("Field") for item in self.desktop.controls)
             ),
         )
+        if intent in {"ignore", "cancel", "stop", "clarify"}:
+            return intent, None, None
         return intent, route, direct if direct and direct.attempted else None
 
     async def _predict(self, text: str) -> Prediction:
@@ -83,11 +97,39 @@ class IntentCache:
             await asyncio.sleep(self.delay)
         return await self._interpret(text, "speech")
 
+    def _evidence(self) -> tuple:
+        if self.state.delegation:
+            return ()
+        return (
+            self.desktop.windows,
+            self.desktop.shortcut_scope,
+            self.desktop.service,
+            self.desktop.editor,
+            tuple(tuple(sorted(item.items())) for item in self.desktop.controls),
+        )
+
+    def _current_view(self, candidate: Candidate) -> bool:
+        frame = candidate.frame
+        if frame is None:
+            return self.desktop.frame is None
+        # A game direction carries no predicted point. Its own live board check
+        # is still required. All editor/field candidates expire with the image.
+        if self.state.delegation == "play":
+            return frame.same_surface(self.desktop.frame)
+        return frame.same_view(self.desktop.frame) and candidate.evidence == self._evidence()
+
     def prepare(self, text: str) -> None:
-        if self._current and self._current.text == text:
+        if self._current and self._current.text == text and self._current_view(self._current):
             return
         self.cancel()
-        self._current = Candidate(text, self.scheduler.start("intent", self._predict(text)))
+        self._current = Candidate(
+            text,
+            self.scheduler.start("intent", self._predict(text)),
+            self.desktop.frame,
+            self._evidence(),
+            time.monotonic(),
+        )
+        self._current.prediction.add_done_callback(self._current.completed)
 
     def short_turn(self, text: str) -> bool:
         """An already resolved, single-word input under a current game binding.
@@ -124,9 +166,24 @@ class IntentCache:
     async def resolve_turn(self, text: str, source: str) -> Prediction:
         candidate = self._current
         if source == "speech" and candidate and candidate.text == text:
+            if not self._current_view(candidate):
+                self.metric("intent_invalidated", 1)
+                self.cancel()
+                return await self._interpret(text, source)
             self._current = None
+            self.metric(
+                "intent_prefetch_ms",
+                ((candidate.finished or time.monotonic()) - candidate.started) * 1000,
+            )
+            prediction = await candidate.prediction
+            # The view can also change *during* the residual wait at commit.
+            # Preserve a stop or abstention. Never reuse stale action candidates.
+            if not self._current_view(candidate):
+                self.metric("intent_invalidated", 1)
+                if prediction[0] in {"ignore", "cancel", "stop", "clarify"}:
+                    return prediction[0], None, None
+                return await self._interpret(text, source)
             self.metric("intent_reused", 1)
-            # A low-confidence result is an abstention, not a reason to retry the same prediction.
-            return await candidate.prediction
+            return prediction
         self.cancel()
         return await self._interpret(text, source)

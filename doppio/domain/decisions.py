@@ -59,6 +59,14 @@ class MissingTarget(Rejected):
     """No eligible visible control could be identified before dispatch."""
 
 
+class UnclearGoal(MissingTarget):
+    """The reviewer could not establish how far the current task extends."""
+
+
+class PolicyDenied(Rejected):
+    """An independent policy check vetoed a candidate. Never re-propose it."""
+
+
 class NeedsEvidence(MissingTarget):
     """Reconsider once on changed pixels. Nothing has been dispatched."""
 

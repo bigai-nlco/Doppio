@@ -9,7 +9,9 @@ struct BrowserText {
     case key(String, [String])
 
     init?(_ data: Message, on target: Surface) {
-      guard target.app == Chrome.bundle else { return nil }
+      guard target.app == Chrome.bundle || BrowserText.requiresSelection(data, on: target) else {
+        return nil
+      }
       switch data["op"] as? String {
       case "drag":
         guard case .drag(let points) = BrowserCanvas.Gesture(data, on: target) else { return nil }
@@ -42,7 +44,7 @@ struct BrowserText {
   private let gesture: Gesture
   private let element: AXUIElement
   private let document: AXUIElement
-  private let url: URL
+  private let url: URL?
   private let selection: CFRange?
 
   var formatsSelection: Bool {
@@ -58,9 +60,41 @@ struct BrowserText {
     return hit
   }
 
+  static func requiresSelection(_ data: Message, on target: Surface) -> Bool {
+    guard data["op"] as? String == "key",
+      let key = data["key"] as? String, ["b", "i", "u"].contains(key.lowercased()),
+      let mods = data["modifiers"] as? [String]
+    else { return false }
+    guard Set(mods) == ["cmd"] else { return false }
+    if target.app == Chrome.bundle || target.app == "com.apple.Safari" { return true }
+    // Keep native non-text shortcuts (for example, inspecting an item) reviewed separately.
+    guard let focus = FieldWriter.currentFocus(target),
+      let role = Accessibility.attribute(focus, kAXRoleAttribute) as? String
+    else { return true }
+    return ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
+  }
+
   static func resolve(_ data: Message, on surface: Surface) -> Self? {
-    guard let gesture = Gesture(data, on: surface), !IsSecureEventInputEnabled(),
-      let doc = Accessibility.document(surface),
+    guard let gesture = Gesture(data, on: surface), !IsSecureEventInputEnabled() else { return nil }
+    if surface.app != Chrome.bundle {
+      guard surface.app != "com.apple.Safari", let focus = FieldWriter.currentFocus(surface),
+        let item = RoutineInput.inspect(surface, at: nil, expecting: focus), item.editable,
+        !Chrome.isSend(item.label), Accessibility.webAncestor(focus, pid: surface.pid) == nil,
+        let window = Accessibility.attribute(focus, kAXWindowAttribute),
+        CFGetTypeID(window) == AXUIElementGetTypeID(),
+        let range = RoutineInput.selectedRange(focus),
+        gesture.accepts(role: item.role, selection: range)
+      else { return nil }
+      let app = AXUIElementCreateApplication(surface.pid)
+      AXUIElementSetMessagingTimeout(app, 0.04)
+      guard let front = Accessibility.attribute(app, kAXFocusedWindowAttribute),
+        CFEqual(front, window)
+      else { return nil }
+      return Self(
+        gesture: gesture, element: focus, document: window as! AXUIElement, url: nil,
+        selection: range)
+    }
+    guard let doc = Accessibility.document(surface),
       let url = Accessibility.attribute(doc, kAXURLAttribute) as? URL, Chrome.safeLink(url)
     else { return nil }
     let node: AXUIElement?

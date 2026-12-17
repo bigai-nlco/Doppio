@@ -43,7 +43,9 @@ struct DoubleClick {
       && !labels.contains(where: Chrome.isSend)
   }
 
-  private static func resolve(_ point: CGPoint, on surface: Surface) throws -> Self {
+  func belongs(to field: AXUIElement) -> Bool { target.editable && CFEqual(element, field) }
+
+  static func resolve(_ point: CGPoint, on surface: Surface) throws -> Self {
     guard !surface.isDesktop, surface.bounds.contains(point), !IsSecureEventInputEnabled()
     else { throw Failure("Invalid double-click point") }
     let system = AXUIElementCreateSystemWide()
@@ -74,7 +76,7 @@ struct DoubleClick {
       if role == "AXTextArea" || role == "AXTextField" {
         // Static glyphs can have AXEnabled=false even though their parent is
         // editable. Check enabled state and field labels on the actual owner.
-        guard
+        guard !canActivate,
           permitsEditor(
             role: role, subrole: subrole,
             enabled: Accessibility.attribute(node, kAXEnabledAttribute) as? Bool,
@@ -177,7 +179,7 @@ struct DoubleClick {
   }
 
   static func acceptsChild(_ role: String, hasAction: Bool) -> Bool {
-    passive(role) || (!hasAction && ["AXUnknown", "AXLayoutItem", "AXMark"].contains(role))
+    !hasAction && (passive(role) || ["AXUnknown", "AXLayoutItem", "AXMark"].contains(role))
   }
 
   private static func focusedGlyph(at point: CGPoint, on surface: Surface) -> AXUIElement? {
@@ -239,5 +241,48 @@ struct DoubleClick {
       try? await Task.sleep(for: .milliseconds(15))
     }
     return false
+  }
+}
+
+/// A reviewed native item open is never evidence of a text selection.
+struct ItemOpen {
+  let point: CGPoint
+  private let element: AXUIElement
+  private let window: AXUIElement
+
+  static func resolve(_ data: Message, on surface: Surface) -> Self? {
+    guard let point = DoubleClick.point(data, on: surface) else { return nil }
+    return resolve(point, on: surface)
+  }
+
+  private static func resolve(_ point: CGPoint, on surface: Surface) -> Self? {
+    guard ![Chrome.bundle, "com.apple.Safari"].contains(surface.app), !surface.isDesktop,
+      !IsSecureEventInputEnabled(), surface.bounds.contains(point)
+    else { return nil }
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.04)
+    var node: AXUIElement?
+    var pid: pid_t = 0
+    let app = AXUIElementCreateApplication(surface.pid)
+    AXUIElementSetMessagingTimeout(app, 0.04)
+    guard
+      AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &node) == .success,
+      let node, AXUIElementGetPid(node, &pid) == .success, pid == surface.pid,
+      let role = Accessibility.attribute(node, kAXRoleAttribute) as? String,
+      ["AXRow", "AXCell", "AXImage"].contains(role),
+      Accessibility.attribute(node, kAXEnabledAttribute) as? Bool != false,
+      !Accessibility.labels(node).contains(where: RoutineInput.sensitive),
+      Accessibility.webAncestor(node, pid: pid) == nil,
+      let window = Accessibility.attribute(node, kAXWindowAttribute),
+      CFGetTypeID(window) == AXUIElementGetTypeID(),
+      let current = Accessibility.attribute(app, kAXFocusedWindowAttribute),
+      CFEqual(window, current)
+    else { return nil }
+    return Self(point: point, element: node, window: window as! AXUIElement)
+  }
+
+  func matches(_ surface: Surface) -> Bool {
+    guard let other = Self.resolve(point, on: surface) else { return false }
+    return CFEqual(element, other.element) && CFEqual(window, other.window)
   }
 }

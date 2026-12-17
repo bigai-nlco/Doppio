@@ -33,7 +33,12 @@ async def proposal_record(request: Proposal | TargetWindow, origin: Observation)
         if isinstance(request, TargetWindow):
             await desktop.target_window(request.key, present=request.present)
         else:
-            await desktop.dispatch(request.action.model_dump(), desktop.frame, routine=request.routine)
+            await desktop.dispatch(
+                request.action.model_dump(),
+                desktop.frame,
+                routine=request.routine,
+                approval=request.approval,
+            )
     except Rejected:
         (record,) = sent
         OUTBOUND.validate_python(record)

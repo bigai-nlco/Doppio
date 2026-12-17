@@ -48,7 +48,10 @@ final class ProtocolFixtureTests: XCTestCase {
         epoch: 1, window: "A", seq: 2, items: [], page: URL(string: "https://example.org/")),
       ClientMessage.controls(
         epoch: 1, window: "A", seq: 3, items: [], page: URL(string: "https://excalidraw.com/")),
-      ClientMessage.controls(epoch: 1, window: "A", seq: 4, items: []),
+      ClientMessage.controls(
+        epoch: 1, window: "A", seq: 4,
+        items: [button.json.merging(["modal": true, "enabled": true]) { _, new in new }]),
+      ClientMessage.controls(epoch: 1, window: "A", seq: 5, items: [], shortcutScope: "timeline"),
       ClientMessage.audio(epoch: 1, pcm: Data([0, 0])),
       ClientMessage.say(epoch: 1, text: "α\nβ"),
       ClientMessage.cancel(epoch: 1),
@@ -62,6 +65,7 @@ final class ProtocolFixtureTests: XCTestCase {
         .message(epoch: 1),
       InputReceipt(id: "r2", result: "Declined or expired", info: "", postedAtNS: nil)
         .message(epoch: 1),
+      ClientMessage.timing(epoch: 1, turn: 2, name: "review_clarify_ms", ms: 11.25),
       ClientMessage.timing(epoch: 1, turn: 2, name: "visible_ms", ms: 25.5),
     ]
   }

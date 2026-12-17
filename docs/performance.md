@@ -23,6 +23,16 @@ A frame change can be unrelated to the request. Check the actual controls, pixel
 - The [moving target](../benchmark/README.md#moving-target) measures actual browser input. Its clock includes browser rendering and event delivery. Keep it separate from the controller measurement.
 - [OSWorld](osworld.md) measures guest task outcomes. Host boot time, model time, simulated-user steps and evaluator time have different boundaries.
 
+## Reading the interaction trace
+
+Use `turn_step`, `request_index` and `dispatch_attempt` to separate step, decision and proposal counts. Compare `intent_prefetch_ms` (preparation before commit) with `intent_ms` (the remaining wait). Check `intent_invalidated`, `table_candidate`, `table_stale` and `table_fallback` alongside the `escalate_*` counters and `scan_wait_ms`. The enclosing `reasoning_resolved_ms` already includes `reasoning_ms` for that resolution.
+
+`review_open_ms` starts at the reviewed frame. The clarification, cancellation, redirect, expiry, revocation and approval intervals start at review presentation. A clarification can occur inside a longer approval interval. Count presentations separately from clarifications. `approved_ms` measures the wait from approval to receipt.
+
+Count only `review_open_ms` as a presented action confirmation. A controller proposal can still fail validation before presentation. Use `review_permission`, `review_protected`, `review_window`, `review_foreground`, `review_image` and `review_expired` to separate native failures. Track `goal_target_missing`, `goal_scope_missing` and `goal_denied` apart from `goal_review`. Exact selection failures distinguish request, focus, range, bounds, selection and readback without recording any content.
+
+Track `gesture_done` separately from `goal_act`, `goal_wait`, `goal_done`, `goal_clarify` and `goal_blocked`. Compare `text_selected`, `style_verified` and `style_already` with `text_ambiguous` and `text_unavailable`. The monitor summarizes the first timing and counts repeated events per turn. Inspect the local numeric stream for individual attempts. A controller decision or posted gesture alone cannot prove task success. [The investigation](interaction-plan.md) describes the historical baseline and paired live evaluation. Offline tests can count serial calls but cannot predict latency percentiles.
+
 ## Finding delays
 
 If recognition is slow, compare detected silence, local turn scoring and ASR completion. If a choice is slow, separate Jev from a new Terra request. Check model effort, network latency and observation freshness before changing policy. For delayed desktop input, examine confirmation time, frame changes and native focus checks. For speech, separate first audio from final playback. Batch TTS must finish one phrase before the player can start.

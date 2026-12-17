@@ -17,7 +17,7 @@ Use a test account and a non-sensitive window for onboarding. Do not use Doppio 
 
 On launch, Doppio checks **Accessibility** and **Screen & System Audio Recording**. If either is missing, the setup window shows both. Each switch opens the corresponding macOS permission flow. In **System Settings → Privacy & Security**, turn on Doppio and authenticate with macOS if prompted. The switches reflect the system’s decision. If a change does not appear, quit and reopen the [current build](deployment.md#permission-identity-during-development).
 
-**Continue** becomes available when both grants are present. Until then you can quit. The bar, dashboard and service stay unavailable during initial setup, including for keyboard input. Click **Continue** to finish setup. Doppio automatically starts one desktop session on launch once it has a permitted window and a ready service. It waits while System Settings is in front. If macOS reports a missing grant during use, Doppio pauses, hides the controls and returns to setup. Restoring permission does not resume a session.
+Setup closes automatically once macOS reports both grants. While either is missing, the bar, dashboard and service stay unavailable during initial setup. Doppio shows the setup window once per loss of access. It checks grant status without repeatedly opening System Settings. On initial launch, Doppio starts a desktop session once the service and an eligible window are ready. It waits while System Settings is in front. Losing a grant later pauses control and hides the bar. Restoring access leaves the session paused.
 
 Click the Doppio icon in the macOS menu bar and choose **Settings…**. You can also use the Dock menu or press Command–Comma while Doppio has focus. The window follows macOS light and dark appearance and opens on **General**. During mandatory setup, **Settings…** is disabled and **Show Doppio** brings the permissions window forward.
 
@@ -37,7 +37,7 @@ To test a physical keyboard separately, run `DOPPIO_KEYBOARD_TEST=1 swift test -
 
 ## Action questions
 
-Routine actions run directly when the live decision and the Mac agree on the target. When confirmation is needed, the bar shows the question and local details. Type an answer and press Return, or speak with the microphone connected. Use the action phrase shown, say “Cancel” or “取消”, or give a different instruction. A question expires in 30 seconds. With **Speak** enabled Doppio reads the question aloud and leaves the details on screen.
+Verified requests can change content or send a message directly. For a purchase, payment or administrator-level system change, the bar shows an action button, **Cancel** and the details. Click the button, click the command field and type the displayed phrase, or speak it with the microphone connected. Check that the field shows focus before typing. Return and the submit arrow return focus to the task before the target is rechecked. A question expires in 30 seconds. With **Speak** enabled Doppio reads the question aloud and leaves the details on screen.
 
 ## Animated avatar
 

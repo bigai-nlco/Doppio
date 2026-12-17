@@ -213,7 +213,7 @@ class LiteralEditTests(unittest.IsolatedAsyncioTestCase):
         self.work.state.insertion = replace(self.work.state.insertion, expires=time.monotonic() - 1)
         self.assertIsNone(revision_for(self.work, self.frame))
 
-    async def test_replace_and_remove_always_require_local_review_and_current_proof(self):
+    async def test_replace_and_remove_use_explicit_request_and_current_proof(self):
         remember_insertion(self.work, self.frame, self.action, PROOF)
         state = self.state | {
             "revisable": revision_for(self.work, self.frame),
@@ -231,7 +231,7 @@ class LiteralEditTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 action, Revise(op="revise", id=FIELD["id"], before=self.action.text, after=value)
             )
-            self.assertIsNone(plan._routine)
+            self.assertIs(plan._routine, action)
             verify(action, {"revise"}, self.work, self.frame)
             with self.assertRaises(ValidationError):
                 Plan(alternatives=[action], more=True)

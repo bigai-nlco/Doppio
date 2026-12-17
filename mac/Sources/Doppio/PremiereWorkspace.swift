@@ -291,7 +291,7 @@ struct PremiereWorkspace: Equatable {
   }
 
   /// A change of file inside the same application window cancels a pending trim.
-  func canRipple(after review: PremiereWorkspace?, routine: Bool) -> Bool {
-    !routine && linkedSelection && self == review
+  func canRipple(after review: PremiereWorkspace?, verified: Bool) -> Bool {
+    verified && linkedSelection && self == review
   }
 }

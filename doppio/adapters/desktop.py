@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Callable
 
 from ..core.ports import Emit, Metric
+from ..domain.actions import APPROVAL_OPS, Approval
 from ..domain.context import DispatchTiming, Frame
 from ..domain.decisions import (
     BoardNotPosted,
@@ -20,6 +21,23 @@ from ..domain.events import Controls, Observation, Receipt, WindowEntry
 from ..metrics import NAMES
 
 _TYPING_SETTLE_SECONDS = 0.8
+_REVIEW_FAILURES = {
+    "Review expired": ("review_expired", "That confirmation expired."),
+    "Review authority changed": ("review_revoked", "Desktop control stopped before the action."),
+    "Review permission changed": ("review_permission", "Desktop permissions changed before the action."),
+    "Review protected input": ("review_protected", "Protected input is active."),
+    "Review window changed": ("review_window", "The reviewed window changed."),
+    "Review foreground changed": ("review_foreground", "The reviewed window lost focus."),
+    "Review image changed": ("review_image", "The reviewed view changed before the action."),
+}
+_TEXT_FAILURES = {
+    "Text request unavailable": ("text_request", "Name the exact text in your request."),
+    "Text focus unavailable": ("text_focus", "Focus the editor containing the text."),
+    "Text range unavailable": ("text_range", "I couldn't verify a visible text range in this editor."),
+    "Text bounds unavailable": ("text_bounds", "I couldn't verify the position of the requested text."),
+    "Text selection unavailable": ("text_selection", "Check the current selection in the editor."),
+    "Text readback unavailable": ("text_readback", "I couldn't verify the text in the editor."),
+}
 _FIELD_METRICS = {
     "Field changed or unavailable": "field_unavailable",
     "Cannot focus the requested field": "field_focus_failed",
@@ -64,6 +82,11 @@ _RECEIPT_ERRORS = {
     "Ask me to send this draft separately.": "Ask me to send this draft separately.",
     "Text selection changed before input": "The text selection changed before input.",
     "No selectable text at the double-click point": "I couldn't locate selectable text there. No click was sent.",
+    "Text occurs more than once": "That passage appears more than once. Select the intended occurrence.",
+    "Exact text unavailable": "Focus the editor and make the full requested passage visible.",
+    "Style state unavailable": "This editor does not expose a uniform style. Check the selection manually.",
+    "Text effect unconfirmed": "Check the selection or style before continuing. Input may have landed.",
+    "Text target unavailable before input": "I couldn’t verify the text target. Focus the editor or select the text first.",
     "Invalid double-click point": "The double-click position is unavailable.",
     "Text point obscured": "Another window covers that text. No click was sent.",
     "Text owner unavailable": "I couldn't identify the editor for that text.",
@@ -94,13 +117,16 @@ class NativeDesktop:
         self.windows: tuple[WindowEntry, ...] = ()
         self.controls: list[dict] = []
         self.service: str | None = None
+        self.shortcut_scope: str | None = None
         self.editor = False
         self._labels_ready = asyncio.Event()
+        self._controls_changed = asyncio.Event()
         self._route_ready = asyncio.Event()
         self.image_seq = -1
         self.changed = asyncio.Event()
         self.pending: dict[str, asyncio.Future[tuple[Receipt, int]]] = {}
         self._timing: DispatchTiming | None = None
+        self._attempt = 0
         self._settling = False
         self._surface_seq = -1
         self._last_change: tuple[int, int | None] = (-1, None)
@@ -109,6 +135,7 @@ class NativeDesktop:
         self._timing = None
         self._settling = False
         self.changed.set()
+        self._controls_changed.set()
         for future in self.pending.values():
             future.cancel()
         self.pending.clear()
@@ -116,6 +143,7 @@ class NativeDesktop:
     def reset(self) -> None:
         self.revoke()
         self.frame = None
+        self.shortcut_scope = None
         self.windows = ()
         self.image_seq = self._surface_seq = -1
         self._last_change = (-1, None)
@@ -143,6 +171,8 @@ class NativeDesktop:
             msg.foreground,
             msg.desktop_unavailable,
         )
+        if msg.image or msg.desktop_unavailable or not same:
+            self.shortcut_scope = None
         if msg.desktop_unavailable:
             # A display filter may be unavailable on an otherwise clear
             # Finder desktop. Never reuse old screen evidence in that state.
@@ -175,6 +205,8 @@ class NativeDesktop:
         else:
             raise ValueError("Missing first image for this surface")
         self.windows = tuple(msg.windows)
+        if not same:
+            self._controls_changed.set()
         self.frame = Frame(
             msg.seq,
             msg.window,
@@ -249,10 +281,21 @@ class NativeDesktop:
             and self.frame.window == msg.window
             and (msg.seq is None or self.image_seq <= msg.seq <= self.frame.seq)
         ):
-            self.controls = [item.model_dump() for item in msg.items]
+            modal = any(item.modal for item in msg.items)
+            self.controls = [
+                item.model_dump(exclude_none=True)
+                for item in msg.items
+                if item.enabled is not False and (not modal or item.modal)
+            ]
+            self.shortcut_scope = (
+                msg.shortcut_scope
+                if self.frame.foreground and not modal and msg.seq is not None
+                else None
+            )
             self.service = msg.service if self.frame.app == "com.google.Chrome" else None
             self.editor = bool(self.service and self.service != "other" and msg.editor)
             self._route_ready.set()
+            self._controls_changed.set()
             # A repaint can confirm the editor route without yielding any
             # field IDs. Let a pending edit wait for the next complete scan.
             if self.editor and not self.controls:
@@ -260,16 +303,40 @@ class NativeDesktop:
             else:
                 self._labels_ready.set()
 
-    async def visible_controls(self, budget: float = 0.45, *, route_only: bool = False) -> None:
+    async def visible_controls(
+        self,
+        budget: float = 0.45,
+        *,
+        route_only: bool = False,
+        after_buttons: set[str] | None = None,
+    ) -> None:
         """Give parallel AX discovery a chance to catch up with a changed image."""
+        if after_buttons is not None and self.frame:
+            origin = self.frame
+            # A first scan can describe the parent before the prompt appears.
+            # Do not clear the ordinary readiness flag for other consumers.
+            try:
+                async with asyncio.timeout(budget):
+                    while origin.same_surface(self.frame) and not any(
+                        c["role"] == "AXButton" and c["id"] not in after_buttons for c in self.controls
+                    ):
+                        self.ensure_current()
+                        self._controls_changed.clear()
+                        await self._controls_changed.wait()
+            except TimeoutError:
+                self.metric("goal_scan_timeout", 1)
+            self.ensure_current()
+            return
         ready = self._route_ready if route_only else self._labels_ready
         if self.frame and not ready.is_set():
+            started = time.monotonic()
             try:
                 async with asyncio.timeout(budget):
                     while self.frame and not ready.is_set():
                         await ready.wait()
             except TimeoutError:
-                pass
+                self.metric("scan_timeout", 1)
+            self.metric("scan_wait_ms", (time.monotonic() - started) * 1000)
         self.ensure_current()
 
     def receive(self, msg: Receipt) -> None:
@@ -345,6 +412,17 @@ class NativeDesktop:
                     if timing.focus_verified and not destinations and current.seq > timing.receipt_seq:
                         self.metric("focus_verified", 1)
                         return current
+                    # An exact range that was already selected posted no input.
+                    # A heartbeat can validate liveness only on the identical view
+                    # for that same editor. Never count it as a visual change.
+                    if (
+                        timing.selection_unchanged
+                        and not require_change
+                        and not destinations
+                        and current.seq > timing.receipt_seq
+                        and before.same_view(current)
+                    ):
+                        return current
                     # A client may repeat the whole JPEG instead of sending an empty heartbeat.
                     if (
                         (not destinations or current.app in destinations)
@@ -354,6 +432,8 @@ class NativeDesktop:
                             or (timing.shows_after(*self._last_change) and current.image != before.image)
                         )
                     ):
+                        if current.image != before.image:
+                            self.metric("observed_change", 1)
                         return current
                     # Single event loop. Register without yielding between the scan and wait.
                     self.changed.clear()
@@ -412,11 +492,25 @@ class NativeDesktop:
             self.metric(kind + "_view_wait_ms", (time.monotonic() - start) * 1000)
         return current
 
-    async def dispatch(self, action: dict, frame: Frame | None, *, routine: bool = False) -> str:
+    async def dispatch(
+        self,
+        action: dict,
+        frame: Frame | None,
+        *,
+        routine: bool = False,
+        approval: Approval | None = None,
+    ) -> str:
         self.ensure_current()
         current = self.frame
         if not self.permitted() or not frame or not current or not frame.same_surface(current):
             raise Rejected("Control requires an approved, current window")
+        if approval is not None and (
+            approval not in {"purchase", "admin"}
+            or routine
+            or not frame.foreground
+            or action["op"] not in APPROVAL_OPS
+        ):
+            raise Rejected("Invalid protected action.")
         if frame.desktop and (action["op"] not in {"open", "search"} or self._surface_seq > frame.seq):
             raise Rejected("Open an application before interacting with a window.")
         if not current.foreground and not (
@@ -426,17 +520,26 @@ class NativeDesktop:
             and sum(c["id"] == action.get("id") and c["role"] == "AXButton" for c in self.controls) == 1
         ):
             raise Rejected("This action requires a verified foreground window.")
-        bind_view = routine and action["op"] in {
-            "type",
-            "fill",
-            "insert",
-            "click",
-            "press",
-            "key",
-            "drag",
-            "canvas_text",
-            "scroll",
-        }
+        bind_view = (
+            approval is not None
+            or action["op"] in {"select_text", "style_text", "send_visible"}
+            or routine
+            and action["op"]
+            in {
+                "type",
+                "fill",
+                "insert",
+                "revise",
+                "compose",
+                "clock",
+                "click",
+                "press",
+                "key",
+                "drag",
+                "canvas_text",
+                "scroll",
+            }
+        )
         if bind_view and frame.image != current.image:
             current = await self._reviewed_frame(frame, current, typing=action["op"] == "type")
         if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
@@ -452,6 +555,8 @@ class NativeDesktop:
         if bind_view:
             # Keep the original 12s deadline even if a later frame is a byte-for-byte match.
             frame = current
+        self._attempt += 1
+        self.metric("dispatch_attempt", self._attempt)
         token = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
         self.pending[token] = future
@@ -459,6 +564,7 @@ class NativeDesktop:
             if action["op"] in {"open", "search"}:
                 self.metric("active_service", int(self.service is not None))
                 self.controls = []
+                self.shortcut_scope = None
                 self.service = None
                 self.editor = False
                 self._labels_ready.clear()
@@ -479,6 +585,7 @@ class NativeDesktop:
                 window=frame.window,
                 seq=frame.seq,
                 **({"routine": True} if routine else {}),
+                **({"approval": approval} if approval else {}),
             )
             async with asyncio.timeout(39):
                 receipt, receipt_seq = await future
@@ -488,6 +595,34 @@ class NativeDesktop:
         self.ensure_current()
         self.metric("dispatch_ms", (time.monotonic() - sent) * 1000)
         if receipt.result != "ok":
+            if failure := _REVIEW_FAILURES.get(receipt.result) or _TEXT_FAILURES.get(receipt.result):
+                signal, message = failure
+                self.metric(signal, 1)
+                if receipt.result in _TEXT_FAILURES:
+                    self.metric("text_unavailable", 1)
+                    self.metric("receipt_failed", 1)
+                else:
+                    self.metric("receipt_stale", 1)
+                raise Rejected(message)
+            if receipt.result == "Text target unavailable before input" and receipt.posted_at_ns is None:
+                self.metric("binding_failed", 1)
+                raise ViewNotPosted(_RECEIPT_ERRORS[receipt.result])
+            if receipt.result in {
+                "Exact text unavailable",
+                "Text occurs more than once",
+                "Style state unavailable",
+            }:
+                self.metric(
+                    "text_ambiguous"
+                    if receipt.result == "Text occurs more than once"
+                    else "text_unavailable",
+                    1,
+                )
+                self.metric("receipt_failed", 1)
+                raise Rejected(_RECEIPT_ERRORS[receipt.result])
+            if receipt.result == "Text effect unconfirmed":
+                self.metric("receipt_failed", 1)
+                raise UnverifiedReaction(_RECEIPT_ERRORS[receipt.result])
             if receipt.result == "Editor focus changed before the shortcut":
                 self.metric("editor_focus_unavailable", 1)
             named = action["op"] == "insert" or (
@@ -541,7 +676,11 @@ class NativeDesktop:
                 )
             )
         self.metric("receipt_ok", 1)
-        if routine and receipt.posted_at_ns is not None and current.foreground:
+        if action["op"] == "select_text" and receipt.info == "Exact selection verified.":
+            self.metric("text_selected", 1)
+        if action["op"] == "style_text" and receipt.info in {"Style verified.", "Style already set."}:
+            self.metric("style_already" if receipt.info == "Style already set." else "style_verified", 1)
+        if receipt.posted_at_ns is not None and current.foreground:
             if action["op"] == "click" and action.get("button") == "double":
                 self.metric("double_click_posted", 1)
                 if receipt.info == "Nonempty text selection observed. Check the selected words.":
@@ -561,5 +700,13 @@ class NativeDesktop:
             and action["op"] == "click"
             and action.get("button") == "left"
         )
-        self._timing = DispatchTiming(current.seq, receipt_seq, receipt.posted_at_ns, focus)
+        selection_unchanged = (
+            current.foreground
+            and action["op"] == "select_text"
+            and receipt.info == "Exact selection verified."
+            and receipt.posted_at_ns is None
+        )
+        self._timing = DispatchTiming(
+            current.seq, receipt_seq, receipt.posted_at_ns, focus, selection_unchanged
+        )
         return receipt.info[:1200]

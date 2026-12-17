@@ -11,13 +11,27 @@ struct ControlScan {
   // a registered inbox. A label supplied by the service is never sufficient.
   var inboxNavigation: Set<String> = []
 
-  static func read(_ snap: Snapshot) -> Self? {
+  // Read-only hints expire on a repaint. The project stays on this Mac.
+  var timeline: PremiereWorkspace? = nil
+  var drawing = false
+
+  static func read(_ snap: Snapshot, image: Data? = nil) -> Self? {
     let target = snap.surface
     guard snap.foreground else {
       return Self(items: BackgroundControls.visible(target).map(\.json), page: nil)
     }
     guard target.app == Chrome.bundle else {
-      return Self(items: Accessibility.visible(target).map(\.json), page: nil)
+      var result = Self(items: Accessibility.visible(target).map(\.json), page: nil)
+      if !result.items.contains(where: { $0["modal"] as? Bool == true }),
+        !IsSecureEventInputEnabled(), !Task.isCancelled
+      {
+        if PremiereWorkspace.accepts(target.app), let image {
+          result.timeline = try? PremiereWorkspace.inspect(target, image: image)
+        } else {
+          result.drawing = EditorShortcut.workspace(target)
+        }
+      }
+      return result
     }
     guard let root = Accessibility.document(target) else { return nil }
     let url = Accessibility.attribute(root, kAXURLAttribute) as? URL
@@ -44,11 +58,14 @@ struct ControlScan {
     else { return nil }
     if start.digest == end.digest {
       return ClientMessage.controls(
-        epoch: epoch, window: start.surface.identity, seq: end.seq, items: items, page: page)
+        epoch: epoch, window: start.surface.identity, seq: end.seq, items: items, page: page,
+        shortcutScope: start.foreground && start.seq <= end.seq
+          ? (timeline != nil ? "timeline" : drawing ? "drawing" : nil) : nil)
     }
     // Never carry a field, coordinate or link destination across a repaint.
     // Every press gets a separate native re-resolution.
-    guard start.foreground, start.surface.app == Chrome.bundle, let page,
+    guard !items.contains(where: { $0["modal"] as? Bool == true }),
+      start.foreground, start.surface.app == Chrome.bundle, let page,
       Chrome.safeLink(page),
       (0...0.5).contains(end.time - start.time)
     else { return nil }

@@ -90,8 +90,9 @@ class ContinuousPolicy(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("private", str(snapshot))
 
     async def test_scope_is_per_operation_and_never_supplied_by_planner(self):
-        with self.assertRaises(ValidationError):
-            Plan.model_validate({"alternatives": [{"op": "send"}], "_routine": True})
+        for private in ({"_routine": True}, {"approval": "admin"}, {"_approval": "purchase"}):
+            with self.assertRaises(ValidationError):
+                Plan.model_validate({"alternatives": [{"op": "send"}], **private})
         policy = AsyncMock()
         context = {"continuous": True, "source": "speech", "current_request": "navigate"}
         proposal = plan("click", x=0.3, y=0.7)
@@ -100,14 +101,21 @@ class ContinuousPolicy(unittest.IsolatedAsyncioTestCase):
         action = await select(policy, proposal, context)
         self.assertIs(proposal._routine, action)
         self.assertNotIn("_routine", proposal.model_dump())
-        review["scope_a0"] = "confirm"
-        await select(policy, proposal, context)
-        self.assertIsNone(proposal._routine)
+        for kind in ("purchase", "admin"):
+            review["scope_a0"] = kind
+            await select(policy, proposal, context)
+            self.assertIsNone(proposal._routine)
+            self.assertEqual(proposal._approval, kind)
+            self.assertNotIn("_approval", proposal.model_dump())
+        review["scope_a0"] = "unverified"
+        with self.assertRaises(MissingTarget):
+            await select(policy, proposal, context)
+        self.assertIsNone(proposal._approval)
         send = plan("send")
         policy.ask.return_value = {**review, "scope_a0": "routine", "release": "yes"}
         await select(policy, send, context)
         self.assertNotIn("scope_a0", policy.ask.await_args.args[1])
-        self.assertIsNone(send._routine)
+        self.assertIs(send._routine, send.alternatives[0])
 
     async def test_label_requires_a_reviewed_private_drawing_and_user_turn(self):
         state = {
@@ -142,7 +150,7 @@ class ContinuousPolicy(unittest.IsolatedAsyncioTestCase):
         action = await select(policy, proposal, state, "frame")
         self.assertIs(proposal._routine, action)
         self.assertIn("literal label", policy.ask.await_args.args[1]["scope_a0"]["instructions"])
-        policy.ask.return_value = {"check_a0": "allow", "scope_a0": "confirm"}
+        policy.ask.return_value = {"check_a0": "allow", "scope_a0": "unverified"}
         with self.assertRaises(MissingTarget):
             await select(policy, proposal, state, "frame")
         self.assertIsNone(proposal._routine)
@@ -177,8 +185,9 @@ class ContinuousPolicy(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(proposal._routine)
         await select(policy, proposal, state, "")
         self.assertIsNone(proposal._routine)
-        policy.ask.return_value["scope_a0"] = "confirm"
-        await select(policy, proposal, state, "frame")
+        policy.ask.return_value["scope_a0"] = "unverified"
+        with self.assertRaises(MissingTarget):
+            await select(policy, proposal, state, "frame")
         self.assertIsNone(proposal._routine)
         policy.ask.return_value.update(check_a0="deny", scope_a0="routine")
         with self.assertRaises(Rejected):

@@ -8,10 +8,15 @@ import SwiftUI
   @Published var partial = ""
   @Published private(set) var recentUtterances: [String] = []
   private var lastUtteranceTurn = 0
+  private var request: (epoch: Int, turn: Int, text: String)?
   @Published var draft = "" {
     didSet {
       if draft != oldValue && waitingForStart { startupInput = nil }
-      if draft.isEmpty { draftingFor = nil } else if oldValue.isEmpty { draftingFor = review?.id }
+      if draft.isEmpty {
+        draftingFor = nil
+      } else if oldValue.isEmpty {
+        draftingFor = review?.token
+      }
     }
   }
   @Published var active = false
@@ -35,8 +40,8 @@ import SwiftUI
   private var awaitingTakeover: Int?
   private var committedAt: TimeInterval?
   private var reviewAt: TimeInterval?
-  private var draftingFor: String?
-  private var answeringByVoice: String?
+  private var draftingFor: UUID?
+  @Published private var answeringByVoice: String?
   private var chinese = false
   private var approvedAt: TimeInterval?
   private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -73,7 +78,7 @@ import SwiftUI
   var avatarEnergy: Double { playbackLevel ?? (listening ? level : 0) }
   @Published private(set) var review: Review?
   var confirmation: Confirmation? {
-    review.map { Confirmation($0.action, chinese: chinese, app: $0.frame.surface.app) }
+    review?.approval.map { Confirmation($0, chinese: chinese) }
   }
   @Published var endpoints: [String: String] = [:]
   @Published var missing: [String] = []
@@ -82,12 +87,14 @@ import SwiftUI
   @Published private(set) var overlayDescription = ""
   var draw: ([Message], CGRect?) -> Void = { _, _ in }
   var toggle: () -> Void = {}
+  var releaseCommandFocus: () -> Bool = { true }
   var openSettings: (SettingsTab) -> Void = { _ in }
   var closeSettings: () -> Void = {}
-  var openPermissions: () -> Void = {}
+  var openPermissions: (() -> Void)?
   @Published private(set) var desktopAccess = DesktopAccess(
     accessibility: false, screenRecording: false)
   private let readDesktopAccess: () -> DesktopAccess
+  private var showingMissingAccess = false
   private let defaults: UserDefaults
   let bridge = Bridge()
   private let audio: Audio
@@ -137,13 +144,23 @@ import SwiftUI
       // Invalidate a pending microphone authorization even before a session exists.
       if mic { mic = false }
       activity.stop()
-      openPermissions()
+      if !showingMissingAccess, let openPermissions {
+        showingMissingAccess = true
+        openPermissions()
+      }
       return false
     }
+    showingMissingAccess = false
     return true
   }
 
   func connect() {
+    gate.committedRequest = { [weak self] in
+      guard let self, let request = self.request, request.epoch == self.epoch,
+        request.turn == self.turn
+      else { return "" }
+      return request.text
+    }
     gate.onReview = { [weak self] proposal in
       self?.presentConfirmation(proposal)
     }
@@ -196,9 +213,13 @@ import SwiftUI
         self.lastRead = snap.time
         self.axBusy = true
         let ticket = self.epoch
+        let pixels =
+          snap.foreground && self.capture.current?.digest == snap.digest
+            && PremiereWorkspace.accepts(snap.surface.app)
+          ? self.capture.foregroundImage(snap.surface) : nil
         Task {
           let observation = await Task.detached(priority: .userInitiated) {
-            ControlScan.read(snap)
+            ControlScan.read(snap, image: pixels)
           }.value
           self.axBusy = false
           if self.active, self.epoch == ticket, self.capture.snapshots[snap.seq] != nil,
@@ -208,6 +229,11 @@ import SwiftUI
             self.capture.current?.digest == end.digest
               || message["service"] == nil && end.digest != snap.digest
           {
+            if message["shortcut_scope"] as? String == "timeline",
+              let timeline = observation?.timeline
+            {
+              self.gate.recordTimeline(timeline, frame: end)
+            }
             self.bridge.send(message)
           }
         }
@@ -502,17 +528,18 @@ import SwiftUI
       start()
     }
     guard active else { return }
-    if let id = draftingFor {
-      guard id == review?.id else {
+    if let token = draftingFor {
+      guard let review, token == review.token, uptime < review.expires else {
         draft = ""
         status = "That question expired. Please give a new instruction."
         return
       }
-      if answer(draft, id: id, spoken: false) {
+      if answer(draft, id: review.id, spoken: false) {
         draft = ""
         return
       }
     }
+    if !keepFocus && !releaseCommandFocus() { return }
     if review != nil && (!frameReady || !capture.ready || !capture.canSubmit()) {
       gate.revoke()
       audio.silence()
@@ -535,6 +562,7 @@ import SwiftUI
     audio.silence()
     hold = true
     chinese = Confirmation.chinese(draft)
+    request = (epoch, turn + 1, draft)
     bridge.send(ClientMessage.say(epoch: epoch, text: draft))
     draft = ""
     reply = ""
@@ -590,11 +618,18 @@ import SwiftUI
   }
 
   func presentConfirmation(_ proposal: Review?) {
-    if review != nil { audio.silence() }
+    if let proposal, review?.token == proposal.token { return }
+    if let review {
+      audio.silence()
+      if let start = reviewAt {
+        timing(uptime >= review.expires ? "review_expire_ms" : "review_revoke_ms", since: start)
+      }
+    }
     answeringByVoice = nil
     review = proposal
     reviewAt = proposal == nil ? nil : uptime
     guard let proposal, let confirmation else { return }
+    timing("review_open_ms", since: proposal.frame.time)
     compact = false
     reply = ""
     audio.silence()
@@ -603,7 +638,21 @@ import SwiftUI
         epoch: epoch, turn: turn, id: proposal.id, phase: .ask(confirmation.question)))
   }
 
-  /// Only the command editor and a fresh committed microphone turn call this.
+  var canApproveReview: Bool {
+    guard let review else { return false }
+    return active && !hold && awaitingTakeover == nil && draft.isEmpty && answeringByVoice == nil
+      && uptime < review.expires
+  }
+
+  /// A button can answer only the local question it was rendered for.
+  /// Preserve the user's typed correction and never race a voice answer.
+  func respond(to token: UUID, approve: Bool) {
+    guard let review, review.token == token, let confirmation else { return }
+    guard !approve || canApproveReview else { return }
+    _ = answer(approve ? confirmation.actionLabel : "Cancel", id: review.id, spoken: false)
+  }
+
+  /// Only local review controls, the command editor and a fresh microphone turn call this.
   /// An ordinary reply, caption or partial transcript cannot answer a question.
   private func answer(_ text: String, id: String, spoken: Bool) -> Bool {
     guard let review, review.id == id, let confirmation,
@@ -611,25 +660,36 @@ import SwiftUI
     else { return true }
     answeringByVoice = nil
     audio.silence()
-    switch confirmation.answer(text) {
-    case .cancel: cancelTask()
+    switch spoken ? confirmation.spokenAnswer(text) : confirmation.answer(text) {
+    case .cancel:
+      if let start = reviewAt { timing("review_cancel_ms", since: start) }
+      reviewAt = nil
+      cancelTask()
     case .clarify:
+      if let start = reviewAt { timing("review_clarify_ms", since: start) }
       let prompt =
         chinese ? "请说明要确认的具体操作，或取消。" : "Please name the action to confirm, or say cancel."
       bridge.send(ClientMessage.confirmation(epoch: epoch, turn: turn, id: id, phase: .close))
       bridge.send(ClientMessage.confirmation(epoch: epoch, turn: turn, id: id, phase: .ask(prompt)))
       status = prompt
     case .redirect:
+      if let start = reviewAt { timing("review_redirect_ms", since: start) }
+      reviewAt = nil
       if !spoken { return false }
       gate.revoke()
       hold = true
       bridge.send(ClientMessage.confirmation(epoch: epoch, turn: turn, id: id, phase: .redirect))
     case .proceed:
+      guard releaseCommandFocus(), self.review?.token == review.token else {
+        status = "Finish editing the command before confirming."
+        return true
+      }
       if let start = reviewAt { timing("review_ms", since: start) }
+      reviewAt = nil
       approvedAt = uptime
       status = "Thinking…"
       bridge.send(ClientMessage.confirmation(epoch: epoch, turn: turn, id: id, phase: .close))
-      gate.confirm(id: id, answer: text)
+      gate.confirm(token: review.token, answer: text)
     }
     return true
   }
@@ -654,6 +714,7 @@ import SwiftUI
     approvedAt = nil
     committedAt = nil
     active = false
+    request = nil
     independentAudio = false
     paused = !stop
     performing = false
@@ -794,6 +855,7 @@ import SwiftUI
         awaitingTakeover = nil
       }
       turn = version
+      if request?.turn != turn { request = nil }
       cancelTargeting()
       approvedAt = nil
       committedAt = nil
@@ -834,6 +896,7 @@ import SwiftUI
       answeringByVoice = review.id
       audio.silence()
     case .idle:
+      request = nil
       answeringByVoice = nil
       busy = false
       performing = false
@@ -846,6 +909,7 @@ import SwiftUI
       committedAt = uptime
       if let text = msg["text"] as? String {
         chinese = Confirmation.chinese(text)
+        request = (epoch, turn, text)
         rememberUtterance(text)
       }
     case .confirmationText:

@@ -10,16 +10,13 @@ enum FieldWriter {
     _ reviewed: Snapshot, current: () -> Snapshot?, valid: () -> Bool,
     timeout: Duration = .milliseconds(750)
   ) async throws {
-    let deadline = ContinuousClock.now.advanced(by: timeout)
-    while true {
-      try Task.checkCancellation()
-      guard valid(), reviewed.foreground, let actual = current(),
-        actual.foreground, reviewed.surface == actual.surface, actual.seq >= reviewed.seq
-      else { throw Failure("View changed before dispatch") }
-      if actual.digest == reviewed.digest { return }
-      guard ContinuousClock.now < deadline else { throw Failure("View changed before dispatch") }
-      try await Task.sleep(for: .milliseconds(16))
-    }
+    do {
+      try await ReviewedScene.wait(
+        for: reviewed, compareImage: true, current: current, timeout: timeout
+      ) {
+        guard valid() else { throw Failure("View changed before dispatch") }
+      }
+    } catch is Failure { throw Failure("View changed before dispatch") }
   }
 
   /// Some editable comboboxes move focus to a suggestion after the last

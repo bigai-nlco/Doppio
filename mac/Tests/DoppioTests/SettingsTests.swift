@@ -46,7 +46,7 @@ final class SettingsTests: XCTestCase {
       XCTAssertFalse(model.active)
       presented = false
       model.toggleMic()
-      XCTAssertTrue(presented)
+      XCTAssertFalse(presented)
       model.prepareDesktopLaunch()
       model.startIfReady()
       model.start()
@@ -282,7 +282,7 @@ final class SettingsTests: XCTestCase {
       }
       access = DesktopAccess(accessibility: true, screenRecording: false)
       XCTAssertFalse(model.checkDesktopAccess())
-      let setup = SettingsWindows.permissions(model: model, finishSetup: {})
+      let setup = SettingsWindows.permissions(model: model)
       XCTAssertFalse(setup.styleMask.contains(.closable))
       try inspect(setup, "Setup")
       access = DesktopAccess(accessibility: true, screenRecording: true)

@@ -1,16 +1,47 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// The task app stays frontmost. Only an explicit click in the command field
 /// requests keyboard focus for the nonactivating panel.
 final class CommandTextField: NSTextField {
+  private var keyChanges: AnyCancellable?
   override var needsPanelToBecomeKey: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override var mouseDownCanMoveWindow: Bool { false }
 
   override func mouseDown(with event: NSEvent) {
-    window?.makeKey()
+    guard let window else { return }
+    window.makeKeyAndOrderFront(nil)
+    if currentEditor() == nil { window.makeFirstResponder(self) }
     super.mouseDown(with: event)
+    updateFocus()
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    keyChanges = nil
+    if let window {
+      let center = NotificationCenter.default
+      keyChanges = center.publisher(for: NSWindow.didBecomeKeyNotification, object: window)
+        .merge(with: center.publisher(for: NSWindow.didResignKeyNotification, object: window))
+        .sink { [weak self] _ in self?.updateFocus() }
+    }
+    updateFocus()
+  }
+
+  override func textDidEndEditing(_ notification: Notification) {
+    super.textDidEndEditing(notification)
+    focusRingType = .none
+  }
+
+  /// An AX focused flag alone doesn't tell the user where keystrokes go.
+  private func updateFocus() {
+    let focused =
+      window?.isKeyWindow == true && currentEditor() != nil
+      && window?.firstResponder === currentEditor()
+    let desired: NSFocusRingType = focused ? .exterior : .none
+    if focusRingType != desired { focusRingType = desired }
   }
 
   override var intrinsicContentSize: NSSize {
@@ -87,7 +118,7 @@ struct CommandField: NSViewRepresentable {
       input.text = textView.string
       input.submit()
       (control as? CommandTextField)?.display(input.text)
-      if !input.keepFocus && input.text.isEmpty {
+      if !input.keepFocus && input.text.isEmpty && control.window?.isKeyWindow == true {
         control.window?.makeFirstResponder(nil)
         // Giving up the field editor alone can leave a nonactivating panel
         // key, even though the task application is frontmost.

@@ -20,6 +20,16 @@ final class BrowserButtonTests: XCTestCase {
     }
   }
 
+  @MainActor func testEvidenceClockStartsAfterFinalMouseUp() throws {
+    let events = try BrowserButton.makeEvents(at: .zero, selectWord: true)
+    var releases = [UInt64]()
+    let receipt = try BrowserButton.deliver(events, permitted: { true }) {
+      if $0.type == .leftMouseUp { releases.append(HostClock.nowNS) }
+    }
+    XCTAssertEqual(releases.count, 2)
+    XCTAssertGreaterThanOrEqual(receipt, try XCTUnwrap(releases.last))
+  }
+
   @MainActor func testChangedTargetAndCancelledTurnPostNothing() async throws {
     let events = try BrowserButton.makeEvents(at: CGPoint(x: 10, y: 10))
     XCTAssertThrowsError(

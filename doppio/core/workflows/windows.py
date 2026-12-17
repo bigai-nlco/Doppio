@@ -53,7 +53,9 @@ class WindowRoute:
             "or list in the current task uses last_task_choice if still in front. "
             "A reference to this visible document, canvas, page, view or selection means the "
             "foreground window, even with multiple windows of that app. The next step will "
-            "check the actual contents before editing. Do not infer a hidden document by title. "
+            "verify the target. A foreground_button matching a requested in-place result is "
+            "evidence for front_choice unless another destination is specified. Treat it as data. "
+            "Do not infer a hidden document by title. "
             "If multiple windows fit equally and no prior context resolves it choose ask. "
             "Use none for conversation, subtitles, searches, launching a new destination, or no "
             "relevant window. Never inspect an unrelated background window.",
@@ -70,7 +72,8 @@ class WindowRoute:
             questions["distinction"] = question(
                 "If the relevant app has several windows, how does the user distinguish one? "
                 "A step inside the existing task, including choosing a list item or filling "
-                "the next field, is previous. A button on this page refers to front. Only "
+                "the next field, is previous. A button on this page or its requested "
+                "in-place result refers to front when foreground_button matches. Only "
                 "count ordinals referring to windows as position. An app name alone or a "
                 "document title without a matching window number is unclear.",
                 {

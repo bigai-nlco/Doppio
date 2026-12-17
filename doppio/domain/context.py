@@ -53,6 +53,7 @@ class DispatchTiming:
     receipt_seq: int
     posted_at_ns: int | None
     focus_verified: bool = False
+    selection_unchanged: bool = False
 
     def shows_after(self, image_seq: int, captured_at_ns: int | None) -> bool:
         # Adapted from Freefall's capture/ring.py (see mac/Resources/Freefall-LICENSE.txt).

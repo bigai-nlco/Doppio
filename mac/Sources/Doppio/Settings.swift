@@ -326,7 +326,7 @@ struct SettingsDashboard: View {
     SettingsGroup("Computer control") {
       mode(
         "Run routine actions",
-        "Allow navigation, browser controls, drawing and draft entry across the session. Doppio asks you in the conversation before sensitive actions. Turn off for view-only guidance.",
+        "Let Doppio carry out requests, including replacing content and sending messages. Only purchases, payments and administrator-level system changes prompt for confirmation. Turn off for guidance only.",
         $model.routineActions
       )
       Divider()

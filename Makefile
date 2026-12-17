@@ -36,6 +36,16 @@ test-mac:
 
 test: test-core test-mac
 
+# Source-only regressions. SwiftPM compiles a test binary under mac/.build.
+# A pin is optional on a clean checkout, and verified on both sides when present.
+.PHONY: test-interaction
+test-interaction:
+	@if test -f .build/mac-session.json; then $(MAKE) check-pin; fi
+	$(PY) -m protocol.contract
+	$(PY) -m unittest tests.test_verified_actions tests.test_direct_edits tests.test_continuous tests.test_action_table tests.test_settling tests.test_confirmation tests.test_navigation_steps tests.test_parallel_intent tests.test_window_routing tests.test_reasoning_escalation tests.test_speech_quality tests.test_protocol
+	swift test --package-path mac --filter 'SettingsTests|StatusMenuTests|FieldRevisionTests|ExactTextTests|ConfirmationTests|CommandFieldTests|BrowserFieldsTests|BrowserButtonTests|ControlScanTests|EditorShortcutTests|ProtocolFixtureTests'
+	@if test -f .build/mac-session.json; then $(MAKE) check-pin; fi
+
 doctor:
 	$(PY) -m doppio doctor
 

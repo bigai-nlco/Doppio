@@ -17,12 +17,10 @@ import SwiftUI
     return window
   }
 
-  static func permissions(
-    model: Companion, finishSetup: @escaping () -> Void
-  ) -> NSWindow {
+  static func permissions(model: Companion) -> NSWindow {
     let content = NSHostingView(
       rootView:
-        PermissionsView(model: model, finishSetup: finishSetup)
+        PermissionsView(model: model, setup: true)
         .padding(24).frame(width: 508).fixedSize(horizontal: false, vertical: true)
         .background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(

@@ -54,7 +54,13 @@ class Choices(JsonProvider[Decider]):
         for key, q in questions.items():
             criteria = set(q["criteria"])
             try:
-                selected[key] = winner(answers.get(key), criteria, self.threshold)
+                threshold = self.threshold
+                if key.startswith("table_") or (
+                    key in {"direct_scope", "direct_target"}
+                    and any(k.startswith("table_") for k in questions)
+                ):
+                    threshold = max(threshold, 0.90)
+                selected[key] = winner(answers.get(key), criteria, threshold)
             except Uncertain:
                 if key.startswith("scope_a"):
                     self.metric("scope_abstention", 1)

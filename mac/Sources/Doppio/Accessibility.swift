@@ -9,7 +9,14 @@ struct Control {
   let title: String
   let point: CGPoint
   let element: AXUIElement
-  var json: Message { ["id": id, "role": role, "label": title] }
+  var dialog: CFHashCode? = nil
+  var enabled: Bool? = nil
+  var json: Message {
+    var data: Message = ["id": id, "role": role, "label": title]
+    if dialog != nil { data["modal"] = true }
+    if let enabled { data["enabled"] = enabled }
+    return data
+  }
 }
 
 enum Accessibility {
@@ -94,12 +101,44 @@ enum Accessibility {
   /// identity stays bound to the original element and its geometric center.
   static func controlID(
     _ target: Surface, role: String, title: String, center: CGPoint, url: URL?,
-    pageURL: URL?, root: CFHashCode, element: CFHashCode
+    pageURL: URL?, root: CFHashCode, element: CFHashCode, dialog: CFHashCode? = nil
   ) -> String {
     let identity =
       "\(target.identity)|\(role)|\(title)|\(center)|\(url?.absoluteString ?? "")|\(pageURL?.absoluteString ?? "")|\(root)|\(element)"
-    return SHA256.hash(data: Data(identity.utf8)).prefix(8).map { String(format: "%02x", $0) }
+    let scoped = identity + (dialog.map { "|dialog:\($0)" } ?? "")
+    return SHA256.hash(data: Data(scoped.utf8)).prefix(8).map { String(format: "%02x", $0) }
       .joined()
+  }
+
+  static func isDialog(_ role: String, subrole: String?, modal: Bool) -> Bool {
+    modal || ["AXSheet", "AXDialog", "AXAlertDialog"].contains(role)
+      || ["AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXAlertDialog"].contains(
+        subrole ?? "")
+  }
+
+  static func scoped(_ controls: [Control], dialogs: Set<CFHashCode>) -> [Control] {
+    guard !dialogs.isEmpty else { return controls }
+    guard dialogs.count == 1 else { return [] }
+    return controls.filter { $0.dialog == dialogs.first }
+  }
+
+  static func ownsDialog(_ dialog: CFHashCode, element: AXUIElement) -> Bool {
+    var node = element
+    let until = ProcessInfo.processInfo.systemUptime + 0.12
+    for _ in 0..<24 {
+      guard ProcessInfo.processInfo.systemUptime < until,
+        let parent = attribute(node, kAXParentAttribute),
+        CFGetTypeID(parent) == AXUIElementGetTypeID()
+      else { return false }
+      node = parent as! AXUIElement
+      if CFHash(node) == dialog {
+        return isDialog(
+          attribute(node, kAXRoleAttribute) as? String ?? "",
+          subrole: attribute(node, kAXSubroleAttribute) as? String,
+          modal: attribute(node, kAXModalAttribute) as? Bool == true)
+      }
+    }
+    return false
   }
 
   enum Discovery { case all, focusedField, nearbyFields }
@@ -136,6 +175,8 @@ enum Accessibility {
       }
     }
     var found = [Control]()
+    var owners = [Int: CFHashCode]()
+    var dialogs = Set<CFHashCode>()
     var index = discovery == .all ? 0 : 1
     let roles = [
       "AXButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXMenuButton", "AXPopUpButton",
@@ -145,17 +186,30 @@ enum Accessibility {
       ProcessInfo.processInfo.systemUptime - start < 0.25
     {
       let item = queue[index]
+      var owner = owners[index]
       index += 1
       guard let role = attribute(item, kAXRoleAttribute) as? String else { continue }
+      if discovery == .all,
+        ["AXWindow", "AXSheet", "AXDialog", "AXGroup", "AXAlertDialog"].contains(role),
+        isDialog(
+          role, subrole: attribute(item, kAXSubroleAttribute) as? String,
+          modal: attribute(item, kAXModalAttribute) as? Bool == true),
+        attribute(item, "AXHidden") as? Bool != true,
+        let bounds = BrowserFields.bounds(of: item), bounds.intersects(target.bounds)
+      {
+        owner = CFHash(item)
+        dialogs.insert(CFHash(item))
+      }
       let field = ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
       if roles.contains(role) || field {
         if field && attribute(item, kAXSubroleAttribute) as? String == "AXSecureTextField" {
           continue
         }
         let names = labels(item)
+        let enabled = attribute(item, kAXEnabledAttribute) as? Bool
         guard let title = names.first,
           title.count <= 320,
-          attribute(item, kAXEnabledAttribute) as? Bool != false,
+          enabled != false,
           let pos = attribute(item, kAXPositionAttribute),
           let size = attribute(item, kAXSizeAttribute),
           CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
@@ -171,7 +225,7 @@ enum Accessibility {
         let url = role == "AXLink" ? attribute(item, kAXURLAttribute) as? URL : nil
         let id = controlID(
           target, role: role, title: title, center: center, url: url, pageURL: pageURL,
-          root: CFHash(queue[0]), element: CFHash(item))
+          root: CFHash(queue[0]), element: CFHash(item), dialog: role == "AXButton" ? owner : nil)
         if !found.contains(where: { $0.id == id }) {
           let host = Chrome.resultHost(page: pageURL, link: url)
           var kind = host == nil ? role : "AXSearchResult"
@@ -189,7 +243,10 @@ enum Accessibility {
             kind = fieldRole
           }
           let label = host.map { String(($0 + " · " + title).prefix(450)) } ?? title
-          found.append(Control(id: id, role: kind, title: label, point: center, element: item))
+          found.append(
+            Control(
+              id: id, role: kind, title: label, point: center, element: item,
+              dialog: owner, enabled: enabled))
         }
       } else if discovery == .all && !["AXTextField", "AXTextArea", "AXStaticText"].contains(role) {
         var children: CFArray?
@@ -197,11 +254,14 @@ enum Accessibility {
           == .success,
           let items = children as? [AXUIElement]
         {
+          if let owner {
+            for offset in items.indices { owners[queue.count + offset] = owner }
+          }
           queue.append(contentsOf: items)
         }
       }
     }
-    return found
+    return scoped(found, dialogs: dialogs)
   }
 
   static func resolve(_ id: String, on target: Surface) async throws -> Control {

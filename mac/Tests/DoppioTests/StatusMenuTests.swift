@@ -266,7 +266,7 @@ final class StatusMenuTests: XCTestCase {
     for title in ["Resume Doppio", "Show Doppio", "Settings…"] {
       try select(title, in: menu)
     }
-    XCTAssertEqual(requests, 3)
+    XCTAssertEqual(requests, 1)
     XCTAssertFalse(app.panel.isVisible || app.model.active || app.model.automaticStartPending)
     app.menuNeedsUpdate(menu)
     XCTAssertEqual(menu.items.map(\.title), ["Settings…", "Show Doppio", "", "Quit Doppio"])

@@ -37,6 +37,7 @@
   ],
   "current":{"event":"reply","spoken":true,"epoch":1,"turn":3,"text":"current"},
   "routine":[
+    {"action":{"op":"click","button":"double","x":0.25,"y":0.5},"app":"test","role":"AXButton","label":"Run","eligibility":true,"native":false},
     {"action":{"op":"key","key":"tab","modifiers":[]},"app":"test","eligibility":true,"native":true},
     {"action":{"op":"key","key":"enter","modifiers":["cmd"]},"app":"com.google.Chrome","eligibility":true,"native":false},
     {"action":{"op":"click","x":0.5,"y":0.5,"button":"left"},"app":"test","role":"AXButton","label":"Next","eligibility":true,"native":true},
@@ -46,7 +47,7 @@
     {"action":{"op":"type","text":"Test"},"app":"test","role":"AXTextField","label":"Password","editable":true,"empty":true,"eligibility":true,"native":false},
     {"action":{"op":"type","text":"Test"},"app":"test","role":"AXTextField","label":"Title","editable":true,"empty":false,"eligibility":true,"native":false},
     {"action":{"op":"type","text":"Test"},"app":"test","role":"AXTextField","label":"Title","editable":true,"empty":true,"eligibility":true,"native":true},
-    {"action":{"op":"send"},"app":"com.google.Chrome","eligibility":false,"native":false}
+    {"action":{"op":"send"},"app":"com.google.Chrome","eligibility":true,"native":false}
   ],
   "playback":[
     {"interrupted":false,"events":["pcm","pcm_end"]},

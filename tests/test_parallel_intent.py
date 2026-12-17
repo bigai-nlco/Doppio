@@ -78,14 +78,14 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
             "scope_a0": "routine",
             "trim": "no",
         }
-        self.models._reasoning.resolve.return_value = {"trim": "no"}
         with self.assertRaises(NeedsEvidence):
             await self.models.select(proposal, state, "view")
         self.assertIsNone(proposal._routine)
-        self.models._reasoning.resolve.return_value = {"trim": "yes"}
+        self.models._reasoning.resolve.assert_not_awaited()
+        self.models._decision.ask.return_value["trim"] = "yes"
         chosen = await self.models.select(proposal, state, "view")
         self.assertEqual(chosen.key, "delete")
-        self.assertIsNone(proposal._routine)
+        self.assertIs(proposal._routine, chosen)
         self.models._decision.ask.return_value = {"check_a0": "allow", "scope_a0": "routine"}
         with self.assertRaises(NeedsEvidence):
             await self.models.select(proposal, state | {"background": True}, "view")
@@ -94,8 +94,8 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
 
     async def test_jev_disagreement_requires_independent_decision_and_cannot_veto(self):
         proposal = await self.proposed(key="tab")
-        self.models._decision.ask.return_value = {"check_a0": "deny", "scope_a0": "confirm"}
-        for verdict in ("routine", "confirm", "unverified"):
+        self.models._decision.ask.return_value = {"check_a0": "deny", "scope_a0": "unverified"}
+        for verdict in ("routine", "purchase", "admin", "unverified"):
             self.models._reasoning.resolve.return_value = {"check_a0": "allow", "scope_a0": verdict}
             if verdict == "unverified":
                 with self.assertRaises(NeedsEvidence):
@@ -121,15 +121,32 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(proposal._routine)
         self.models.metric.assert_any_call("resolution_invalid", 1)
 
-    async def test_send_still_requires_explicit_release_and_is_never_routine(self):
+    async def test_send_requires_independent_live_release_and_no_second_user_prompt(self):
         proposal = await self.proposed("send")
         self.models._decision.ask.return_value = {"check_a0": "allow", "pick": "a0", "release": "no"}
-        self.models._reasoning.resolve.return_value = {"release": "no"}
         with self.assertRaises(Rejected):
             await self.models.select(proposal, STEP, "view")
-        self.models._reasoning.resolve.return_value = {"release": "yes"}
-        await self.models.select(proposal, STEP, "view")
-        self.assertIsNone(proposal._routine)
+        self.models._reasoning.resolve.assert_not_awaited()
+        self.models._decision.ask.return_value["release"] = "yes"
+        chosen = await self.models.select(proposal, STEP, "view")
+        self.assertIs(proposal._routine, chosen)
+
+    async def test_capture_needs_a_specific_current_request_and_cannot_upgrade_denial(self):
+        proposal = await self.proposed(
+            "round", left="A", right="B", capture_if="left", shutter={"x": 0.5, "y": 0.9}
+        )
+        self.models._decision.ask.return_value = {"pick": "a0", "check_a0": "allow", "capture": "no"}
+        with self.assertRaises(Rejected):
+            await self.models.select(proposal, STEP, "view")
+        self.models._reasoning.resolve.assert_not_awaited()
+        self.models._decision.ask.return_value["capture"] = "yes"
+        chosen = await self.models.select(
+            proposal,
+            STEP | {"current_request": "Both players consent. Take one photo if A wins."},
+            "view",
+        )
+        self.assertEqual(chosen.capture_if, "left")
+        self.assertIsNone(proposal._approval)
 
     async def test_unselected_alternative_cannot_trigger_an_extra_call(self):
         proposal = await self.proposed(key="tab")
@@ -202,7 +219,11 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         guest._decision = AsyncMock()
         guest._reasoning = AsyncMock()
         guest._reasoning.reason.return_value = plan("key", key="tab")
-        guest._decision.ask.return_value = {"check_a0": "allow", "scope_a0": "routine"}
+        guest._decision.ask.return_value = {
+            "goal": "sequence",
+            "check_a0": "allow",
+            "scope_a0": "routine",
+        }
         result = await asyncio.wait_for(client.predict("Next field", scene(), None), 2)
         self.assertEqual(len(result["actions"]), 1)
         self.assertEqual(client.session.settings.pace, 0.07)
@@ -217,8 +238,8 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         guest._decision = AsyncMock()
         guest._reasoning.reason.side_effect = [plan("key", key="tab"), plan("key", key="down")]
         guest._decision.ask.side_effect = [
-            {"check_a0": "allow", "scope_a0": "confirm"},
-            {"check_a0": "allow", "scope_a0": "routine"},
+            {"goal": "sequence", "check_a0": "allow", "scope_a0": "unverified"},
+            {"goal": "sequence", "check_a0": "allow", "scope_a0": "routine"},
         ]
         guest._reasoning.resolve.return_value = {"scope_a0": "unverified"}
         first = await asyncio.wait_for(client.predict("Navigate", scene(), None), 2)
@@ -243,7 +264,11 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         move = plan("key", key="down")
         move.more = True
         guest._reasoning.reason.side_effect = [move, plan("done")]
-        guest._decision.ask.return_value = {"check_a0": "allow", "scope_a0": "routine"}
+        guest._decision.ask.return_value = {
+            "goal": "sequence",
+            "check_a0": "allow",
+            "scope_a0": "routine",
+        }
         first = await asyncio.wait_for(client.predict("Move down", document("A"), None), 2)
         self.assertIn("'down'", first["actions"][0])
         self.assertFalse(guest.finished)

@@ -66,14 +66,14 @@ final class EditorShortcutTests: XCTestCase {
       return PremiereWorkspace(surface: surface, project: project ?? path, linkedSelection: linked)
     }
     let selected = editor()
-    XCTAssertTrue(selected.canRipple(after: selected, routine: false))
-    XCTAssertFalse(selected.canRipple(after: selected, routine: true))
-    XCTAssertFalse(selected.canRipple(after: nil, routine: false))
-    XCTAssertFalse(editor(13).canRipple(after: selected, routine: false))
+    XCTAssertTrue(selected.canRipple(after: selected, verified: true))
+    XCTAssertFalse(selected.canRipple(after: selected, verified: false))
+    XCTAssertFalse(selected.canRipple(after: nil, verified: true))
+    XCTAssertFalse(editor(13).canRipple(after: selected, verified: true))
     XCTAssertFalse(
       editor(project: URL(fileURLWithPath: "/tmp/other.prproj"))
-        .canRipple(after: selected, routine: false))
-    XCTAssertFalse(editor(linked: false).canRipple(after: selected, routine: false))
+        .canRipple(after: selected, verified: true))
+    XCTAssertFalse(editor(linked: false).canRipple(after: selected, verified: true))
   }
 
   func testProxyRequiresIndependentPanelProofAndNoVisibleOwner() {

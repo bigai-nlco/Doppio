@@ -70,6 +70,8 @@ class Observation(Message):
 
 
 class Element(Strict):
+    modal: bool | None = None
+    enabled: bool | None = None
     id: str = Field(pattern="^[0-9a-f]{16}$")
     role: str = Field(min_length=1, max_length=128)
     label: str = Field(min_length=1, max_length=512)
@@ -82,6 +84,7 @@ class Controls(Message):
     items: list[Element] = Field(max_length=50)
     service: Literal["gmail", "excalidraw", "other"] | None = None
     editor: bool = False
+    shortcut_scope: Literal["timeline", "drawing"] | None = None
 
 
 class Audio(Message):
@@ -134,7 +137,19 @@ class Confirmation(Message):
 
 class Timing(Message):
     event: Literal["timing"]
-    name: Literal["visible_ms", "stop_ms", "playback_ms", "review_ms", "approved_ms"]
+    name: Literal[
+        "visible_ms",
+        "stop_ms",
+        "playback_ms",
+        "review_ms",
+        "approved_ms",
+        "review_open_ms",
+        "review_clarify_ms",
+        "review_cancel_ms",
+        "review_redirect_ms",
+        "review_expire_ms",
+        "review_revoke_ms",
+    ]
     turn: int | None = Field(default=None, ge=0)
     ms: float = Field(ge=0, le=3_600_000, allow_inf_nan=False)
 

@@ -37,6 +37,10 @@ import Carbon
     try click(at: link.point, valid: valid) { link.verified(on: surface) }
   }
 
+  static func openItem(_ item: ItemOpen, on surface: Surface, valid: () -> Bool) throws -> UInt64 {
+    try click(at: item.point, selectWord: true, valid: valid) { item.matches(surface) }
+  }
+
   static func selectWord(
     _ hit: DoubleClick, on surface: Surface, valid: () -> Bool
   ) throws -> UInt64 {
@@ -82,8 +86,7 @@ import Carbon
     guard !Task.isCancelled, permitted() else { throw Failure("View changed before dispatch") }
     // No await between the final hit test and release. Both halves are already
     // allocated, so a cancellation cannot strand the mouse in its down state.
-    let start = HostClock.nowNS
     events.forEach(post)
-    return start
+    return HostClock.nowNS
   }
 }

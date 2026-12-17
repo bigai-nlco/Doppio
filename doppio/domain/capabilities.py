@@ -60,9 +60,35 @@ def available(app: str | None, guide: bool, assisted: bool, source: str):
         allowed.update(ASSISTED.get(app, ()))
     if source == "content":
         return allowed & (GUIDE_OPS | {"compose"})
+    if source in {"typed", "speech"}:
+        allowed.add("select_text")
     allowed.update(UI_OPS | {"open", "play", "track", "press", "search"})
     if app == APPLICATIONS["chrome"] and not assisted and source in {"typed", "speech"}:
         allowed.add("send_visible")
     if app == "com.apple.PhotoBooth":
         allowed.add("round")
     return allowed
+
+
+# Published only for an observed workspace. These are nomination options,
+# never executable bindings. The writer independently checks each shortcut.
+EDITOR_KEYS = {
+    "timeline": (
+        ("Select the clip at the playhead on targeted tracks", "d", ()),
+        ("Mark the clip range", "x", ()),
+        ("Mark in at playhead", "i", ()),
+        ("Mark out at playhead", "o", ()),
+        ("Zoom in on timeline", "plus", ()),
+        ("Zoom out of timeline", "minus", ()),
+        ("Fit the sequence in view", "backslash", ()),
+        ("Split targeted tracks at playhead without removal", "k", ("cmd",)),
+        ("Split all unlocked tracks at playhead without removal", "k", ("cmd", "shift")),
+    ),
+    "drawing": (
+        ("Selection tool", "v", ()),
+        ("Direct selection tool", "a", ()),
+        ("Fit artboard", "0", ("cmd",)),
+        ("Toggle outline preview", "y", ("cmd",)),
+        ("Swap fill and stroke", "x", ("shift",)),
+    ),
+}

@@ -23,4 +23,5 @@
 | [Distribution](deployment.md) | Development builds, standalone archives, pins, signing and rollback |
 | [Release checks](acceptance.md) | Offline checks and supervised verification before release |
 | [Benchmark tools](../benchmark/README.md) · [Latency](performance.md) | Measurement boundaries, live probes and timing analysis |
+| [Desktop interaction plan](interaction-plan.md) | Demo timing analysis, task completion, text targeting and confirmation priorities |
 | [OSWorld 2.1](osworld.md) | Isolated guests, pinned datasets, optional QEMU provider and reporting |
