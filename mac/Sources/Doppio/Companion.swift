@@ -154,7 +154,9 @@ import SwiftUI
     return true
   }
 
-  func connect() {
+  // Wire revocation and capture callbacks independently of starting hardware
+  // or the service. A stalled capture must be stoppable without provider I/O.
+  func bindSession() {
     gate.committedRequest = { [weak self] in
       guard let self, let request = self.request, request.epoch == self.epoch,
         request.turn == self.turn
@@ -256,6 +258,10 @@ import SwiftUI
       self?.audioInterrupted()
     }
     audio.playbackLevel = { [weak self] value in self?.playbackLevel = value }
+  }
+
+  func connect() {
+    bindSession()
     monitor()
     do { try bridge.launch() } catch {
       awaitingService = false

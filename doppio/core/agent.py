@@ -56,10 +56,12 @@ from .workflows.delegation import anchors, current_board, delegate, manual_move
 from .workflows.direct_edits import direct_edit, remember_insertion, revision_for
 from .workflows.editing import (
     SelectionView,
+    editor_review_frame,
     fields_arrived,
     focus_empty_field,
     insertion_complete,
     refresh_named_entry,
+    same_editor,
     verify_named_insertion,
 )
 from .workflows.gestures import score_round
@@ -649,6 +651,7 @@ async def plan_steps(
         )
         if plan and plan._goal:
             goal.scope = goal.scope or plan._goal
+        refreshed_editor = None
         if not plan:
             try:
                 plan = await work.models.reason(
@@ -677,6 +680,16 @@ async def plan_steps(
                 work.ui.check_current()
                 if not frame.same_view(work.desktop.frame):
                     raise Rejected("The view changed before the corrected step was ready.") from None
+            # Planning can span several paints. Retain only a scoped verb or
+            # literal, never a vote or a point, and review the current view once.
+            work.ui.check_current()
+            if not step and not guide and not reinspected and frame and image:
+                refreshed_editor = await editor_review_frame(work, state, frame, plan)
+                if refreshed_editor:
+                    frame, image = refreshed_editor, refreshed_editor.image
+                    state = state | {"controls": work.desktop.controls}
+                    plan = Plan(alternatives=plan.alternatives, more=plan.more)
+                    work.desktop.metric("editor_plan_refreshed", 1)
         work.ui.check_current()
         if state.get("resolve_launch") and (
             len(plan.alternatives) != 1
@@ -845,9 +858,7 @@ async def plan_steps(
                 if (
                     work.desktop.frame
                     and work.desktop.frame.continues(frame)
-                    and work.desktop.shortcut_scope == scope
-                    and work.desktop.controls == state.get("controls", [])
-                    and not any(c.get("modal") for c in work.desktop.controls)
+                    and same_editor(work.desktop, state, action)
                 ):
                     initial = Plan(alternatives=[action])
                     initial._goal = goal.scope or plan._goal
@@ -857,6 +868,15 @@ async def plan_steps(
                     continue
             if work.desktop.shortcut_scope != scope or not frame.same_view(work.desktop.frame):
                 raise MissingTarget("The active editor changed before dispatch.")
+        if refreshed_editor and isinstance(action, (Key, SelectText)):
+            current = work.desktop.frame
+            if (
+                not refreshed_editor.same_surface(current)
+                or current.surface_seq > refreshed_editor.seq
+                or time.monotonic() - refreshed_editor.received >= 12
+                or not same_editor(work.desktop, state, action)
+            ):
+                raise MissingTarget("The refreshed editor changed during review.")
         if frame and isinstance(action, Press) and not work.desktop.controls:
             await work.desktop.visible_controls(budget=0.6)
             work.ui.check_current()

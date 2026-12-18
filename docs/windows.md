@@ -2,6 +2,8 @@
 
 Doppio starts a desktop session automatically on launch after setup. It shares the selected window or a clear Finder desktop and waits for your instruction. The badge identifies the selected app and, for a covered window, shows **Background**. **Settings → Desktop → Task window** reports that selection. The former **Follow active windows** switch combined starting screen capture with following the frontmost application. The session now controls capture and the task determines focus.
 
+Once Doppio starts capturing a window, it allows four seconds for the first usable frame, including content discovery and encoding. If capture stalls, Doppio discards the stream, pauses the session and clears any queued submission. The draft stays in the bar. Check screen sharing, then submit again. A late frame cannot start the old task. The separate three-second fallback for a clear Finder desktop still applies.
+
 The microphone stays off until you click it. A keyboard session opens the system output only when a spoken reply arrives. Neither starting the session nor changing focus submits a command. **Proactive hints** starts off. **Run routine actions** starts on and remembers an explicit opt-out. Choose **Pause Doppio** in the menu bar or hide Doppio to stop sharing and listening. Press Escape twice to end the session. The square Stop button cancels a task and leaves the session active. Dedicated microphone diagnostics and generated evaluation surfaces have their own explicit scopes.
 
 ## Launch and suspension

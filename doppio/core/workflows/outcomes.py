@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from ...domain.actions import Action, Approval, Click, Plan, Press, Wait
 from ...domain.context import Frame
 from ...domain.decisions import MissingTarget, PolicyDenied, UnverifiedReaction, question
+from ..candidates import workspace_controls
 from ..perception import outcome_comparison
 from ..ports import Desktop
 from .context import Work
@@ -127,23 +128,50 @@ class TurnGoal:
         ):
             return False
         self.compared = True
+        self.check(frame)
+        if self.deadline is None:
+            raise UnverifiedReaction("No active verification window.")
+        # Enforce the existing result deadline while awaiting the provider too.
+        # A late comparison can neither finish this goal nor release more input.
+        limit = asyncio.timeout(self.deadline - time.monotonic())
+        try:
+            async with limit:
+                return await self._verify_pair(work, state, frame)
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            work.desktop.metric("goal_compare_timeout", 1)
+            raise UnverifiedReaction("Outcome verification timed out.") from None
+
+    async def _verify_pair(self, work: Work, state: dict, frame: Frame) -> bool:
         desktop = work.desktop
+
+        def evidence():
+            # The pair has no control indices. AX order alone cannot invalidate
+            # it, but every control identity, label, role and workspace must match.
+            return (desktop.service, desktop.shortcut_scope, workspace_controls(desktop.controls))
 
         def unchanged() -> bool:
             work.ui.check_current()
             self.check(desktop.frame)
             if any(c.get("modal") for c in desktop.controls):
                 raise UnverifiedReaction("A new dialog needs attention.")
-            return frame.same_view(desktop.frame) and controls == desktop.controls
+            if not frame.same_view(desktop.frame):
+                desktop.metric("goal_pixels_changed", 1)
+                return False
+            if controls != evidence():
+                desktop.metric("goal_controls_changed", 1)
+                return False
+            return True
 
-        controls = [dict(c) for c in desktop.controls]
+        controls = evidence()
         for attempt in range(2):
             if attempt:
                 # A transition can finish while constructing the pair, scanning
                 # controls, or waiting for the reviewer. Retire its verdict.
                 # This path can only verify completion or stop, never act.
                 desktop.metric("goal_reobserve", 1)
-                await desktop.visible_controls(budget=0.35)
+                await desktop.visible_controls(budget=0.35, quiet=0.12)
                 work.ui.check_current()
                 current = desktop.frame
                 self.check(current)
@@ -155,24 +183,28 @@ class TurnGoal:
                 ):
                     raise UnverifiedReaction("The result no longer matches the reviewed surface.")
                 frame = current
-                controls = [dict(c) for c in desktop.controls]
+                controls = evidence()
             if not unchanged():
                 continue
             pair = await asyncio.to_thread(outcome_comparison, self.origin.image, frame.image)
             if not unchanged():
                 continue
             if not pair:
+                desktop.metric("goal_pair_unavailable", 1)
                 if attempt:
-                    break
+                    raise UnverifiedReaction("The result could not be compared.")
                 return False
             verdict = await self._compare(work, state, pair)
             work.ui.check_current()
             if verdict.get("safe") != "allow":
                 raise PolicyDenied("Cannot establish a local result from the comparison.")
             if verdict.get("completion") != "complete":
+                desktop.metric("goal_inconclusive", 1)
                 self.incomplete = frame
-                if not attempt and unchanged():
-                    return False
+                if unchanged():
+                    if not attempt:
+                        return False
+                    raise UnverifiedReaction("The result is still inconclusive.")
                 # No second opinion about an inconclusive image.
                 if frame.same_view(desktop.frame):
                     break

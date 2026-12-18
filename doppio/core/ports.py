@@ -70,6 +70,7 @@ class Desktop(Protocol):
         *,
         route_only: bool = False,
         after_buttons: set[str] | None = None,
+        quiet: float = 0,
     ) -> None: ...
     async def dispatch(
         self,

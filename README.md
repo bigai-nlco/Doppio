@@ -173,6 +173,8 @@ Type **Open Calculator** and press Return. Then try **Circle the clear button.**
 
 An explicit request for one press ends after that press. For a requested result, Doppio can inspect a dialog and review the next step. If the view changes during verification, Doppio can check the result once more without repeating the action. In supported focused editors, it can select a unique visible passage from your instruction and check its formatting. A visible formatting toggle can help when the editor omits style attributes. If the range or style is still unclear, Doppio stops.
 
+If window capture starts but no frame arrives within four seconds, Doppio pauses. Your draft stays in the bar. Check [window sharing](docs/windows.md) and submit again when ready.
+
 > [!IMPORTANT]
 > Sharing starts automatically after setup. Check the window badge before entering a request. A clear Finder desktop can include desktop icons. Screen content and instructions may reach your providers and incur charges. The microphone starts off. Choose **Pause Doppio** to stop sharing and listening, or press **Escape twice** to end the session. [Privacy and controls](docs/safety.md)
 

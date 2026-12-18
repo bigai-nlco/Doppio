@@ -20,8 +20,9 @@ from doppio.core.candidates import range_editor
 from doppio.core.selection import select
 from doppio.core.shortcuts import DirectChoices
 from doppio.core.workflows.context import Work
-from doppio.core.workflows.editing import SelectionView
-from doppio.domain.actions import Click, Finish, Plan, Press, SelectText, StyleText, Wait
+from doppio.core.workflows.editing import SelectionView, editor_review_frame
+from doppio.core.workflows.outcomes import TurnGoal
+from doppio.domain.actions import Click, Finish, Key, Plan, Press, SelectText, StyleText, Wait
 from doppio.domain.context import Conversation, Frame, Settings
 from doppio.domain.decisions import (
     MissingTarget,
@@ -253,8 +254,79 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(first.args[2], second.args[2])
         self.desktop.dispatch.assert_awaited_once()
         self.models.reason.assert_not_awaited()
+        self.desktop.metric.assert_any_call("goal_pixels_changed", 1)
+        self.desktop.visible_controls.assert_any_await(budget=0.35, quiet=0.12)
         self.desktop.metric.assert_any_call("goal_reobserve", 1)
         self.desktop.metric.assert_any_call("goal_done", 1)
+
+    async def test_reordering_identical_controls_does_not_discard_the_comparison(self):
+        self.animated_result()
+        controls = [self.first, dict(self.first, role="AXStaticText", id="e" * 16, label="Other")]
+        settle = self.desktop.settle.side_effect
+
+        def land(*args, **kwargs):
+            frame = settle(*args, **kwargs)
+            self.desktop.controls = controls
+            return frame
+
+        def compare(*args):
+            self.desktop.controls = list(reversed(controls))
+            return {"completion": "complete", "safe": "allow"}
+
+        self.desktop.settle.side_effect = land
+        self.models.ask.side_effect = compare
+        await plan_steps(self.work, "Render the preview", "typed", False, initial=self.outcome_plan())
+        self.models.ask.assert_awaited_once()
+        self.desktop.dispatch.assert_awaited_once()
+        self.desktop.metric.assert_any_call("goal_done", 1)
+
+    async def test_verification_deadline_cancels_a_slow_review_without_replaying(self):
+        self.animated_result()
+        original = self.desktop.frame
+        current = await self.desktop.settle(original, quiet=0.12)
+        goal = TurnGoal(scope="outcome", attempted=[{"op": "key"}])
+        goal.observed(original, current)
+        cancelled = asyncio.Event()
+
+        async def stalled(*args):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        self.models.ask.side_effect = stalled
+        state = dict(verify_outcome=True, continuous=True, current_request="Render the preview")
+        goal.deadline = time.monotonic() + 0.1
+        async with asyncio.timeout(1):
+            with self.assertRaises(UnverifiedReaction):
+                await goal.complete(self.work, state, current)
+        self.assertTrue(cancelled.is_set())
+        self.models.ask.assert_awaited_once()
+        self.desktop.metric.assert_any_call("goal_compare_timeout", 1)
+        self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
+        self.desktop.dispatch.assert_not_awaited()
+
+    async def test_user_interruption_during_comparison_is_not_a_verification_timeout(self):
+        self.animated_result()
+        reviewing = asyncio.Event()
+
+        async def stalled(*args):
+            reviewing.set()
+            await asyncio.Event().wait()
+
+        self.models.ask.side_effect = stalled
+        task = asyncio.create_task(
+            plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        )
+        async with asyncio.timeout(1):
+            await reviewing.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.models.ask.assert_awaited_once()
+        self.desktop.dispatch.assert_awaited_once()
+        signals = {c.args[0] for c in self.desktop.metric.call_args_list}
+        self.assertFalse(signals.intersection({"goal_compare_timeout", "goal_done", "goal_reobserve"}))
 
     async def test_late_control_scan_requires_new_verdict_even_on_identical_pixels(self):
         self.animated_result()
@@ -270,6 +342,9 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(UnverifiedReaction):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.assertEqual(self.models.ask.await_count, 2)
+        self.desktop.metric.assert_any_call("goal_controls_changed", 1)
+        self.desktop.metric.assert_any_call("goal_inconclusive", 1)
+        self.assertNotIn("goal_unstable", [c.args[0] for c in self.desktop.metric.call_args_list])
         self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
         self.desktop.dispatch.assert_awaited_once()
         self.models.reason.assert_not_awaited()
@@ -583,6 +658,146 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.assertEqual(self.desktop.dispatch.await_count, 2)
         self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
+
+    def repaint_while_planning(self, action):
+        self.desktop.frame = replace(self.frame, app="example.editor", captured_at_ns=100)
+        self.desktop.service = None
+
+        def reason(*args, **kwargs):
+            self.desktop.frame = replace(self.desktop.frame, seq=2, image="fresh", captured_at_ns=200)
+            plan = Plan(alternatives=[action], memory="prior image")
+            plan._reasoned = True
+            return plan
+
+        self.models.reason.side_effect = reason
+
+    async def test_repaint_before_tool_review_costs_one_fresh_vote_and_one_dispatch(self):
+        self.desktop.shortcut_scope = "drawing"
+        self.goal = "gesture"
+        self.repaint_while_planning(Key(op="key", key="v"))
+        await plan_steps(self.work, "Use the selection tool", "typed", False)
+        self.models.reason.assert_awaited_once()
+        self.votes.ask.assert_awaited_once()
+        self.assertEqual(self.votes.ask.await_args.args[2], "fresh")
+        self.assertFalse(self.models.select.await_args.args[0].memory)
+        self.desktop.dispatch.assert_awaited_once()
+        self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 2)
+        self.desktop.metric.assert_any_call("editor_plan_refreshed", 1)
+
+    async def test_repaint_before_range_review_still_requires_exact_native_readback(self):
+        self.desktop.controls = [dict(id="d" * 16, role="AXFocusedField", label="Body")]
+        self.repaint_while_planning(SelectText(op="select_text", text="Résumé"))
+        self.desktop.dispatch.return_value = "Exact selection verified."
+        await plan_steps(self.work, "Select Résumé", "typed", False)
+        self.votes.ask.assert_awaited_once()
+        self.assertEqual(self.votes.ask.await_args.args[2], "fresh")
+        self.desktop.dispatch.assert_awaited_once()
+        self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 2)
+        self.desktop.metric.assert_any_call("editor_plan_refreshed", 1)
+
+    async def test_second_repaint_during_tool_review_waits_for_its_scan_before_fresh_vote(self):
+        self.desktop.shortcut_scope = "drawing"
+        self.goal = "gesture"
+        self.repaint_while_planning(Key(op="key", key="v"))
+
+        def vote(*args):
+            if self.votes.ask.await_count == 1:
+                self.desktop.frame = replace(
+                    self.desktop.frame, seq=3, image="final", captured_at_ns=300
+                )
+                self.desktop.controls = []
+                self.desktop.shortcut_scope = None
+            return self.vote(*args)
+
+        def scan(**kwargs):
+            self.desktop.controls = [self.first]
+            self.desktop.shortcut_scope = "drawing"
+
+        self.desktop.visible_controls.side_effect = scan
+        self.votes.ask.side_effect = vote
+        await plan_steps(self.work, "Use the selection tool", "typed", False)
+        self.assertEqual([c.args[2] for c in self.votes.ask.await_args_list], ["fresh", "final"])
+        self.models.reason.assert_awaited_once()
+        self.desktop.dispatch.assert_awaited_once()
+        self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 3)
+
+    async def test_late_editor_change_during_fresh_review_blocks_input_on_identical_pixels(self):
+        field = dict(id="d" * 16, role="AXFocusedField", label="Body")
+        self.desktop.controls = [field]
+        self.repaint_while_planning(SelectText(op="select_text", text="Résumé"))
+
+        def retarget(*args):
+            self.desktop.controls = [dict(field, id="e" * 16)]
+            return self.vote(*args)
+
+        self.votes.ask.side_effect = retarget
+        with self.assertRaises(MissingTarget):
+            await plan_steps(self.work, "Select Résumé", "typed", False)
+        self.votes.ask.assert_awaited_once()
+        self.desktop.dispatch.assert_not_awaited()
+
+    async def test_new_scan_can_arrive_before_review_but_a_denial_cannot_be_retried(self):
+        self.desktop.shortcut_scope = "timeline"
+        self.repaint_while_planning(Key(op="key", key="x"))
+        reason = self.models.reason.side_effect
+
+        def pending_scan(*args, **kwargs):
+            plan = reason(*args, **kwargs)
+            self.desktop.controls = []
+            self.desktop.shortcut_scope = None
+            return plan
+
+        def scan(**kwargs):
+            self.desktop.controls = [self.first]
+            self.desktop.shortcut_scope = "timeline"
+
+        self.models.reason.side_effect = pending_scan
+        self.desktop.visible_controls.side_effect = scan
+        self.models.select.side_effect = PolicyDenied("Denied")
+        with self.assertRaises(PolicyDenied):
+            await plan_steps(self.work, "Mark this range", "typed", False)
+        self.desktop.visible_controls.assert_awaited_once_with(budget=0.35)
+        self.models.select.assert_awaited_once()
+        self.assertEqual(self.models.select.await_args.args[2], "fresh")
+        self.models.reason.assert_awaited_once()
+        self.desktop.dispatch.assert_not_awaited()
+
+    async def test_review_rejects_changed_editor_and_discontinuous_capture(self):
+        field = dict(id="d" * 16, role="AXFocusedField", label="Body")
+        state = dict(continuous=True, source="speech", current_request="Select 月亮", controls=[field])
+        before = replace(self.frame, captured_at_ns=100)
+        fresh = replace(before, seq=3, image="next", captured_at_ns=300)
+        plan = Plan(alternatives=[SelectText(op="select_text", text="月亮")])
+        self.desktop.service = None
+        for frame, controls in (
+            (replace(fresh, window="another"), [field]),
+            (replace(fresh, surface_seq=2), [field]),
+            (replace(fresh, captured_at_ns=90), [field]),
+            (fresh, [dict(field, id="e" * 16)]),
+            (fresh, [dict(field, label="Footer")]),
+            (fresh, [field, dict(field, id="e" * 16)]),
+            (fresh, [field, self.second]),
+            (fresh, []),
+        ):
+            self.desktop.frame = frame
+            self.desktop.controls = controls
+            with self.subTest(frame=frame, controls=controls), self.assertRaises(MissingTarget):
+                await editor_review_frame(self.work, state, before, plan)
+        self.models.select.assert_not_awaited()
+        self.desktop.dispatch.assert_not_awaited()
+
+    async def test_refresh_cannot_carry_an_arbitrary_key_a_point_or_an_approval(self):
+        state = dict(continuous=True, source="typed", shortcut_scope="drawing", controls=[self.first])
+        self.desktop.frame = replace(self.frame, seq=2, image="fresh")
+        approved = Plan(alternatives=[Key(op="key", key="v")])
+        approved._approval = "admin"
+        for plan in (
+            approved,
+            Plan(alternatives=[Key(op="key", key="delete")]),
+            Plan(alternatives=[Click(op="click", x=0.2, y=0.3)]),
+        ):
+            self.assertIsNone(await editor_review_frame(self.work, state, self.frame, plan))
+        self.desktop.visible_controls.assert_not_awaited()
 
     async def test_gmail_exact_draft_selection_then_separate_review_without_raw_input(self):
         self.desktop.service = "gmail"

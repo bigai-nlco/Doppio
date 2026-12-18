@@ -319,6 +319,7 @@ class NativeDesktop:
         *,
         route_only: bool = False,
         after_buttons: set[str] | None = None,
+        quiet: float = 0,
     ) -> None:
         """Give parallel AX discovery a chance to catch up with a changed image."""
         if after_buttons is not None and self.frame:
@@ -338,14 +339,27 @@ class NativeDesktop:
             self.ensure_current()
             return
         ready = self._route_ready if route_only else self._labels_ready
-        if self.frame and not ready.is_set():
+        if self.frame and (not ready.is_set() or quiet):
             started = time.monotonic()
             try:
                 async with asyncio.timeout(budget):
-                    while self.frame and not ready.is_set():
-                        await ready.wait()
+                    while self.frame:
+                        self.ensure_current()
+                        if not ready.is_set():
+                            await ready.wait()
+                            continue
+                        # A late scan and the last repaint share a single budget.
+                        # A heartbeat does not extend the quiet interval.
+                        remaining = self._changed_at + quiet - time.monotonic()
+                        if remaining <= 0 or any(c.get("modal") for c in self.controls):
+                            break
+                        await asyncio.sleep(remaining)
             except TimeoutError:
                 self.metric("scan_timeout", 1)
+                if quiet and time.monotonic() < self._changed_at + quiet:
+                    self.ensure_current()
+                    self.metric("goal_unsettled", 1)
+                    raise UnverifiedReaction("The result is still changing.") from None
             self.metric("scan_wait_ms", (time.monotonic() - started) * 1000)
         self.ensure_current()
 

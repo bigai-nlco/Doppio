@@ -220,6 +220,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   private var lastPublish = 0.0
   private var publishedDigest: Data?
   private var desktopCapture: (display: CGDirectDisplayID, deadline: TimeInterval)?
+  private var firstWindowFrameDeadline: TimeInterval?
   private var desktopUnavailable = false
   private var scope = ""
   private var deadline = 0.0
@@ -393,6 +394,21 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
   }
 
+  // ScreenCaptureKit can start a stream without ever delivering a usable buffer.
+  // Bound the wait for publication, including content discovery and encoding.
+  func armFirstFrameTimeout(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    firstWindowFrameDeadline = now + 4
+  }
+
+  func expireWindowIfNeeded(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    guard let deadline = firstWindowFrameDeadline, now >= deadline else { return false }
+    // Invalidate the binding before notifying the session. A late stream or
+    // encode callback must never release input queued against this window.
+    detach()
+    lost("Window capture timed out. Check screen sharing and submit again.")
+    return true
+  }
+
   private func follow(_ target: Surface, background: Bool = false) {
     detach()
     surface = target
@@ -408,6 +424,8 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         return
       }
       desktopCapture = (displayID, ProcessInfo.processInfo.systemUptime + 3)
+    } else {
+      armFirstFrameTimeout()
     }
     let ticket = serial
     Task { @MainActor in
@@ -585,6 +603,9 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
 
   private func push() {
     guard selection == nil, let surface else { return }
+    // Both the periodic check and sample delivery pass through here. Even a
+    // first sample arriving after a delayed timer must respect the deadline.
+    guard !expireWindowIfNeeded() else { return }
     if surface.isDesktop {
       guard !background, !switching, initialSurface() == surface else { return }
       if desktopUnavailable {
@@ -630,6 +651,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   private func emit(_ snap: Snapshot, image: Data) {
+    firstWindowFrameDeadline = nil
     current = snap
     guard pending == nil else { return }
     seq += 1
@@ -650,6 +672,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
 
   private func detach() {
     serial += 1
+    firstWindowFrameDeadline = nil
     desktopCapture = nil
     desktopUnavailable = false
     background = false

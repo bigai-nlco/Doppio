@@ -7,7 +7,8 @@ final class IsolatedCapture: Capture {
   private(set) var started = false
   private(set) var starts = 0
   var hasWindow = true
-  override var ready: Bool { started }
+  var hasFrame = true
+  override var ready: Bool { started && hasFrame }
   override func start(_ approved: Surface) {
     starts += 1
     started = true

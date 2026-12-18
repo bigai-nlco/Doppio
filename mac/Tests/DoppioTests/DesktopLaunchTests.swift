@@ -36,6 +36,46 @@ import XCTest
     XCTAssertFalse(model.active || model.control || capture.started)
   }
 
+  func testFirstFrameTimeoutPausesAndNeverReleasesQueuedInput() async throws {
+    let capture = IsolatedCapture()
+    capture.hasFrame = false
+    let model = companion(capture)
+    defer { model.quit() }
+    model.bindSession()
+    model.receive(["event": "ready"])
+    let surface = try XCTUnwrap(capture.initialSurface())
+    capture.armFirstFrameTimeout(now: 20)
+    model.draft = "pending"
+    model.submit()
+    XCTAssertTrue(model.status.contains("first frame"))
+    XCTAssertFalse(capture.expireWindowIfNeeded(now: 23.99))
+    XCTAssertTrue(capture.expireWindowIfNeeded(now: 24))
+    XCTAssertFalse(capture.expireWindowIfNeeded(now: 25))
+    XCTAssertTrue(model.status.contains("timed out"))
+    XCTAssertTrue(model.paused)
+    XCTAssertFalse(model.active || model.busy || model.mic || capture.started)
+    capture.hasFrame = true
+    capture.publish(Snapshot(surface: surface, digest: Data(), time: 25, seq: 1), Data())
+    model.startIfReady()
+    await Task.yield()
+    XCTAssertEqual(model.draft, "pending")
+    XCTAssertFalse(model.active || model.busy)
+    XCTAssertEqual(capture.starts, 1)
+  }
+
+  func testFirstFrameWaitCannotOutliveItsStream() {
+    let capture = Capture()
+    var failures = 0
+    capture.lost = { _ in failures += 1 }
+    capture.armFirstFrameTimeout(now: 10)
+    capture.stop()
+    XCTAssertFalse(capture.expireWindowIfNeeded(now: 20))
+    capture.armFirstFrameTimeout(now: 21)
+    XCTAssertFalse(capture.expireWindowIfNeeded(now: 24))
+    XCTAssertTrue(capture.expireWindowIfNeeded(now: 25))
+    XCTAssertEqual(failures, 1)
+  }
+
   func testBeforeReadyAnExplicitDraftSupersedesAutomaticStart() async {
     let capture = IsolatedCapture()
     let model = companion(capture)

@@ -4,13 +4,74 @@ import asyncio
 import time
 from dataclasses import dataclass
 
-from ...domain.actions import Click, Fill, Insert, Key, Plan, TypeText
+from ...domain.actions import Click, Fill, Insert, Key, Plan, SelectText, TypeText
+from ...domain.capabilities import editor_command
 from ...domain.context import Frame
 from ...domain.decisions import MissingTarget, Rejected, Uncertain, UnconfirmedInsertion, question
-from ..candidates import Field, range_editor
+from ..candidates import Field, range_editor, workspace_controls
 from ..perception import edit_comparison
-from ..ports import Decisions
+from ..ports import Decisions, Desktop
 from .context import Work
+
+
+def same_editor(desktop: Desktop, state: dict, action: Key | SelectText) -> bool:
+    """Compare a named editor or tool workspace without relying on scan order."""
+    if desktop.service != state.get("active_service") or any(c.get("modal") for c in desktop.controls):
+        return False
+    original = state.get("controls", [])
+    if isinstance(action, SelectText):
+        editor = range_editor(original)
+        return editor is not None and editor == range_editor(desktop.controls)
+    return (
+        bool(desktop.shortcut_scope)
+        and desktop.shortcut_scope == state.get("shortcut_scope")
+        and workspace_controls(original) == workspace_controls(desktop.controls)
+    )
+
+
+async def editor_review_frame(work: Work, state: dict, before: Frame, plan: Plan) -> Frame | None:
+    """Use current evidence for a single editor proposal before its first review."""
+    desktop = work.desktop
+    if (
+        not work.visual_decisions
+        or not state.get("continuous")
+        or state.get("source") not in {"typed", "speech"}
+        or not before.foreground
+        or not before.image
+        or before.same_view(desktop.frame)
+        or plan.say
+        or plan._approval
+        or plan._routine
+        or len(plan.alternatives) != 1
+    ):
+        return None
+    action = plan.alternatives[0]
+    controls = state.get("controls", [])
+    if isinstance(action, SelectText):
+        if range_editor(controls) is None or action.text not in state["current_request"]:
+            return None
+    elif not editor_command(state.get("shortcut_scope"), action) or any(
+        c.get("modal") or c["role"] in {"AXFocusedField", "AXInsertField"} for c in controls
+    ):
+        # Never transplant coordinates, free-form keys or a destructive operation.
+        return None
+
+    def current() -> Frame:
+        frame = desktop.frame
+        if not frame or not frame.continues(before) or time.monotonic() - before.received >= 12:
+            raise MissingTarget("The editor changed while preparing the review.")
+        return frame
+
+    frame = current()
+    # A repaint clears the scan. Wait only for missing data. A conflicting
+    # scan already in hand must never be replaced with a more convenient one.
+    if not desktop.controls and not desktop.shortcut_scope:
+        await desktop.visible_controls(budget=0.35)
+        work.ui.check_current()
+        frame = current()
+    if not same_editor(desktop, state, action):
+        raise MissingTarget("The editor changed before review.")
+    return frame
 
 
 @dataclass(frozen=True, slots=True)

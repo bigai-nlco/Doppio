@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import ValidationError
 
 from doppio.adapters.desktop import NativeDesktop
-from doppio.domain.decisions import Rejected
-from doppio.domain.events import MESSAGES, Observation, Receipt
+from doppio.domain.decisions import Rejected, UnverifiedReaction
+from doppio.domain.events import MESSAGES, Controls, Observation, Receipt
 from doppio.runtime import Session
 from tests.test_backend import config, plan
 
@@ -57,6 +57,34 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
     async def drain(self):
         for _ in range(8):
             await asyncio.sleep(0)
+
+    async def test_result_recheck_shares_one_budget_with_the_latest_scan(self):
+        metric = Mock()
+        desktop = NativeDesktop(Mock(), metric, Mock(), lambda: True)
+        frame = Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="changed")
+        desktop.observe(frame)
+        labels = Controls(event="controls", epoch=1, window="w", seq=1, items=[])
+        desktop.labels(labels)
+        with self.assertRaises(UnverifiedReaction):
+            await desktop.visible_controls(budget=0.01, quiet=1)
+        metric.assert_any_call("goal_unsettled", 1)
+        desktop.emit.assert_not_called()
+
+    async def test_result_recheck_follows_a_repaint_and_ignores_heartbeats(self):
+        desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
+        frame = Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="changed")
+        desktop.observe(frame)
+        waiting = asyncio.create_task(desktop.visible_controls(budget=0.5, quiet=0.02))
+        await asyncio.sleep(0)
+        desktop.observe(frame.model_copy(update=dict(seq=2, image="final")))
+        desktop.labels(Controls(event="controls", epoch=1, window="w", seq=2, items=[]))
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        desktop.observe(frame.model_copy(update=dict(seq=3, image="")))
+        await waiting
+        self.assertEqual(desktop.frame.image, "final")
+        self.assertNotIn("scan_timeout", [call.args[0] for call in desktop.metric.call_args_list])
+        desktop.emit.assert_not_called()
 
     async def start(self, first=None, *, more=True):
         first = first or plan("click", x=0.1, y=0.2)
