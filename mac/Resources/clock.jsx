@@ -39,7 +39,7 @@
   if (mode==="create") {
     doc=app.documents.add(DocumentColorSpace.RGB,size,size);
     layer=doc.layers.add(); layer.name=label;
-    group=layer.groupItems.add(); group.name=label;
+    group=layer.groupItems.add();
   } else {
     if(mode!=="style" && mode!=="tick") return "ERROR Unknown clock operation";
     doc=app.activeDocument;
@@ -92,13 +92,14 @@
       t=group.pathItems.getByName("Paddle");p=pt(s*6,0.77);
       t.left=p[0]-t.width/2;t.top=p[1]+t.height/2;
     }
-    if(old) {
+    if(mode!=="tick") {
       if(!intact(group)) throw Error("Incomplete clock");
       group.name=label;
     }
   } catch(error) {
-    // This is the new, uncommitted replacement. Keep the prior group intact.
-    if(old) group.remove();
+    // Discard unfinished artwork on failure, keeping any prior group intact.
+    if(mode!=="tick" && group) group.remove();
+    if(mode==="create" && layer) layer.remove();
     return "ERROR Clock update failed. Inspect the artwork.";
   }
   if(old) old.remove();
