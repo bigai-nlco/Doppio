@@ -6,6 +6,10 @@ A voice request can spend time in speech detection, transcription, model calls, 
 
 Use `routing_refreshed` and `window_ambiguous` to distinguish a late control scan from an unresolved window. For exact text, `text_match_failed`, `text_safety_failed` and `text_scope_failed` precede any native input. Native range and style counters apply only if the controller issued the step. `selection_ms` includes failed reviews. `workspace_refreshed` records a new visual decision before any dispatch. `goal_compare` counts read-only comparisons. Check `goal_done`, the final application state and any subsequent questions separately.
 
+- `text_focus` indicates missing focus. `text_focus_conflict`, `text_editor` and `text_owner` distinguish conflicting focus, an ineligible control and changed ownership. `style_unavailable` and `style_changed` distinguish missing uniform evidence from an unstable indicator. These refusals still count toward `text_unavailable`.
+- `text_view_refreshed` marks new pixels for the style decision after verified selection. `goal_reobserve` marks a second read-only inspection and `goal_unstable` counts comparisons that exhaust recovery. Check that `dispatch_attempt` does not increase during comparison.
+- `table_refreshed` retains a nominated operation for fresh review. Check `table_surface_changed`, `table_scope_changed` and `table_controls_changed` for invalidated nominations. Compare general planning calls, constrained resolutions and visual reviews separately. A saved planning call alone cannot establish a measured speedup.
+
 | Interval | Start | Finish |
 |---|---|---|
 | Voice response | End of speech | First audible reply or visible requested effect |

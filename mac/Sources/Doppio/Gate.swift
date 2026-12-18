@@ -374,7 +374,8 @@ struct Lease {
             guard let selected, now < selected.expires else {
               throw Failure("Exact text unavailable")
             }
-            exact = try selected.style(data, on: frame.surface)
+            exact = try await selected.style(data, on: frame.surface)
+            try await awaitFieldReview(frame, ticket: ticket, expires: frame.time + 12)
             bound = "Verified selection"
           }
         } else if op == "revise" {

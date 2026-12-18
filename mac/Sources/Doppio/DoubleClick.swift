@@ -150,26 +150,36 @@ struct DoubleClick {
     else { return nil }
 
     func belongs(_ start: AXUIElement) -> Bool {
-      var node = start
-      for _ in 0..<12 {
-        var pid: pid_t = 0
-        guard ProcessInfo.processInfo.systemUptime < deadline, !Task.isCancelled,
-          AXUIElementGetPid(node, &pid) == .success, pid == surface.pid
-        else { return false }
-        if CFEqual(node, field) { return true }
-        AXUIElementSetMessagingTimeout(node, 0.025)
-        guard let role = Accessibility.attribute(node, kAXRoleAttribute) as? String,
-          Accessibility.attribute(node, kAXSubroleAttribute) as? String != "AXSecureTextField",
-          acceptsChild(role, hasAction: hasPress(node)),
-          let parent = Accessibility.attribute(node, kAXParentAttribute),
-          CFGetTypeID(parent) == AXUIElementGetTypeID()
-        else { return false }
-        node = parent as! AXUIElement
-      }
-      return false
+      guard let owner = textOwner(start, pid: surface.pid, until: deadline) else { return false }
+      return CFEqual(owner, field)
     }
     guard belongs(hit), CFEqual(hit, local) || belongs(local) else { return nil }
     return try web(field, role: role, point: point, surface: surface)
+  }
+
+  /// A focus query and a hit test can expose different passive descendants of
+  /// the same editor. Never walk through another field or an actionable child.
+  static func textOwner(_ start: AXUIElement, pid expected: pid_t, until deadline: TimeInterval)
+    -> AXUIElement?
+  {
+    var node = start
+    for _ in 0..<12 {
+      var pid: pid_t = 0
+      guard ProcessInfo.processInfo.systemUptime < deadline, !Task.isCancelled,
+        AXUIElementGetPid(node, &pid) == .success, pid == expected
+      else { return nil }
+      AXUIElementSetMessagingTimeout(node, 0.025)
+      guard let role = Accessibility.attribute(node, kAXRoleAttribute) as? String,
+        Accessibility.attribute(node, kAXSubroleAttribute) as? String != "AXSecureTextField"
+      else { return nil }
+      if role == "AXTextArea" || role == "AXTextField" { return node }
+      guard acceptsChild(role, hasAction: hasPress(node)),
+        let parent = Accessibility.attribute(node, kAXParentAttribute),
+        CFGetTypeID(parent) == AXUIElementGetTypeID()
+      else { return nil }
+      node = parent as! AXUIElement
+    }
+    return nil
   }
 
   private static func hasPress(_ node: AXUIElement) -> Bool {

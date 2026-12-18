@@ -1,12 +1,14 @@
 """Optional finite actions in the intent batch. No effect before commitment."""
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 
 from ..domain.actions import Fill, Insert, Key, Open, Press, SelectText
 from ..domain.capabilities import DESTINATIONS
 from ..domain.context import Frame
 from ..domain.decisions import question
-from .candidates import OperationTable, range_editor
+from .candidates import OperationTable, range_editor, workspace_controls
+from .ports import Desktop
 from .scope import (
     QUOTED,
     button_name,
@@ -107,11 +109,56 @@ class DirectChoices:
             },
         )
 
-    def current(self, desktop) -> bool:
-        if not self.table or not self.frame.same_view(desktop.frame):
+    async def for_review(self, desktop: Desktop) -> "DirectChoices | None":
+        """Refresh a nomination before a new visual review, never after dispatch."""
+        if not self.table:
+            return None
+        if self.current(desktop):
+            return self
+        if not self.frame.same_surface(desktop.frame) or desktop.frame.surface_seq > self.frame.seq:
+            desktop.metric("table_surface_changed", 1)
+            return None
+        if not isinstance(self.action, (Key, SelectText)):
+            return None
+        # A new image clears both the workspace and the AX scan. Wait only
+        # for the current scan, never reuse stale control IDs or pixel votes.
+        if not desktop.controls and not desktop.shortcut_scope:
+            await desktop.visible_controls(budget=0.4)
+        frame = desktop.frame
+        if (
+            not frame
+            or not self.frame.same_surface(frame)
+            or frame.surface_seq > self.frame.seq
+            or time.monotonic() - self.frame.received >= 12
+            or (not self.frame.same_view(frame) and not frame.continues(self.frame))
+        ):
+            desktop.metric("table_surface_changed", 1)
+            return None
+        fresh = replace(self, frame=frame)
+        if not fresh.current(desktop):
+            desktop.metric(
+                "table_scope_changed"
+                if isinstance(self.action, Key) and desktop.shortcut_scope != self.table.scope
+                else "table_controls_changed",
+                1,
+            )
+            return None
+        desktop.metric("table_refreshed", 1)
+        return fresh
+
+    def current(self, desktop: Desktop) -> bool:
+        if (
+            not self.table
+            or not self.frame.same_view(desktop.frame)
+            or desktop.frame.surface_seq > self.frame.seq
+        ):
             return False
         if isinstance(self.action, Key):
-            return desktop.shortcut_scope == self.table.scope and bool(self.table.scope)
+            return (
+                bool(self.table.scope)
+                and desktop.shortcut_scope == self.table.scope
+                and self.table.workspace == workspace_controls(desktop.controls)
+            )
         if isinstance(self.action, SelectText):
             return self.table.editor is not None and range_editor(desktop.controls) == self.table.editor
         if not isinstance(self.action, (Fill, Insert)):

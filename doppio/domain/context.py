@@ -23,6 +23,22 @@ class Frame:
     foreground: bool = True
     desktop: bool = False
     desktop_unavailable: bool = False
+    # First observation in this uninterrupted foreground/background binding.
+    # Local metadata only. Switching away and back must retire old evidence.
+    surface_seq: int = 0
+
+    def continues(self, earlier: "Frame") -> bool:
+        """A later view of the same uninterrupted surface, never a delayed capture."""
+        return (
+            earlier.same_surface(self)
+            and self.surface_seq <= earlier.seq < self.seq
+            and bool(self.image)
+            and (
+                earlier.captured_at_ns is None
+                or self.captured_at_ns is not None
+                and self.captured_at_ns > earlier.captured_at_ns
+            )
+        )
 
     def same_surface(self, other: "Frame | None") -> bool:
         return other is not None and (

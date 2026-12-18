@@ -171,7 +171,7 @@ make doctor && make run
 
 Type **Open Calculator** and press Return. Then try **Circle the clear button.** Doppio asks for missing details. With control enabled, verified requests can replace content, send messages or change account settings without a second prompt. Only purchases, payments and administrator-level system changes require [typed or spoken confirmation](docs/safety.md#confirming-consequential-actions). For guidance only, turn off **Settings → Desktop → Run routine actions**.
 
-An explicit request for one press ends after that press. For a requested result, Doppio can inspect a dialog and review the next step. In supported focused editors, it can select a unique visible passage from your instruction and check its formatting. If the editor cannot verify the range or style, Doppio stops.
+An explicit request for one press ends after that press. For a requested result, Doppio can inspect a dialog and review the next step. If the view changes during verification, Doppio can check the result once more without repeating the action. In supported focused editors, it can select a unique visible passage from your instruction and check its formatting. A visible formatting toggle can help when the editor omits style attributes. If the range or style is still unclear, Doppio stops.
 
 > [!IMPORTANT]
 > Sharing starts automatically after setup. Check the window badge before entering a request. A clear Finder desktop can include desktop icons. Screen content and instructions may reach your providers and incur charges. The microphone starts off. Choose **Pause Doppio** to stop sharing and listening, or press **Escape twice** to end the session. [Privacy and controls](docs/safety.md)

@@ -194,6 +194,49 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.output("action")), 1)
         self.assertTrue(self.output("error"))
 
+    async def test_style_failure_is_distinct_from_editor_focus_and_never_repeats(self):
+        await self.start()
+        self.ack(posted=None, result="Style state unavailable")
+        await self.drain()
+        self.policy.metric.assert_any_call("style_unavailable", 1)
+        self.policy.metric.assert_any_call("text_unavailable", 1)
+        self.assertEqual(len(self.output("action")), 1)
+
+    async def test_outcome_wait_tracks_the_last_distinct_paint_and_rechecks_ownership(self):
+        for mode in ("stable", "return", "revoked"):
+            sent = []
+            desktop = NativeDesktop(
+                lambda _, sent=sent, **data: sent.append(data), Mock(), Mock(), lambda: True
+            )
+            first = Observation(
+                event="frame", epoch=1, seq=1, app="test", window="w", image="before", captured_at_ns=100
+            )
+            desktop.observe(first)
+            before = desktop.frame
+            task = asyncio.create_task(desktop.dispatch({"op": "key", "key": "v"}, before))
+            await self.drain()
+            desktop.receive(
+                Receipt(event="receipt", id=sent[0]["id"], epoch=1, result="ok", posted_at_ns=200)
+            )
+            await task
+            desktop.observe(first.model_copy(update=dict(seq=2, image="transition", captured_at_ns=210)))
+            waiting = asyncio.create_task(desktop.settle(before, quiet=0.035, response_budget=0.25))
+            await self.drain()
+            self.assertFalse(waiting.done())
+            if mode == "return":
+                desktop.observe(first.model_copy(update=dict(seq=3, window="other", image="different")))
+            if mode == "revoked":
+                desktop.revoke()
+            desktop.observe(first.model_copy(update=dict(seq=4, image="finished", captured_at_ns=250)))
+            desktop.observe(first.model_copy(update=dict(seq=5, image="", captured_at_ns=300)))
+            if mode == "stable":
+                frame = await waiting
+                self.assertEqual((frame.image, frame.captured_at_ns), ("finished", 250))
+            else:
+                with self.assertRaises(Rejected):
+                    await waiting
+            self.assertEqual(len(sent), 1)
+
     async def test_window_switch_and_back_invalidates_ordinary_click(self):
         await self.start()
         self.frame(2, "other", 210, window="other")

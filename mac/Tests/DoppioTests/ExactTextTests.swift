@@ -194,6 +194,75 @@ final class ExactTextTests: XCTestCase {
 
   private var spanZero: NSRange { NSRange(location: 0, length: 5) }
 
+  func testFocusNeedsAnUninterruptedForegroundEditorOrItsVerifiedContainer() {
+    func accepts(
+      same: Bool = false, page: Bool = false, panel: Bool = false,
+      active: Bool = true, front: Bool = true
+    ) -> Bool {
+      FocusedEditor.acceptsFocus(
+        sameEditor: same, samePage: page, ownPanel: panel,
+        active: active, front: front)
+    }
+    XCTAssertTrue(accepts(same: true))
+    XCTAssertTrue(accepts(panel: true))
+    XCTAssertTrue(accepts(page: true))
+    XCTAssertFalse(accepts())
+    XCTAssertFalse(accepts(page: true, active: false))
+    XCTAssertFalse(accepts(panel: true, active: false))
+    XCTAssertFalse(accepts(same: true, front: false))
+    XCTAssertFalse(accepts(panel: true, front: false))
+    for role in ["AXLink", "AXButton", "AXTextField", "AXWebArea", "AXSecureTextField"] {
+      XCTAssertFalse(DoubleClick.acceptsChild(role, hasAction: false))
+    }
+    XCTAssertTrue(DoubleClick.acceptsChild("AXStaticText", hasAction: false))
+  }
+
+  func testToolbarEvidenceNeedsAnExactCommandAndBinaryState() {
+    XCTAssertTrue(StyleToggle.advertises(.underline, labels: ["下划线（⌘U）"]))
+    XCTAssertTrue(StyleToggle.advertises(.italic, labels: ["Kursiv (⌘+i)"]))
+    XCTAssertTrue(StyleToggle.advertises(.bold, labels: ["Meta+B"]))
+    for label in ["Underline", "Underline (⌘B)", "⌘⇧U", "⇧⌘U", "Ctrl+U", "Buy (⌘U)", "⌘UX"] {
+      XCTAssertFalse(StyleToggle.advertises(.underline, labels: [label]))
+    }
+    XCTAssertEqual(StyleToggle.binary(0), false)
+    XCTAssertEqual(StyleToggle.binary(1), true)
+    for value: NSNumber? in [nil, -1, 2, 0.5] {
+      XCTAssertNil(StyleToggle.binary(value))
+    }
+  }
+
+  func testOnlyMissingAttributeOnOneNoninteractiveRunMayConsultTheToolbar() throws {
+    let style = try ExactText.Style(styleData)
+    let plain = NSMutableAttributedString(string: "Orbit")
+    XCTAssertTrue(style.missing(in: plain))
+    XCTAssertNil(style.state(plain))
+    XCTAssertEqual(style.readback(span, text: plain, richText: { nil }, indicator: false), false)
+    XCTAssertEqual(style.readback(span, text: plain, richText: { nil }, indicator: true), true)
+    XCTAssertNil(style.readback(span, text: plain, richText: { Data([0]) }, indicator: false))
+    for key in [NSAttributedString.Key.link, .attachment, .underlineStyle] {
+      let rich = NSMutableAttributedString(string: "Orbit", attributes: [key: 7])
+      XCTAssertFalse(style.missing(in: rich))
+      XCTAssertNil(style.state(rich))
+      XCTAssertNil(style.readback(span, text: rich, richText: { nil }, indicator: true))
+    }
+    plain.addAttribute(.underlineStyle, value: 1, range: NSRange(location: 2, length: 2))
+    XCTAssertFalse(style.missing(in: plain))
+    XCTAssertNil(style.state(plain))
+    XCTAssertNil(style.readback(span, text: plain, richText: { nil }, indicator: false))
+  }
+
+  func testToolbarAndAttributedReadbacksMustAgreeOnTheSelectedLiteral() throws {
+    let style = try ExactText.Style(styleData)
+    let word = NSMutableAttributedString(string: "Orbit", attributes: [.underlineStyle: 1])
+    XCTAssertNil(style.readback(span, text: word, richText: { nil }, indicator: false))
+    XCTAssertEqual(style.readback(span, text: word, richText: { nil }, indicator: true), true)
+    let ax = NSAttributedString.Key(kAXUnderlineTextAttribute.takeUnretainedValue() as String)
+    word.addAttribute(ax, value: 0, range: spanZero)
+    XCTAssertNil(style.readback(span, text: word, richText: { nil }, indicator: true))
+    let other = NSAttributedString(string: "Other")
+    XCTAssertNil(style.readback(span, text: other, richText: { nil }, indicator: false))
+  }
+
   @MainActor func testInProcessAppKitEditorReadsPlainAndUnderlinedAccessibilityRuns() throws {
     _ = NSApplication.shared
     let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 720, height: 155))

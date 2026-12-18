@@ -17,6 +17,16 @@ class Field:
     label: str
 
 
+def workspace_controls(controls) -> tuple:
+    """Local identity, independent of scan order. Never part of the model request."""
+    return tuple(
+        sorted(
+            (c["id"], c["role"], c["label"], bool(c.get("modal")), c.get("enabled") is not False)
+            for c in controls
+        )
+    )
+
+
 def range_editor(controls) -> Field | None:
     """A scan hint only. Actual focus, ownership and text stay with the native writer."""
     if any(c.get("modal") for c in controls):
@@ -55,6 +65,7 @@ class OperationTable:
     editor: Field | None = None
     passages: tuple[str, ...] = ()
     coordinated: bool = False
+    workspace: tuple = ()
 
     @classmethod
     def build(cls, request, frame, controls, scope, *, coordinated=False):
@@ -71,7 +82,15 @@ class OperationTable:
             # No sequence may nominate an insertion or a generic button here.
             if not scope and not passages:
                 return None
-            return cls(scope, (), (), editor, passages, coordinated=True)
+            return cls(
+                scope,
+                (),
+                (),
+                editor,
+                passages,
+                coordinated=True,
+                workspace=workspace_controls(controls) if scope else (),
+            )
         fields = tuple(
             Field(c["id"], c["role"], c["label"])
             for c in controls
@@ -95,7 +114,14 @@ class OperationTable:
             fields = ()
         if not scope and not fields and not passages:
             return None
-        return cls(scope, fields, spans, editor, passages)
+        return cls(
+            scope,
+            fields,
+            spans,
+            editor,
+            passages,
+            workspace=workspace_controls(controls) if scope else (),
+        )
 
     def include(self, request, targets, questions):
         if self.passages:
@@ -143,7 +169,9 @@ class OperationTable:
                 )
             questions["table_tool"] = question(
                 "Which single operation is explicitly requested on the active panel? "
-                "Exclude removal, save, export, multi-step work and uncertain track scope.",
+                "Match the requested effect even if the user doesn't name a shortcut. "
+                "Selection of linked objects can be one command. Exclude removal, save, "
+                "export, multi-step work and uncertain target scope.",
                 {f"k{i}": row[0] for i, row in enumerate(EDITOR_KEYS[self.scope])}
                 | {"none": "Other or unclear"},
             )

@@ -165,22 +165,38 @@ class DesktopModels(Models):
             self.metric("decision_unavailable", 1)
             accepted = {}
 
-        # For a finite workspace menu, resolve the missing votes together
-        # instead of generating arbitrary tool arguments. Explicit "none",
+        # A partial nomination can be resolved in one constrained call. The
+        # literal and tool menus are mutually exclusive. Explicit "none",
         # unrelated routes and refusals are never reconsidered here.
         tool = accepted.get("table_tool")
-        nominated = (
+        nomination = None
+        if (
             "table_tool" in questions
             and (tool in questions["table_tool"]["criteria"] or "table_extent" in questions)
             and tool != "none"
-            and accepted.get("direct_target", "tool") == "tool"
+        ):
+            nomination = "tool"
+        elif (
+            "table_span" in questions
+            and "table_style" in questions
+            and accepted.get("table_span") != "none"
+            and accepted.get("table_style") != "none"
+            and (
+                accepted.get("table_span") in questions["table_span"]["criteria"]
+                or accepted.get("table_style") in questions["table_style"]["criteria"]
+            )
+        ):
+            nomination = "range"
+        if not (
+            accepted.get("direct_target", nomination) == nomination
             and accepted.get("direct_scope") != "other"
             and accepted.get("table_extent", "one") == "one"
             and accepted.get("routing") == "general"
             and accepted.get("intent", "command") == "command"
-        )
+        ):
+            nomination = None
         for key, skip in (("direct_target", "plan"), ("direct_scope", "other")):
-            if key in questions and not nominated:
+            if key in questions and not nomination:
                 accepted.setdefault(key, skip)
         if "direct_target" in questions:
             if accepted.get("direct_target") == "plan":
@@ -273,7 +289,7 @@ class DesktopModels(Models):
             "range": {"table_span", "table_style", "table_extent"},
             "tool": {"table_tool", "table_extent"},
             "button": {"button_goal"},
-        }.get("tool" if nominated else accepted.get("direct_target"), set())
+        }.get(nomination or accepted.get("direct_target"), set())
         if (
             accepted.get("direct_scope") == "other"
             or accepted.get("intent", "command") != "command"

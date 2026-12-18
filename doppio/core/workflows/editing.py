@@ -2,13 +2,41 @@
 
 import asyncio
 import time
+from dataclasses import dataclass
 
 from ...domain.actions import Click, Fill, Insert, Key, Plan, TypeText
 from ...domain.context import Frame
 from ...domain.decisions import MissingTarget, Rejected, Uncertain, UnconfirmedInsertion, question
+from ..candidates import Field, range_editor
 from ..perception import edit_comparison
 from ..ports import Decisions
 from .context import Work
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionView:
+    """Local context for a native exact selection. Carries no style authority."""
+
+    frame: Frame
+    field: Field | None
+
+    def check(self, work: Work, current: Frame | None) -> None:
+        controls = work.desktop.controls
+        editor = range_editor(controls)
+        if (
+            not current
+            or not self.frame.same_surface(current)
+            or current.surface_seq > self.frame.seq
+            or any(c.get("modal") for c in controls)
+            or (self.field and controls and editor != self.field)
+        ):
+            raise MissingTarget("The selected editor changed.")
+        if not self.frame.same_view(current):
+            # The highlight and toolbar often repaint separately. Review the
+            # later pixels only if the scan still identifies the same editor.
+            if not self.field or editor != self.field or not current.continues(self.frame):
+                raise MissingTarget("The selected text changed.")
+            work.desktop.metric("text_view_refreshed", 1)
 
 
 def fields_arrived(work: Work, state: dict, plan: Plan, before: Frame) -> bool:

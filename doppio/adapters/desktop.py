@@ -33,6 +33,20 @@ _REVIEW_FAILURES = {
 _TEXT_FAILURES = {
     "Text request unavailable": ("text_request", "Name the exact text in your request."),
     "Text focus unavailable": ("text_focus", "Focus the editor containing the text."),
+    "Text focus conflict": (
+        "text_focus_conflict",
+        "The system and application disagree on the active editor.",
+    ),
+    "Text editor unavailable": ("text_editor", "The focused control isn't an eligible text editor."),
+    "Text ownership changed": ("text_owner", "The editor or its document changed."),
+    "Style indicator changed": (
+        "style_changed",
+        "The formatting indicator changed during verification.",
+    ),
+    "Style state unavailable": (
+        "style_unavailable",
+        "I couldn't verify a uniform style for the selection.",
+    ),
     "Text range unavailable": ("text_range", "I couldn't verify a visible text range in this editor."),
     "Text bounds unavailable": ("text_bounds", "I couldn't verify the position of the requested text."),
     "Text selection unavailable": ("text_selection", "Check the current selection in the editor."),
@@ -84,7 +98,6 @@ _RECEIPT_ERRORS = {
     "No selectable text at the double-click point": "I couldn't locate selectable text there. No click was sent.",
     "Text occurs more than once": "That passage appears more than once. Select the intended occurrence.",
     "Exact text unavailable": "Focus the editor and make the full requested passage visible.",
-    "Style state unavailable": "This editor does not expose a uniform style. Check the selection manually.",
     "Text effect unconfirmed": "Check the selection or style before continuing. Input may have landed.",
     "Text target unavailable before input": "I couldn’t verify the text target. Focus the editor or select the text first.",
     "Invalid double-click point": "The double-click position is unavailable.",
@@ -130,6 +143,7 @@ class NativeDesktop:
         self._settling = False
         self._surface_seq = -1
         self._last_change: tuple[int, int | None] = (-1, None)
+        self._changed_at = 0.0
 
     def revoke(self) -> None:
         self._timing = None
@@ -191,6 +205,7 @@ class NativeDesktop:
                 self._surface_seq = msg.seq
             if not same or prior.image != image:
                 self._last_change = msg.seq, captured
+                self._changed_at = time.monotonic()
         elif same and not prior.desktop_unavailable:
             # Only the latest image is retained. Its original sequence and capture time
             # survive any number of heartbeat publications, even before the action receipt.
@@ -212,6 +227,7 @@ class NativeDesktop:
             msg.foreground,
             msg.desktop,
             msg.desktop_unavailable,
+            self._surface_seq,
         )
         self.changed.set()
 
@@ -370,6 +386,7 @@ class NativeDesktop:
         *,
         pace: float = 0,
         response_budget: float = 1.5,
+        quiet: float = 0,
         destinations: tuple[str, ...] = (),
         require_change: bool = True,
     ) -> Frame:
@@ -426,6 +443,13 @@ class NativeDesktop:
                             or (timing.shows_after(*self._last_change) and current.image != before.image)
                         )
                     ):
+                        # A transition can paint its first frame before a
+                        # dialog or result has settled. Heartbeats never
+                        # restart this interval or move the response deadline.
+                        remaining = self._changed_at + quiet - time.monotonic()
+                        if remaining > 0:
+                            await asyncio.sleep(remaining)
+                            continue
                         if current.image != before.image:
                             self.metric("observed_change", 1)
                         return current
@@ -596,11 +620,7 @@ class NativeDesktop:
             if receipt.result == "Text target unavailable before input" and receipt.posted_at_ns is None:
                 self.metric("binding_failed", 1)
                 raise ViewNotPosted(_RECEIPT_ERRORS[receipt.result])
-            if receipt.result in {
-                "Exact text unavailable",
-                "Text occurs more than once",
-                "Style state unavailable",
-            }:
+            if receipt.result in {"Exact text unavailable", "Text occurs more than once"}:
                 self.metric(
                     "text_ambiguous"
                     if receipt.result == "Text occurs more than once"

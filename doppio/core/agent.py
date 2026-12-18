@@ -46,6 +46,7 @@ from ..domain.decisions import (
     UnverifiedReaction,
     ViewNotPosted,
 )
+from .candidates import range_editor
 from .intent import control_candidate, edit_mark
 from .scope import asks_for_instructions, may_have_more_steps, names_button
 from .shortcuts import DirectChoices
@@ -54,6 +55,7 @@ from .workflows.context import Work
 from .workflows.delegation import anchors, current_board, delegate, manual_move
 from .workflows.direct_edits import direct_edit, remember_insertion, revision_for
 from .workflows.editing import (
+    SelectionView,
     fields_arrived,
     focus_empty_field,
     insertion_complete,
@@ -368,14 +370,14 @@ async def _execute(
         ):
             action = direct.action
             tool = isinstance(action, Key)
-            if direct.frame.same_view(work.desktop.frame) and (
-                not tool or work.visual_decisions and work.desktop.shortcut_scope == direct.table.scope
-            ):
+            ready = await direct.for_review(work.desktop) if not tool or work.visual_decisions else None
+            work.ui.check_current()
+            if ready:
                 work.desktop.metric("table_candidate", 1)
                 candidate = Plan(alternatives=[action])
                 if tool:
                     candidate._goal = "outcome" if direct.outcome else "gesture"
-                await plan_steps(work, text, source, guide=False, initial=candidate, table=direct)
+                await plan_steps(work, text, source, guide=False, initial=candidate, table=ready)
                 return
             work.desktop.metric("table_stale", 1)
         elif intent == "command" and isinstance(direct.action, Press):
@@ -460,7 +462,7 @@ async def plan_steps(
     goal = TurnGoal(initial._goal if initial else None)
     preflight: tuple[Frame, Action] | None = None
     selected: SelectText | None = None
-    selected_view: Frame | None = None
+    selected_view: SelectionView | None = None
     answered = work.state.clarification if source in {"typed", "speech"} else None
     for step in range(1 if proactive else work.max_steps):
         work.ui.check_current()
@@ -470,7 +472,7 @@ async def plan_steps(
         if (
             not guide
             and frame
-            and (frame.app == "com.google.Chrome" or not frame.foreground or goal.surface)
+            and (frame.app == "com.google.Chrome" or not frame.foreground or goal.surface or selected)
             and work.settings.continuous
             and (step or intent == "command")
             and source in {"typed", "speech"}
@@ -524,8 +526,9 @@ async def plan_steps(
                 raise MissingTarget("Text target verification expired.")
             allowed &= {gesture.op, "ask", "fail"}
         if selected:
-            if not selected_view or not selected_view.same_view(frame):
-                raise MissingTarget("The selected text changed.")
+            if not selected_view:
+                raise MissingTarget("The selection is unavailable.")
+            selected_view.check(work, frame)
             allowed = {"style_text"}
         state = snapshot(work, text, source, frame, allowed)
         if selected:
@@ -840,7 +843,8 @@ async def plan_steps(
                 await work.desktop.visible_controls(budget=0.35)
                 work.ui.check_current()
                 if (
-                    frame.same_surface(work.desktop.frame)
+                    work.desktop.frame
+                    and work.desktop.frame.continues(frame)
                     and work.desktop.shortcut_scope == scope
                     and work.desktop.controls == state.get("controls", [])
                     and not any(c.get("modal") for c in work.desktop.controls)
@@ -907,6 +911,26 @@ async def plan_steps(
             await work.desktop.visible_controls()
             work.ui.check_current()
         if reviewed_table and not reviewed_table.current(work.desktop):
+            if (
+                isinstance(action, SelectText)
+                and not step
+                and not reinspected
+                and not plan.say
+                and not plan._approval
+                and plan._routine is action
+                and work.max_steps >= (3 if action.then else 2)
+                and not frame.same_view(work.desktop.frame)
+            ):
+                # A caret repaint during the first review must never carry
+                # forward that vote. Review the same literal and operation
+                # again only if the original editor can still be identified.
+                refreshed_table = await reviewed_table.for_review(work.desktop)
+                work.ui.check_current()
+                if refreshed_table:
+                    table = refreshed_table
+                    initial = Plan(alternatives=[action])
+                    reinspected = True
+                    continue
             work.desktop.metric("table_stale", 1)
             raise MissingTarget("The workspace changed during review.")
         if preflight:
@@ -1102,10 +1126,11 @@ async def plan_steps(
                     if not action.then:
                         return
                     selected = action
-                    selected_view = await work.desktop.settle(frame, require_change=False)
+                    after = await work.desktop.settle(frame, require_change=False)
                     work.ui.check_current()
-                    if not frame.same_surface(selected_view):
+                    if not frame.same_surface(after):
                         raise MissingTarget("The editor changed.")
+                    selected_view = SelectionView(after, range_editor(state.get("controls", ())))
                     continue
                 if isinstance(action, StyleText):
                     if info not in {"Style verified.", "Style already set."}:
@@ -1144,7 +1169,9 @@ async def plan_steps(
                         await asyncio.sleep(work.settings.pace)
                         await work.desktop.next_frame(after.seq, frame.window)
                         continue
-                    current = await work.desktop.settle(frame, pace=work.settings.pace)
+                    current = await work.desktop.settle(
+                        frame, pace=work.settings.pace, quiet=0.12 if goal.scope == "outcome" else 0
+                    )
                     work.ui.check_current()
                     goal.observed(frame, current)
                     if goal.surface and isinstance(action, Click) and not state.get("background"):

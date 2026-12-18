@@ -87,6 +87,7 @@ class Desktop(Protocol):
         *,
         pace: float = 0,
         response_budget: float = 1.5,
+        quiet: float = 0,
         destinations: tuple[str, ...] = (),
         require_change: bool = True,
     ) -> Frame: ...

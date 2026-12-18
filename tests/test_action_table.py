@@ -293,6 +293,34 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.actions())
         self.models.metric.assert_any_call("table_stale", 1)
 
+    async def test_caret_repaint_during_selection_review_requires_a_fresh_vote(self):
+        self.app = "example.editor"
+        field = dict(self.field, role="AXFocusedField")
+        self.observe(None, [field])
+        reviews = []
+
+        async def vote(state, questions, image, *_):
+            if "routing" in questions:
+                return dict(
+                    routing="general",
+                    direct_target="range",
+                    direct_scope="single",
+                    table_span="s0",
+                    table_style="underline_on",
+                )
+            reviews.append(image)
+            if len(reviews) == 1:
+                self.observe(None, [field], seq=2)
+            return dict(matches="yes", safe="allow", scope_a0="routine")
+
+        self.models._decision.ask.side_effect = vote
+        self.send("say", text="Underline “Vega”")
+        (action,) = await self.actions()
+        self.assertEqual(reviews, ["frame1", "frame2"])
+        self.assertEqual(action["seq"], 2)
+        self.assertEqual(action["action"]["text"], "Vega")
+        self.models._reasoning.reason.assert_not_awaited()
+
     async def test_missing_selected_head_alone_reaches_reasoner(self):
         self.observe("drawing", [self.field])
         self.models._decision.ask.side_effect = [
@@ -304,6 +332,36 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         await self.actions()
         self.assertEqual(set(self.models._reasoning.resolve.await_args.args[1]), {"table_tool"})
         self.models.metric.assert_any_call("escalate_target", 1)
+
+    async def test_partial_range_vote_resolves_scope_and_style_together_before_review(self):
+        self.app = "example.editor"
+        self.observe(None, [dict(self.field, role="AXFocusedField")])
+        self.models._decision.ask.side_effect = [
+            Abstained(dict(routing="general", table_span="s0")),
+            dict(matches="yes", safe="allow", scope_a0="routine"),
+        ]
+        self.models._reasoning.resolve.return_value = dict(
+            direct_scope="single", direct_target="range", table_style="bold_off"
+        )
+        self.send("say", text="Remove bold from “Northern Lights”")
+        (action,) = await self.actions()
+        self.assertEqual(action["action"]["text"], "Northern Lights")
+        self.assertFalse(action["action"]["then"]["enabled"])
+        self.models._reasoning.reason.assert_not_awaited()
+        self.models._reasoning.resolve.assert_awaited_once()
+        self.assertEqual(self.models._decision.ask.await_count, 2)
+
+    async def test_negative_range_vote_does_not_start_constrained_resolution(self):
+        self.app = "example.editor"
+        self.observe(None, [dict(self.field, role="AXFocusedField")])
+        self.models._decision.ask.side_effect = [
+            Abstained(dict(routing="general", table_span="s0", table_style="none")),
+            dict(useful="yes", safe="allow"),
+        ]
+        self.send("say", text="Explain “Northern Lights”")
+        self.assertFalse(await self.actions())
+        self.models._reasoning.resolve.assert_not_awaited()
+        self.models._reasoning.reason.assert_awaited_once()
 
     async def test_unrelated_heads_never_trigger_reasoning(self):
         self.observe("timeline", [self.field])
@@ -453,6 +511,104 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(action["seq"], 2)
         self.assertEqual(action["action"]["key"], "v")
         self.models.metric.assert_any_call("workspace_refreshed", 1)
+
+    async def test_late_workspace_scan_preserves_only_the_verb_before_visual_review(self):
+        self.observe("timeline", [self.field])
+
+        async def vote(state, questions, image, *_):
+            if "routing" in questions:
+                self.send("frame", app=self.app, window="w", seq=2, image="repainted")
+                asyncio.get_running_loop().call_soon(
+                    lambda: self.send(
+                        "controls", window="w", seq=2, items=[self.field], shortcut_scope="timeline"
+                    )
+                )
+                return dict(
+                    routing="general", direct_target="tool", direct_scope="single", table_tool="k8"
+                )
+            self.assertEqual(image, "repainted")
+            self.assertIn("scope_a0", questions)
+            return dict(pick="a0", check_a0="allow", scope_a0="routine")
+
+        self.models._decision.ask.side_effect = vote
+        self.send("say", text="Use the split shortcut across all unlocked tracks")
+        (action,) = await self.actions()
+        self.assertEqual((action["seq"], action["action"]["modifiers"]), (2, ["cmd", "shift"]))
+        self.assertEqual(self.models._decision.ask.await_count, 2)
+        self.models._reasoning.reason.assert_not_called()
+        self.models._reasoning.resolve.assert_not_called()
+        self.models.metric.assert_any_call("table_refreshed", 1)
+
+    async def test_fresh_review_of_selection_uses_current_drawing_surface(self):
+        self.app = "com.adobe.illustrator"
+        self.observe("drawing")
+
+        async def vote(state, questions, image, *_):
+            if "routing" in questions:
+                self.observe("drawing", seq=2)
+                return dict(
+                    routing="general", direct_target="tool", direct_scope="outcome", table_tool="k1"
+                )
+            self.assertEqual(image, "frame2")
+            return dict(pick="a0", check_a0="allow", scope_a0="routine")
+
+        self.models._decision.ask.side_effect = vote
+        self.send("say", text="Activate direct selection")
+        (action,) = await self.actions()
+        self.assertEqual(action["action"]["key"], "a")
+        self.assertEqual(action["seq"], 2)
+        self.models._reasoning.reason.assert_not_called()
+
+    async def test_early_nomination_cannot_move_to_different_controls_or_workspace(self):
+        for i, mode in enumerate(("controls", "scope", "reentry")):
+            seq = 3 * i + 1
+            self.observe("drawing", [self.field], seq=seq)
+
+            async def vote(state, questions, *_, mode=mode, seq=seq):
+                if "routing" in questions:
+                    if mode == "reentry":
+                        self.send("frame", app=self.app, window="other", seq=seq + 1, image="other")
+                    self.observe(
+                        "timeline" if mode == "scope" else "drawing",
+                        [dict(self.field, id="2" * 16)] if mode == "controls" else [self.field],
+                        seq=seq + 2,
+                    )
+                    return dict(
+                        routing="general", direct_target="tool", direct_scope="single", table_tool="k0"
+                    )
+                return dict(pick="a0", check_a0="allow", useful="yes", safe="allow")
+
+            self.models._decision.ask.side_effect = vote
+            self.send("say", text="Activate the selection tool")
+            self.assertFalse(await self.actions())
+            reason = "surface" if mode == "reentry" else mode
+            self.models.metric.assert_any_call(f"table_{reason}_changed", 1)
+        self.assertNotIn("table_candidate", [c.args[0] for c in self.models.metric.call_args_list])
+
+    async def test_repainted_exact_range_gets_current_review_and_no_general_plan(self):
+        self.app = "example.editor"
+        field = dict(self.field, role="AXFocusedField")
+        self.observe(None, [field])
+
+        async def vote(state, questions, image, *_):
+            if "routing" in questions:
+                self.observe(None, [field], seq=2)
+                return dict(
+                    routing="general",
+                    direct_target="range",
+                    direct_scope="single",
+                    table_span="s0",
+                    table_style="italic_on",
+                )
+            self.assertEqual(image, "frame2")
+            return dict(matches="yes", safe="allow", scope_a0="routine")
+
+        self.models._decision.ask.side_effect = vote
+        self.send("say", text="Make “Olivier” italic")
+        (action,) = await self.actions()
+        self.assertEqual(action["seq"], 2)
+        self.assertEqual(action["action"]["text"], "Olivier")
+        self.models._reasoning.reason.assert_not_called()
 
     async def test_repaint_cannot_cross_workspace_or_retry_negative_review(self):
         self.observe("timeline")

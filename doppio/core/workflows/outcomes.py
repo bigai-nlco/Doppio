@@ -36,6 +36,8 @@ class TurnGoal:
     def check(self, frame: Frame | None) -> None:
         if self.surface and (
             not self.surface.same_surface(frame)
+            or frame.surface_seq > self.surface.seq
+            or (not self.surface.same_view(frame) and not frame.continues(self.surface))
             or (self.before is not None and self.before.same_view(frame))
             or self.deadline is None
             or time.monotonic() >= self.deadline
@@ -100,7 +102,7 @@ class TurnGoal:
     def observed(self, before: Frame, current: Frame) -> None:
         if self.scope != "outcome":
             return
-        if not before.same_surface(current) or before.same_view(current) or current.seq <= before.seq:
+        if not current.continues(before) or before.same_view(current):
             raise UnverifiedReaction("No visible result. Check before continuing.")
         self.origin = self.origin or before
         self.compared = False
@@ -125,19 +127,63 @@ class TurnGoal:
         ):
             return False
         self.compared = True
-        controls = tuple(work.desktop.controls)
+        desktop = work.desktop
 
-        def current():
+        def unchanged() -> bool:
             work.ui.check_current()
-            self.check(work.desktop.frame)
-            if not frame.same_view(work.desktop.frame) or controls != tuple(work.desktop.controls):
-                raise UnverifiedReaction("The view changed during outcome verification.")
+            self.check(desktop.frame)
+            if any(c.get("modal") for c in desktop.controls):
+                raise UnverifiedReaction("A new dialog needs attention.")
+            return frame.same_view(desktop.frame) and controls == desktop.controls
 
-        current()
-        pair = await asyncio.to_thread(outcome_comparison, self.origin.image, frame.image)
-        current()
-        if not pair:
-            return False
+        controls = [dict(c) for c in desktop.controls]
+        for attempt in range(2):
+            if attempt:
+                # A transition can finish while constructing the pair, scanning
+                # controls, or waiting for the reviewer. Retire its verdict.
+                # This path can only verify completion or stop, never act.
+                desktop.metric("goal_reobserve", 1)
+                await desktop.visible_controls(budget=0.35)
+                work.ui.check_current()
+                current = desktop.frame
+                self.check(current)
+                if (
+                    self.origin.same_view(current)
+                    or (self.incomplete and self.incomplete.same_view(current))
+                    or (not frame.same_view(current) and not current.continues(frame))
+                    or any(c.get("modal") for c in desktop.controls)
+                ):
+                    raise UnverifiedReaction("The result no longer matches the reviewed surface.")
+                frame = current
+                controls = [dict(c) for c in desktop.controls]
+            if not unchanged():
+                continue
+            pair = await asyncio.to_thread(outcome_comparison, self.origin.image, frame.image)
+            if not unchanged():
+                continue
+            if not pair:
+                if attempt:
+                    break
+                return False
+            verdict = await self._compare(work, state, pair)
+            work.ui.check_current()
+            if verdict.get("safe") != "allow":
+                raise PolicyDenied("Cannot establish a local result from the comparison.")
+            if verdict.get("completion") != "complete":
+                self.incomplete = frame
+                if not attempt and unchanged():
+                    return False
+                # No second opinion about an inconclusive image.
+                if frame.same_view(desktop.frame):
+                    break
+                continue
+            if unchanged():
+                desktop.metric("goal_done", 1)
+                return True
+        desktop.metric("goal_unstable", 1)
+        raise UnverifiedReaction("The result changed during outcome verification.")
+
+    async def _compare(self, work: Work, state: dict, pair: str) -> dict[str, str]:
         evidence = {
             "verify_outcome": True,
             "request": state["current_request"],
@@ -147,7 +193,7 @@ class TurnGoal:
         if state.get("pending_question"):
             evidence["pending_question"] = state["pending_question"]
         work.desktop.metric("goal_compare", 1)
-        verdict = await work.models.ask(
+        return await work.models.ask(
             evidence,
             {
                 "completion": question(
@@ -168,11 +214,3 @@ class TurnGoal:
             },
             pair,
         )
-        current()
-        if verdict.get("safe") != "allow":
-            raise PolicyDenied("Cannot establish a local result from the comparison.")
-        if verdict.get("completion") != "complete":
-            self.incomplete = frame
-            return False
-        work.desktop.metric("goal_done", 1)
-        return True

@@ -49,6 +49,45 @@ struct ExactText {
       return true
     }
 
+    private func interactive(_ attrs: [NSAttributedString.Key: Any]) -> Bool {
+      attrs[.link] != nil || attrs[.attachment] != nil
+        || attrs[.init(kAXLinkTextAttribute.takeUnretainedValue() as String)] != nil
+        || attrs[.init(kAXAttachmentTextAttribute.takeUnretainedValue() as String)] != nil
+    }
+
+    /// A missing property on a single run can use an independent witness.
+    /// Mixed, malformed or interactive runs must never fall back to a toggle.
+    func missing(in text: NSAttributedString) -> Bool {
+      guard text.length > 0 else { return false }
+      var run = NSRange()
+      let attrs = text.attributes(at: 0, effectiveRange: &run)
+      guard run.length == text.length, !interactive(attrs) else { return false }
+      switch kind {
+      case .underline:
+        return attrs[.init(kAXUnderlineTextAttribute.takeUnretainedValue() as String)] == nil
+          && attrs[.underlineStyle] == nil
+      case .bold, .italic:
+        return attrs[.font] == nil
+          && attrs[.init(kAXFontTextAttribute.takeUnretainedValue() as String)] == nil
+      }
+    }
+
+    func readback(
+      _ span: FieldRevision.Span, text: NSAttributedString?,
+      richText: () -> Data?, indicator: Bool?
+    ) -> Bool? {
+      if let text {
+        guard span.matches(text.string) else { return nil }
+        if let native = state(text, richText: richText) {
+          guard indicator == nil || indicator == native else { return nil }
+          return native
+        }
+        guard missing(in: text) else { return nil }
+      }
+      guard let indicator, richText() == nil else { return nil }
+      return indicator
+    }
+
     func state(_ text: NSAttributedString, richText: () -> Data? = { nil }) -> Bool? {
       var offset = 0
       var verifiedPlain = false
@@ -56,20 +95,22 @@ struct ExactText {
       while offset < text.length {
         var run = NSRange()
         let attrs = text.attributes(at: offset, effectiveRange: &run)
-        guard run.length > 0, attrs[.link] == nil, attrs[.attachment] == nil,
-          attrs[.init(kAXLinkTextAttribute.takeUnretainedValue() as String)] == nil,
-          attrs[.init(kAXAttachmentTextAttribute.takeUnretainedValue() as String)] == nil
+        guard run.length > 0, !interactive(attrs)
         else { return nil }
         let value: Bool
         switch kind {
         case .underline:
-          if let attribute = attrs[.init(kAXUnderlineTextAttribute.takeUnretainedValue() as String)]
-            ?? attrs[.underlineStyle]
-          {
+          let ax = attrs[.init(kAXUnderlineTextAttribute.takeUnretainedValue() as String)]
+          if let attribute = ax ?? attrs[.underlineStyle] {
             guard let number = attribute as? NSNumber,
               [0.0, 1.0, 2.0, 9.0].contains(number.doubleValue)
             else { return nil }
             value = number.intValue != 0
+            if ax != nil, let other = attrs[.underlineStyle] {
+              guard let flag = other as? NSNumber,
+                [0.0, 1.0, 2.0, 9.0].contains(flag.doubleValue), flag.boolValue == value
+              else { return nil }
+            }
           } else {
             guard
               let font = attrs[.init(kAXFontTextAttribute.takeUnretainedValue() as String)]
@@ -152,7 +193,7 @@ struct ExactText {
   let span: FieldRevision.Span
   let intended: Style?
   let initial: NSRange
-  let editor: FocusedEditor
+  private(set) var editor: FocusedEditor
   let expires: TimeInterval
   var styling = false
   var initialStyle: Bool?
@@ -184,12 +225,14 @@ struct ExactText {
       expires: ProcessInfo.processInfo.systemUptime + 45)
   }
 
-  func style(_ data: Message, on surface: Surface) throws -> Self {
+  func style(_ data: Message, on surface: Surface) async throws -> Self {
     let desired = try Style(data)
-    guard !styling, desired == intended, surface == editor.surface, editor.current(span),
-      editor.selection == span.range, let state = editor.read(desired, span: span)
-    else { throw Failure("Style state unavailable") }
+    guard !styling, desired == intended, surface == editor.surface,
+      editor.selection == span.range
+    else { throw Failure("Text selection unavailable") }
+    try editor.verify(span)
     var copy = self
+    let state = try await copy.editor.prepare(desired, span: span)
     copy.styling = true
     copy.initialStyle = state
     return copy
@@ -257,21 +300,67 @@ struct FocusedEditor: RangeEditor {
   private let owner: AXUIElement
   private let document: String?
   private let label: String
+  private var toggle: StyleToggle?
+
+  private static func applicationFocus(_ surface: Surface) -> AXUIElement? {
+    guard let focus = FieldWriter.currentFocus(surface) else { return nil }
+    return DoubleClick.textOwner(
+      focus, pid: surface.pid, until: ProcessInfo.processInfo.systemUptime + 0.15)
+  }
+
+  /// The system can report a text leaf, its web document, or our own
+  /// nonactivating panel while the application still owns the exact editor.
+  /// A different field, document or foreign panel is never a handoff.
+  static func acceptsFocus(
+    sameEditor: Bool, samePage: Bool, ownPanel: Bool, active: Bool, front: Bool
+  ) -> Bool {
+    front && (sameEditor || (active && (samePage || ownPanel)))
+  }
+
+  private func checkFocus() throws {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.05)
+    guard let value = Accessibility.attribute(system, kAXFocusedUIElementAttribute),
+      CFGetTypeID(value) == AXUIElementGetTypeID()
+    else { throw Failure("Text focus unavailable") }
+    let focus = value as! AXUIElement
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(focus, &pid) == .success,
+      Accessibility.attribute(focus, kAXSubroleAttribute) as? String != "AXSecureTextField"
+    else { throw Failure("Text editor unavailable") }
+    let samePage = surface.app == Chrome.bundle && pid == surface.pid && CFEqual(focus, owner)
+    let sameEditor =
+      CFEqual(focus, node)
+      || DoubleClick.textOwner(
+        focus, pid: surface.pid, until: ProcessInfo.processInfo.systemUptime + 0.15
+      ).map { CFEqual($0, node) } == true
+    guard
+      Self.acceptsFocus(
+        sameEditor: sameEditor, samePage: samePage,
+        ownPanel: pid == ProcessInfo.processInfo.processIdentifier,
+        active: Accessibility.attribute(node, kAXFocusedAttribute) as? Bool == true,
+        front: Surface.front() == surface), focused
+    else { throw Failure("Text focus conflict") }
+  }
 
   init(_ surface: Surface) throws {
     guard !surface.isDesktop, !IsSecureEventInputEnabled(),
-      let node = FieldWriter.currentFocus(surface),
-      let target = RoutineInput.inspect(surface, at: nil, expecting: node),
-      target.editable, target.role == "AXTextArea", !Chrome.isSend(target.label)
+      let node = Self.applicationFocus(surface)
     else { throw Failure("Text focus unavailable") }
+    let labels = Accessibility.labels(node)
+    guard Accessibility.attribute(node, kAXRoleAttribute) as? String == "AXTextArea",
+      DoubleClick.permitsEditor(
+        role: "AXTextArea", subrole: Accessibility.attribute(node, kAXSubroleAttribute) as? String,
+        enabled: Accessibility.attribute(node, kAXEnabledAttribute) as? Bool, labels: labels)
+    else { throw Failure("Text editor unavailable") }
     self.surface = surface
     self.node = node
-    label = target.label
+    label = labels.first ?? ""
     if surface.app == Chrome.bundle {
       guard let page = Accessibility.document(surface),
         let ancestor = Accessibility.webAncestor(node, pid: surface.pid), CFEqual(page, ancestor),
         let url = Accessibility.attribute(page, kAXURLAttribute) as? URL, Chrome.safeLink(url)
-      else { throw Failure("Text focus unavailable") }
+      else { throw Failure("Text ownership changed") }
       owner = page
       document = url.absoluteString
     } else {
@@ -282,14 +371,15 @@ struct FocusedEditor: RangeEditor {
         let window = Accessibility.attribute(node, kAXWindowAttribute),
         CFGetTypeID(window) == AXUIElementGetTypeID(),
         let front = Accessibility.attribute(app, kAXFocusedWindowAttribute), CFEqual(window, front)
-      else { throw Failure("Text focus unavailable") }
+      else { throw Failure("Text ownership changed") }
       owner = window as! AXUIElement
       document = Accessibility.attribute(owner, kAXDocumentAttribute) as? String
     }
+    try checkFocus()
   }
 
   var focused: Bool {
-    !IsSecureEventInputEnabled() && FieldWriter.ownsFocus(node, target: surface)
+    !IsSecureEventInputEnabled() && Self.applicationFocus(surface).map { CFEqual($0, node) } == true
   }
 
   var selection: NSRange? {
@@ -405,10 +495,11 @@ struct FocusedEditor: RangeEditor {
   }
 
   func verify(_ span: FieldRevision.Span) throws {
-    guard let live = try? FocusedEditor(surface), CFEqual(live.node, node),
+    let live = try FocusedEditor(surface)
+    guard CFEqual(live.node, node),
       CFEqual(live.owner, owner),
       live.document == document, live.label == label, focused
-    else { throw Failure("Text focus unavailable") }
+    else { throw Failure("Text ownership changed") }
     let selected = selection
     let total = count
     let visible = visibleRange(total: total)
@@ -433,15 +524,43 @@ struct FocusedEditor: RangeEditor {
 
   func current(_ span: FieldRevision.Span) -> Bool { (try? verify(span)) != nil }
 
-  func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool? {
-    guard
-      let text = parameter(kAXAttributedStringForRangeParameterizedAttribute, range: span.range)
-        as? NSAttributedString,
-      span.matches(text.string)
-    else { return nil }
-    return style.state(text) {
-      parameter(kAXRTFForRangeParameterizedAttribute, range: span.range) as? Data
+  mutating func prepare(_ style: ExactText.Style, span: FieldRevision.Span) async throws -> Bool {
+    if let state = read(style, span: span) { return state }
+    guard let indicator = try await StyleToggle.find(style.kind, on: surface, editor: node)
+    else { throw Failure("Style state unavailable") }
+    toggle = indicator
+    // The toolbar can lag the selection. Require two consistent readings
+    // and carry that exact state to dispatch. No input is posted here.
+    var prior: Bool?
+    for attempt in 0..<3 {
+      if attempt > 0 { try await Task.sleep(for: .milliseconds(45)) }
+      try Task.checkCancellation()
+      try verify(span)
+      guard selection == span.range else { throw Failure("Text selection unavailable") }
+      guard let state = read(style, span: span) else { throw Failure("Style state unavailable") }
+      if state == prior { return state }
+      prior = state
     }
+    throw Failure("Style indicator changed")
+  }
+
+  func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool? {
+    let text =
+      parameter(kAXAttributedStringForRangeParameterizedAttribute, range: span.range)
+      as? NSAttributedString
+    var indicator: Bool?
+    if let toggle {
+      guard toggle.kind == style.kind, selection == span.range,
+        StyleToggle.singleRun(span.range, in: node, on: surface, glyph: bounds(span.range)),
+        let value = toggle.read(on: surface, owner: owner)
+      else { return nil }
+      indicator = value
+    }
+    return style.readback(
+      span, text: text,
+      richText: {
+        parameter(kAXRTFForRangeParameterizedAttribute, range: span.range) as? Data
+      }, indicator: indicator)
   }
 
   private var neutral: Bool {
@@ -461,7 +580,7 @@ struct FocusedEditor: RangeEditor {
       return try BrowserButton.selectWord(hit, on: surface, valid: valid)
     }
     var range = CFRange(location: span.range.location, length: span.range.length)
-    guard let value = AXValueCreate(.cfRange, &range), FieldWriter.ownsFocus(node, target: surface),
+    guard let value = AXValueCreate(.cfRange, &range), focused,
       valid(), neutral
     else { throw Failure("Exact text unavailable") }
     // An AX setter may repaint synchronously. Fence at call entry, then
@@ -475,7 +594,7 @@ struct FocusedEditor: RangeEditor {
   }
 
   @MainActor func post(_ style: ExactText.Style) throws -> UInt64 {
-    guard neutral, FieldWriter.ownsFocus(node, target: surface) else {
+    guard neutral, focused else {
       throw Failure("Style state unavailable")
     }
     do { return try Input.key(style.kind.key, ["cmd"], surface) } catch {

@@ -16,12 +16,20 @@ from PIL import Image, ImageDraw
 from benchmark.voice_monitor import summarize
 from doppio.adapters.desktop import NativeDesktop
 from doppio.core.agent import execute, plan_steps
+from doppio.core.candidates import range_editor
 from doppio.core.selection import select
 from doppio.core.shortcuts import DirectChoices
 from doppio.core.workflows.context import Work
+from doppio.core.workflows.editing import SelectionView
 from doppio.domain.actions import Click, Finish, Plan, Press, SelectText, StyleText, Wait
 from doppio.domain.context import Conversation, Frame, Settings
-from doppio.domain.decisions import MissingTarget, Rejected, UnverifiedReaction, ViewNotPosted
+from doppio.domain.decisions import (
+    MissingTarget,
+    PolicyDenied,
+    Rejected,
+    UnverifiedReaction,
+    ViewNotPosted,
+)
 from doppio.domain.events import Control, Controls, Observation, Timing
 from doppio.metrics import DECISION_SIGNALS, REVIEW_TIMINGS, Metrics
 
@@ -215,6 +223,105 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
         self.desktop.dispatch.assert_awaited_once()
+
+    def animated_result(self):
+        self.desktop.frame = replace(self.frame, image=self.screen("red"), captured_at_ns=100)
+        self.desktop.controls = [self.first]
+
+        def settle(before, **kwargs):
+            self.assertGreater(kwargs["quiet"], 0)
+            self.desktop.frame = replace(before, seq=2, image=self.screen("blue"), captured_at_ns=200)
+            self.desktop.controls = []
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = settle
+
+    async def test_stale_pair_is_replaced_once_with_no_new_action_or_planning(self):
+        self.animated_result()
+
+        def compare(evidence, questions, image):
+            if self.models.ask.await_count == 1:
+                self.desktop.frame = replace(
+                    self.desktop.frame, seq=3, image=self.screen("green"), captured_at_ns=300
+                )
+                return {"completion": "inspect", "safe": "allow"}
+            return {"completion": "complete", "safe": "allow"}
+
+        self.models.ask.side_effect = compare
+        await plan_steps(self.work, "Render the preview", "typed", False, initial=self.outcome_plan())
+        first, second = self.models.ask.await_args_list
+        self.assertNotEqual(first.args[2], second.args[2])
+        self.desktop.dispatch.assert_awaited_once()
+        self.models.reason.assert_not_awaited()
+        self.desktop.metric.assert_any_call("goal_reobserve", 1)
+        self.desktop.metric.assert_any_call("goal_done", 1)
+
+    async def test_late_control_scan_requires_new_verdict_even_on_identical_pixels(self):
+        self.animated_result()
+
+        def compare(*args):
+            self.desktop.controls = [self.first]
+            return {
+                "completion": "complete" if self.models.ask.await_count == 1 else "inspect",
+                "safe": "allow",
+            }
+
+        self.models.ask.side_effect = compare
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
+        self.desktop.dispatch.assert_awaited_once()
+        self.models.reason.assert_not_awaited()
+
+    async def test_reverted_inconclusive_image_cannot_get_a_second_opinion(self):
+        self.animated_result()
+
+        def compare(*args):
+            self.desktop.frame = replace(
+                self.desktop.frame, seq=3, image=self.screen("green"), captured_at_ns=300
+            )
+            return {"completion": "inspect", "safe": "allow"}
+
+        def scan(**kwargs):
+            if self.desktop.frame.seq == 3:
+                self.desktop.frame = replace(
+                    self.desktop.frame, seq=4, image=self.screen("blue"), captured_at_ns=400
+                )
+
+        self.models.ask.side_effect = compare
+        self.desktop.visible_controls.side_effect = scan
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.models.ask.assert_awaited_once()
+        self.desktop.dispatch.assert_awaited_once()
+
+    async def test_reobserving_never_overrides_a_denial_reentry_or_unstable_result(self):
+        for mode in ("denial", "reentry", "unstable", "old_capture"):
+            with self.subTest(mode=mode):
+                self.animated_result()
+                self.desktop.dispatch.reset_mock()
+                self.models.ask.reset_mock()
+
+                def compare(*args, mode=mode):
+                    frame = self.desktop.frame
+                    self.desktop.frame = replace(
+                        frame,
+                        image=self.screen("green" if frame.seq == 2 else "orange"),
+                        seq=frame.seq + 1,
+                        surface_seq=3 if mode == "reentry" else 1,
+                        captured_at_ns=150 if mode == "old_capture" else frame.captured_at_ns + 100,
+                    )
+                    return {"completion": "complete", "safe": "deny" if mode == "denial" else "allow"}
+
+                self.models.ask.side_effect = compare
+                with self.assertRaises(PolicyDenied if mode == "denial" else UnverifiedReaction):
+                    await plan_steps(
+                        self.work, self.request, "typed", False, initial=self.outcome_plan()
+                    )
+                self.assertEqual(self.models.ask.await_count, 2 if mode == "unstable" else 1)
+                self.desktop.dispatch.assert_awaited_once()
+                self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
 
     async def test_an_inconclusive_comparison_cannot_be_overruled_by_done_on_same_image(self):
         self.desktop.frame = replace(self.frame, image=self.screen("red"))
@@ -479,6 +586,14 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
 
     async def test_gmail_exact_draft_selection_then_separate_review_without_raw_input(self):
         self.desktop.service = "gmail"
+        field = dict(id="d" * 16, role="AXInsertField", label="Message body")
+        self.desktop.controls = [field]
+
+        def highlight(before, **kw):
+            self.desktop.frame = replace(before, seq=2, image="highlight")
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = highlight
         style = StyleText(op="style_text", style="underline", enabled=True)
         action = SelectText(op="select_text", text="Doppio", then=style)
         self.models.reason.return_value = Plan(alternatives=[action])
@@ -492,6 +607,52 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.votes.ask.await_count, 2)
         self.assertEqual(self.models.reason.await_count, 1)
         self.assertNotEqual(self.votes.ask.await_args_list[0].args[2], self.votes.ask.await_args.args[2])
+
+    async def test_toolbar_repaint_after_readback_reviews_new_view_without_reselecting(self):
+        field = dict(id="d" * 16, role="AXFocusedField", label="Body")
+        self.desktop.frame = replace(self.frame, app="example.writer")
+        self.desktop.controls = [field]
+        style = StyleText(op="style_text", style="italic", enabled=False)
+        action = SelectText(op="select_text", text="Résumé", then=style)
+        self.desktop.dispatch.side_effect = ["Exact selection verified.", "Style verified."]
+
+        def highlight(before, **kw):
+            self.desktop.frame = replace(before, seq=2, image="highlight", captured_at_ns=210)
+            return self.desktop.frame
+
+        def refresh(**kw):
+            self.desktop.frame = replace(self.desktop.frame, seq=3, image="toolbar", captured_at_ns=220)
+            self.desktop.controls = [field, self.first]
+
+        self.desktop.settle.side_effect = highlight
+        self.desktop.visible_controls.side_effect = refresh
+        await plan_steps(
+            self.work, "Remove italics from Résumé", "typed", False, initial=Plan(alternatives=[action])
+        )
+        self.assertEqual([c.args[2] for c in self.votes.ask.await_args_list], ["initial", "toolbar"])
+        self.assertEqual(
+            [c.args[0] for c in self.desktop.dispatch.await_args_list],
+            [action.model_dump(), style.model_dump()],
+        )
+        self.desktop.metric.assert_any_call("text_view_refreshed", 1)
+
+    async def test_selection_refresh_rejects_retarget_reentry_modal_and_old_pixels(self):
+        field = dict(id="d" * 16, role="AXInsertField", label="Body")
+        before = replace(self.frame, seq=4, captured_at_ns=200)
+        proof = SelectionView(before, range_editor([field]))
+        after = replace(before, seq=5, image="later", captured_at_ns=230)
+        for controls, frame in [
+            ([dict(field, id="e" * 16)], after),
+            ([field, self.second], before),
+            ([], after),
+            ([field], replace(after, surface_seq=5)),
+            ([field], replace(after, captured_at_ns=198)),
+            ([field], replace(after, window="other")),
+        ]:
+            self.desktop.controls = controls
+            with self.assertRaises(MissingTarget):
+                proof.check(self.work, frame)
+        self.desktop.dispatch.assert_not_awaited()
 
     async def test_gesture_refusal_cannot_turn_into_a_different_operation(self):
         self.goal = "gesture"
