@@ -1,4 +1,66 @@
-import CoreGraphics
+import AppKit
+
+/// macOS can put its own notification over the first ScreenCaptureKit stream.
+/// This process is never a sharing destination, even when it owns a normal window.
+enum SystemAlert {
+  static let bundleID = "com.apple.usernotificationcenter"
+
+  private static func owns(_ app: NSRunningApplication?) -> Bool {
+    guard let app, !app.isTerminated, app.bundleIdentifier?.lowercased() == bundleID,
+      app.bundleURL?.path.hasPrefix("/System/Library/") == true
+    else { return false }
+    return true
+  }
+
+  static var frontmost: Bool { owns(NSWorkspace.shared.frontmostApplication) }
+
+  /// A known recipient wins over the current hit, which may already have changed.
+  static func receivedInput(
+    target: pid_t, recipient: pid_t?, hit: @autoclosure () -> pid_t?,
+    notification: (pid_t) -> Bool = { owns(NSRunningApplication(processIdentifier: $0)) }
+  ) -> Bool {
+    let owner = recipient.flatMap { $0 > 0 ? $0 : nil } ?? hit()
+    guard let owner, owner > 0, owner != target else { return false }
+    return notification(owner)
+  }
+
+  /// Global events sometimes omit the recipient PID. Inspect ownership only.
+  static func inputOwner(at point: CGPoint?) -> pid_t? {
+    guard let point else { return NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    let root = AXUIElementCreateSystemWide()
+    var hit: AXUIElement?
+    var owner: pid_t = 0
+    guard AXUIElementSetMessagingTimeout(root, 0.04) == .success,
+      AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success,
+      let hit, AXUIElementGetPid(hit, &owner) == .success
+    else { return nil }
+    return owner
+  }
+}
+
+/// Only the original session start can wait for a notification. A switch,
+/// permission loss or timeout must never pass a queued draft to another window.
+struct InitialCapture {
+  enum Route { case normal, wait, resume, pause }
+  let target: Surface
+  private var deadline: TimeInterval?
+  var waiting: Bool { deadline != nil }
+
+  init(target: Surface) { self.target = target }
+
+  mutating func route(front: Surface?, alert: Bool, protected: Bool, now: TimeInterval) -> Route {
+    if protected { return .pause }
+    if let deadline, now >= deadline { return .pause }
+    if alert {
+      if deadline == nil { deadline = now + 45 }
+      return .wait
+    }
+    guard waiting else { return .normal }
+    guard front == target else { return .pause }
+    deadline = nil
+    return .resume
+  }
+}
 
 /// A display-bound capture uses only an allowlisted foreground window. Use
 /// the same global Quartz rect as Surface.point and the floating overlay.

@@ -9,6 +9,96 @@ final class InputRecoveryTests: XCTestCase {
   private let other = Surface(
     app: "second", pid: 22, id: 9, bounds: CGRect(x: 250, y: 0, width: 500, height: 400))
 
+  func testSharingAlertIsNeverASelectableWindow() {
+    XCTAssertFalse(Surface.permitsApplication("com.apple.UserNotificationCenter"))
+    XCTAssertFalse(Surface.permitsApplication("com.apple.usernotificationcenter"))
+    XCTAssertTrue(Surface.permitsApplication("example.UserNotificationCenter"))
+  }
+
+  func testFirstCaptureWaitsForSystemAlertAndResumesOnlyTheOriginalWindow() {
+    var launch = InitialCapture(target: task)
+    XCTAssertEqual(launch.route(front: nil, alert: true, protected: false, now: 0.1), .wait)
+    XCTAssertEqual(launch.route(front: nil, alert: true, protected: false, now: 21), .wait)
+    XCTAssertEqual(launch.route(front: task, alert: false, protected: false, now: 22), .resume)
+    XCTAssertFalse(launch.waiting)
+    XCTAssertEqual(launch.route(front: task, alert: false, protected: false, now: 23), .normal)
+  }
+
+  func testFirstCaptureAlertCannotRenewItsDeadlineOrTransferAQueuedDraft() {
+    let otherDocument = Surface(app: task.app, pid: task.pid, id: 9, bounds: task.bounds)
+    let normal = InitialCapture(target: task)
+    var initial = normal
+    XCTAssertEqual(initial.route(front: task, alert: false, protected: false, now: 0), .normal)
+    XCTAssertEqual(initial.route(front: nil, alert: true, protected: false, now: 1), .wait)
+    for front in [other, otherDocument] {
+      var launch = initial
+      XCTAssertEqual(launch.route(front: front, alert: false, protected: false, now: 2), .pause)
+    }
+    var revoked = initial
+    XCTAssertEqual(revoked.route(front: nil, alert: true, protected: true, now: 2), .pause)
+    XCTAssertEqual(initial.route(front: nil, alert: true, protected: false, now: 45), .wait)
+    XCTAssertEqual(initial.route(front: nil, alert: true, protected: false, now: 46), .pause)
+    XCTAssertEqual(initial.route(front: task, alert: false, protected: false, now: 47), .pause)
+  }
+
+  func testSystemAlertClickOutsideTheShareableDirectoryDoesNotTakeOver() {
+    let alert: pid_t = 55
+    func matches(_ recipient: pid_t?, hit: pid_t? = nil) -> Bool {
+      SystemAlert.receivedInput(target: task.pid, recipient: recipient, hit: hit) { $0 == alert }
+    }
+    XCTAssertTrue(matches(alert))
+    XCTAssertTrue(matches(0, hit: alert))
+    XCTAssertFalse(matches(task.pid, hit: alert))
+    XCTAssertFalse(matches(other.pid, hit: alert))
+    XCTAssertFalse(matches(nil))
+    XCTAssertFalse(matches(nil, hit: task.pid))
+    XCTAssertFalse(matches(0, hit: 999))
+  }
+
+  @MainActor func testSharingAlertPreservesOnlyTheInitialStreamAndItsTimeout() {
+    let capture = Capture()
+    var failures = 0
+    capture.lost = { _ in failures += 1 }
+    capture.armFirstFrameTimeout(initial: task, now: 0)
+    XCTAssertFalse(capture.checkStartup(front: nil, alert: true, protected: false, now: 0.1))
+    XCTAssertFalse(capture.expireWindowIfNeeded(now: 20))
+    XCTAssertFalse(capture.ready)
+    XCTAssertTrue(capture.checkStartup(front: task, alert: false, protected: false, now: 21))
+    XCTAssertFalse(capture.expireWindowIfNeeded(now: 24.99))
+    XCTAssertTrue(capture.expireWindowIfNeeded(now: 25))
+    XCTAssertEqual(failures, 1)
+    capture.armFirstFrameTimeout(initial: task, now: 30)
+    XCTAssertFalse(capture.checkStartup(front: nil, alert: true, protected: false, now: 31))
+    capture.stop()
+    XCTAssertNil(capture.initialCapture)
+    XCTAssertFalse(capture.expireWindowIfNeeded(now: 90))
+    XCTAssertEqual(failures, 1)
+  }
+
+  @MainActor func testPermissionLossDuringAlertClearsQueuedInputAndLateCallbacks() {
+    let capture = IsolatedCapture()
+    capture.hasFrame = false
+    let model = Companion(
+      defaults: UserDefaults(suiteName: UUID().uuidString)!,
+      readDesktopAccess: { DesktopAccess(accessibility: true, screenRecording: true) },
+      capture: capture, activity: IsolatedActivity(), audio: IsolatedAudio())
+    model.bindSession()
+    model.ready = true
+    model.start()
+    defer { model.stop() }
+    capture.armFirstFrameTimeout(initial: task, now: 1)
+    model.draft = "pending"
+    model.submit()
+    XCTAssertFalse(capture.checkStartup(front: nil, alert: true, protected: false, now: 2))
+    XCTAssertTrue(model.active)
+    XCTAssertFalse(capture.checkStartup(front: nil, alert: true, protected: true, now: 3))
+    capture.publish(Snapshot(surface: task, digest: Data(), time: 4, seq: 1), Data())
+    XCTAssertTrue(model.paused)
+    XCTAssertFalse(model.active || model.busy || capture.started)
+    XCTAssertEqual(model.draft, "pending")
+    XCTAssertNil(capture.initialCapture)
+  }
+
   @MainActor func testCompanionRetainsOnlyTheCommittedTaskUntilIdleOrTakeover() throws {
     for speech in [false, true] {
       let suite = UUID().uuidString

@@ -350,18 +350,28 @@ import SwiftUI
     if !local && active && (event.type != .mouseMoved || gate.takeover) {
       if event.type != .mouseMoved { gate.forgetInsertion() }
       let escape = event.type == .keyDown && event.keyCode == 53
+      let sharing = taskActive || (capture.current?.foreground == false && !proactive)
       if !escape && !IsSecureEventInputEnabled() && annotationWindow == nil,
-        taskActive || (capture.current?.foreground == false && !proactive),
-        let target = presenting ?? capture.taskSurface, let front = Surface.front()
+        sharing || capture.initialCapture != nil,
+        let target = presenting ?? capture.taskSurface ?? capture.initialCapture?.target
       {
         if event.type == .mouseMoved { return }
         let recipient = event.cgEvent.flatMap {
           pid_t(exactly: $0.getIntegerValueField(.eventTargetUnixProcessID))
         }
-        if SharedActivity.elsewhere(
-          target: target, front: front, recipient: recipient,
-          point: event.type == .keyDown ? nil : event.cgEvent?.location,
-          windows: WindowDirectory.list())
+        let point = event.type == .keyDown ? nil : event.cgEvent?.location
+        if sharing, let front = Surface.front(),
+          SharedActivity.elsewhere(
+            target: target, front: front, recipient: recipient, point: point,
+            windows: WindowDirectory.list())
+        {
+          sharedActivity.note(at: uptime)
+          return
+        }
+        // A macOS sharing alert can receive the click while the task or a
+        // different app remains frontmost. It is never in the shareable list.
+        if SystemAlert.receivedInput(
+          target: target.pid, recipient: recipient, hit: SystemAlert.inputOwner(at: point))
         {
           sharedActivity.note(at: uptime)
           return

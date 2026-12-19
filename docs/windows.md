@@ -2,7 +2,9 @@
 
 Doppio starts a desktop session automatically on launch after setup. It shares the selected window or a clear Finder desktop and waits for your instruction. The badge identifies the selected app and, for a covered window, shows **Background**. **Settings → Desktop → Task window** reports that selection. The former **Follow active windows** switch combined starting screen capture with following the frontmost application. The session now controls capture and the task determines focus.
 
-Once Doppio starts capturing a window, it allows four seconds for the first usable frame, including content discovery and encoding. If capture stalls, Doppio discards the stream, pauses the session and clears any queued submission. The draft stays in the bar. Check screen sharing, then submit again. A late frame cannot start the old task. The separate three-second fallback for a clear Finder desktop still applies.
+Once Doppio starts capturing a window, it allows four seconds for the first usable frame, including content discovery and encoding. If macOS brings its system notification forward during startup, answer it on the Mac. Doppio waits up to 45 seconds without sharing the notification or submitting the queued command. When the exact original window returns, Doppio waits for a fresh frame with the usual four-second limit. A clear Finder desktop has a separate three-second fallback.
+
+If capture stalls, access is revoked, or a different window returns after the notification, Doppio discards the stream, pauses the session and clears any queued submission. The draft stays in the bar. Check screen sharing, then submit again. A late frame cannot start the old task.
 
 The microphone stays off until you click it. A keyboard session opens the system output only when a spoken reply arrives. Neither starting the session nor changing focus submits a command. **Proactive hints** starts off. **Run routine actions** starts on and remembers an explicit opt-out. Choose **Pause Doppio** in the menu bar or hide Doppio to stop sharing and listening. Press Escape twice to end the session. The square Stop button cancels a task and leaves the session active. Dedicated microphone diagnostics and generated evaluation surfaces have their own explicit scopes.
 
@@ -43,7 +45,7 @@ This scope supports questions, captions, registered app launches and public sear
 
 ## Sharing a Mac and handing off
 
-During a committed task, changing to another permitted application keeps the original task window selected. Its badge changes to **Background**. Doppio can read it and use a verified button while you work elsewhere. Pointer motion alone can change a hover state. The writer checks the target again. A click, key or scroll in the task window, ambiguous input, a correction or Stop cancels pending recovery.
+During a committed task, changing to another permitted application keeps the original task window selected. Its badge changes to **Background**. Doppio can read it and use a verified button while you work elsewhere. Pointer motion alone can change a hover state. The writer checks the target again. A response delivered to the macOS system notification counts as activity elsewhere, even though the notification is excluded from the window list. A click, key or scroll in the task window, ambiguous input, a correction or Stop cancels pending recovery.
 
 When the next step needs focus, Doppio can bring the selected window forward once. An idle handoff proceeds immediately. Input in another app starts a 500 ms quiet interval. During this wait, **Bring forward and continue** signals a handoff. A held modifier or mouse button still delays presentation. If activity continues for two seconds, Doppio yields and leaves focus alone.
 
