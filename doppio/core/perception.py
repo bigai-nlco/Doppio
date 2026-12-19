@@ -146,32 +146,68 @@ def editor_comparison(before: str, after: str) -> str | None:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def outcome_comparison(before: str, after: str) -> str | None:
-    """Two bounded, full views of one surface. Never map input coordinates from this image."""
-    frames = []
-    for encoded in (before, after):
-        if not encoded or len(encoded) > 3_000_000:
-            return None
-        try:
-            with Image.open(io.BytesIO(base64.b64decode(encoded, validate=True))) as source:
-                if source.format not in ("JPEG", "PNG") or max(source.size) > 2048:
-                    return None
-                frames.append(source.convert("RGB"))
-        except (OSError, ValueError, Image.DecompressionBombError):
-            return None
-    if frames[0].size != frames[1].size:
+def _outcome_image(encoded: str) -> Image.Image | None:
+    if not encoded or len(encoded) > 3_000_000:
         return None
-    for view in frames:
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(encoded, validate=True))) as source:
+            if source.format in ("JPEG", "PNG") and max(source.size) <= 2048:
+                return source.convert("RGB")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        pass
+    return None
+
+
+def _mask_blink(origin: Image.Image, current: Image.Image, previous: Image.Image) -> bool:
+    """Exclude a small alternating region only outside the observed edit.
+
+    The two candidate frames must be byte-identical outside the mask. One
+    variant must match the original throughout the region and its margin.
+    No similarity threshold is used for pixels supporting the result.
+    """
+    if previous.size != current.size:
+        return False
+    box = ImageChops.difference(previous, current).getbbox()
+    if not box:
+        return False
+    x, y, right, bottom = box
+    w, h = current.size
+    if right - x > w / 8 or bottom - y > h / 8 or (right - x) * (bottom - y) > w * h / 200:
+        return False
+    margin = (max(0, x - 16), max(0, y - 16), min(w, right + 16), min(h, bottom + 16))
+    original = origin.crop(margin)
+    if all(ImageChops.difference(original, view.crop(margin)).getbbox() for view in (previous, current)):
+        return False
+    # The same mask appears on BOTH sides. Removing the only difference
+    # must not manufacture evidence where there was no other change.
+    for view in (origin, current):
+        view.paste((96, 96, 96), box)
+    return True
+
+
+def outcome_evidence(before: str, after: str, previous: str = "") -> tuple[str | None, bool]:
+    """Build a comparison and say whether it covers both observed variants."""
+    origin, current = _outcome_image(before), _outcome_image(after)
+    if origin is None or current is None or origin.size != current.size:
+        return None, False
+    prior = _outcome_image(previous) if previous else None
+    masked = prior is not None and _mask_blink(origin, current, prior)
+    for view in (origin, current):
         view.thumbnail((1568, 776), Image.Resampling.LANCZOS)
-    if not ImageChops.difference(*frames).getbbox():
-        return None
-    width, height = frames[0].size
+    if not ImageChops.difference(origin, current).getbbox():
+        return None, False
+    width, height = origin.size
     pair = Image.new("RGB", (max(width, 280), max(height * 2 + 12, 280)), "#424242")
-    for index, view in enumerate(frames):
+    for index, view in enumerate((origin, current)):
         pair.paste(view, (0, index * (height + 12)))
     data = io.BytesIO()
     pair.save(data, "JPEG", quality=91)
-    return base64.b64encode(data.getvalue()).decode("ascii")
+    return base64.b64encode(data.getvalue()).decode("ascii"), masked
+
+
+def outcome_comparison(before: str, after: str) -> str | None:
+    """Two bounded, full views of one surface. Never map input coordinates from this image."""
+    return outcome_evidence(before, after)[0]
 
 
 def edit_comparison(before: str, after: str) -> str | None:

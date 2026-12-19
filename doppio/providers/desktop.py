@@ -164,6 +164,28 @@ class DesktopModels(Models):
             # with a different API key, model alias, or lower confidence threshold.
             self.metric("decision_unavailable", 1)
             accepted = {}
+        # These terminal choices leave no route or target to resolve. A
+        # direction still goes through the dedicated live board check.
+        intent = accepted.get("intent")
+        if (
+            "routing" in questions
+            and "intent" in questions
+            and intent
+            in {
+                "stop",
+                "cancel",
+                "ignore",
+                "left",
+                "right",
+                "up",
+                "down",
+            }
+        ):
+            return {"intent": intent}
+        # A binding denial already precludes this text effect. No remaining
+        # choice can make the proposal eligible, including a reasoner vote.
+        if "selection_verified" in state and accepted.get("safe") == "deny":
+            return accepted
 
         # A partial nomination can be resolved in one constrained call. The
         # literal and tool menus are mutually exclusive. Explicit "none",

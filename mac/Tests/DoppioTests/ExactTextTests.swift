@@ -6,7 +6,19 @@ import XCTest
 /// A disposable rich-text document. No windows, event posting or pasteboard.
 private final class LocalDocument: RangeEditor {
   let content = NSMutableAttributedString(string: "🌙 Orbit draft", attributes: [.underlineStyle: 0])
-  var selection: NSRange? = NSRange(location: 0, length: 0)
+  private var range: NSRange? = NSRange(location: 0, length: 0)
+  var lag = 0
+  var selection: NSRange? {
+    get {
+      if lag > 0 && range?.length != 0 {
+        lag -= 1
+        return nil
+      }
+      return range
+    }
+    set { range = newValue }
+  }
+  var selections = 0
   var selectionOffset = 0
   var focused = true
   var acknowledge = true
@@ -19,6 +31,7 @@ private final class LocalDocument: RangeEditor {
   }
   func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64 {
     guard valid() else { throw Failure("Revoked") }
+    selections += 1
     selection = NSRange(location: span.range.location + selectionOffset, length: span.range.length)
     return 12
   }
@@ -28,6 +41,35 @@ private final class LocalDocument: RangeEditor {
       content.addAttribute(.underlineStyle, value: style.enabled ? 1 : 0, range: selection)
     }
     return 34
+  }
+}
+
+/// Exercise the production selection and style state machine on an actual
+/// AppKit document without injecting system-wide key or pointer events.
+@MainActor private final class TextViewDocument: @preconcurrency RangeEditor {
+  let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 720, height: 155))
+  var selections = 0
+  var posts = 0
+  var selection: NSRange? { view.accessibilitySelectedTextRange() }
+  func current(_ span: FieldRevision.Span) -> Bool {
+    guard let text = view.accessibilityAttributedString(for: span.range) else { return false }
+    return span.matches(text.string)
+  }
+  func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool? {
+    guard let text = view.accessibilityAttributedString(for: span.range) else { return nil }
+    return style.readback(
+      span, text: text, richText: { self.view.accessibilityRTF(for: span.range) }, indicator: nil)
+  }
+  func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64 {
+    guard valid() else { throw Failure("Revoked") }
+    selections += 1
+    view.setAccessibilitySelectedTextRange(span.range)
+    return HostClock.nowNS
+  }
+  func post(_ style: ExactText.Style) throws -> UInt64 {
+    posts += 1
+    view.underline(nil)
+    return HostClock.nowNS
   }
 }
 
@@ -120,6 +162,31 @@ final class ExactTextTests: XCTestCase {
     XCTAssertFalse(permitted(NSRange(location: 4, length: 9)))
     XCTAssertFalse(permitted(visible, CGRect(x: -40, y: 0, width: 22, height: 18)))
     XCTAssertTrue(permitted(nil, CGRect(x: 18, y: 26, width: 22, height: 18), writable: false))
+  }
+
+  func testFragmentProofChecksBothHalvesAtGraphemeBoundaries() {
+    let text = "🌙e\u{301}世界"
+    let range = NSRange(location: 9, length: text.utf16.count)
+    let field = CGRect(x: 0, y: 0, width: 180, height: 60)
+    let first = CGRect(x: 80, y: 0, width: 40, height: 20)
+    let second = CGRect(x: 10, y: 30, width: 40, height: 20)
+    func verify(_ last: CGRect?, owner: Bool = true) -> Bool {
+      EditorText.visibleFragments(
+        range, text: text, field: field, window: field,
+        bounds: { part in
+          if part.location == 9 {
+            XCTAssertEqual(part.length, 4)
+            return first
+          }
+          XCTAssertEqual(part, NSRange(location: 13, length: 2))
+          return last
+        }, owns: { first.contains($0) || owner })
+    }
+    XCTAssertTrue(verify(second))
+    XCTAssertFalse(verify(nil))
+    XCTAssertFalse(verify(second, owner: false))
+    XCTAssertFalse(verify(second.offsetBy(dx: -20, dy: 0)))
+    XCTAssertFalse(verify(.zero))
   }
 
   func testPreselectionMustHaveExactRangeBytesAndNoConflictingEvidence() {
@@ -253,6 +320,9 @@ final class ExactTextTests: XCTestCase {
 
   func testToolbarAndAttributedReadbacksMustAgreeOnTheSelectedLiteral() throws {
     let style = try ExactText.Style(styleData)
+    let exact = try XCTUnwrap(FieldRevision.Span(start: 0, text: "cafe\u{301}"))
+    let normalized = NSAttributedString(string: "café", attributes: [.underlineStyle: 1])
+    XCTAssertNil(style.readback(exact, text: normalized, richText: { nil }, indicator: true))
     let word = NSMutableAttributedString(string: "Orbit", attributes: [.underlineStyle: 1])
     XCTAssertNil(style.readback(span, text: word, richText: { nil }, indicator: false))
     XCTAssertEqual(style.readback(span, text: word, richText: { nil }, indicator: true), true)
@@ -294,6 +364,50 @@ final class ExactTextTests: XCTestCase {
     XCTAssertEqual(style.state(cleared) { field.accessibilityRTF(for: range) }, false)
   }
 
+  @MainActor func testAppKitFormattingPreservesBothNeighborsFromCaretOrSelection() async throws {
+    _ = NSApplication.shared
+    let style = try ExactText.Style(styleData)
+    for literal in ["Orbit", "月光", "हवा", "cafe\u{301}"] {
+      for preselected in [false, true] {
+        do {
+          let editor = TextViewDocument()
+          let field = editor.view
+          field.isRichText = true
+          let before = "🌙 " + literal + " draft"
+          field.string = before
+          let range = try ExactText.unique(
+            literal, visible: before, start: 0, total: before.utf16.count)
+          let span = try XCTUnwrap(FieldRevision.Span(start: range.location, text: literal))
+          let initial = preselected ? range : NSRange(location: 0, length: 0)
+          field.setSelectedRange(initial)
+          _ = try await ExactText.apply(
+            editor, span: span, initial: initial, style: nil, prior: nil
+          ) { true }
+          XCTAssertEqual(field.selectedRange(), range)
+          XCTAssertEqual(editor.selections, preselected ? 0 : 1)
+          for prior in [false, true] {
+            _ = try await ExactText.apply(
+              editor, span: span, initial: range, style: style, prior: prior
+            ) { true }
+            XCTAssertEqual(field.selectedRange(), range)
+            XCTAssertEqual(editor.posts, 1)
+            XCTAssertTrue(before.utf8.elementsEqual(field.string.utf8))
+            for i in 0..<field.attributedString().length {
+              let value =
+                field.attributedString().attribute(.underlineStyle, at: i, effectiveRange: nil)
+                as? Int
+              XCTAssertEqual(value ?? 0, NSLocationInRange(i, range) ? 1 : 0)
+            }
+          }
+        } catch let problem as Failure {
+          XCTFail(
+            "case \(literal.utf16.count), existing range \(preselected) failed with \(problem.message)"
+          )
+        }
+      }
+    }
+  }
+
   @MainActor func testVerifiedRangeOnlyAndDesiredStateIsIdempotent() async throws {
     let editor = LocalDocument()
     let before = editor.content.string
@@ -321,6 +435,32 @@ final class ExactTextTests: XCTestCase {
       XCTAssertEqual(
         editor.content.attribute(.underlineStyle, at: i, effectiveRange: nil) as? Int,
         NSLocationInRange(i, span.range) ? 1 : 0)
+    }
+  }
+
+  @MainActor func testLaggingRangeReadbackPollsWithoutAnotherSelection() async throws {
+    let editor = LocalDocument()
+    editor.lag = 2
+    let result = try await ExactText.apply(
+      editor, span: span, initial: editor.selection!, style: nil, prior: nil
+    ) { true }
+    XCTAssertEqual(result.0, "Exact selection verified.")
+    XCTAssertEqual(editor.selections, 1)
+    XCTAssertEqual(editor.selection, span.range)
+    XCTAssertEqual(editor.posts, 0)
+  }
+
+  @MainActor func testRevocationDuringDelayedReadbackStopsWithoutRetry() async throws {
+    let editor = LocalDocument()
+    editor.lag = 2
+    do {
+      _ = try await ExactText.apply(
+        editor, span: span, initial: editor.selection!, style: nil, prior: nil
+      ) { editor.lag == 2 }
+      XCTFail("Readback after revocation")
+    } catch {
+      XCTAssertEqual(editor.selections, 1)
+      XCTAssertEqual(editor.posts, 0)
     }
   }
 

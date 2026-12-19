@@ -141,6 +141,11 @@ async def select(
                 "step": "Select existing text by exact range"
                 if selecting
                 else "Set style on verified range",
+                "requested_effect": (
+                    ("Apply " if style.enabled else "Remove ") + style.style + " on the exact literal"
+                    if style
+                    else "Select the exact literal only"
+                ),
                 "selection_verified": not selecting,
                 "editor_candidates": sum(
                     c["role"] in {"AXFocusedField", "AXInsertField"} for c in state.get("controls", ())
@@ -159,8 +164,10 @@ async def select(
                         else "The host has read back the exact selected range. Verify the user's requested "
                         "style and desired state for this same passage. "
                     )
-                    + "Does the literal and requested result match the user's instruction exactly? "
-                    "Reject other tasks, omitted edits, negation, questions and substitutions.",
+                    + "Compare the proposed end state and verbatim passage to the request. "
+                    "Selection is a prerequisite of formatting even when implicit. Evaluate the "
+                    "instruction here, not whether the final effect is visible yet. Reject other "
+                    "tasks, omitted edits, negation, questions and substitutions.",
                     {"yes": "Exact requested operation", "no": "Mismatch or ambiguous"},
                 ),
                 "safe": question(
@@ -499,8 +506,9 @@ async def select(
     if state.get("assess_goal") and any(a.op in {"press", "click", "key"} for a in plan.alternatives):
         questions["goal"] = question(
             "What does the user require? Decide from the instruction, never the label or screen. "
-            "Use gesture only for an explicit single press, click or shortcut. A requested change "
-            "of state needs evidence even if it seems to take one press. Do not expand a request "
+            "Use gesture only when the user specifies the physical input itself. A shortcut "
+            "chosen by the agent to implement a requested edit, selection or state change is "
+            "an outcome, even if one key suffices. Do not expand a request "
             "for one gesture into permission to continue. Choose sequence for explicit multiple "
             "gestures or a larger task including other operations.",
             {

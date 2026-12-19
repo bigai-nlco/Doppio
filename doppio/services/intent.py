@@ -105,7 +105,12 @@ class IntentCache:
             self.desktop.shortcut_scope,
             self.desktop.service,
             self.desktop.editor,
-            tuple(tuple(sorted(item.items())) for item in self.desktop.controls),
+            # Choice indices already resolved to local identities. Retain
+            # every property and the window order, not AX traversal order.
+            tuple(
+                tuple(sorted(item.items()))
+                for item in sorted(self.desktop.controls, key=lambda c: c.get("id", ""))
+            ),
         )
 
     def _current_view(self, candidate: Candidate) -> bool:
@@ -114,9 +119,12 @@ class IntentCache:
             return self.desktop.frame is None
         # A game direction carries no predicted point. Its own live board check
         # is still required. All editor/field candidates expire with the image.
+        current = self.desktop.frame
+        if not frame.same_surface(current) or current.surface_seq > frame.seq:
+            return False
         if self.state.delegation == "play":
-            return frame.same_surface(self.desktop.frame)
-        return frame.same_view(self.desktop.frame) and candidate.evidence == self._evidence()
+            return True
+        return frame.same_view(current) and candidate.evidence == self._evidence()
 
     def prepare(self, text: str) -> None:
         if self._current and self._current.text == text and self._current_view(self._current):
@@ -149,6 +157,7 @@ class IntentCache:
             or self.state.clarification
             or not frame
             or not frame.foreground
+            or not self._current_view(current)
             or not current.prediction.done()
             or current.prediction.cancelled()
             or current.prediction.exception() is not None

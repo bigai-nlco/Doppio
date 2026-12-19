@@ -49,6 +49,29 @@ enum EditorText {
     return read != nil
   }
 
+  /// Some layout engines omit the bounding box of a wrapped range. For
+  /// direct AX selection only, require independent proof for both halves.
+  /// These points never become pointer coordinates.
+  static func visibleFragments(
+    _ range: NSRange, text: String, field: CGRect, window: CGRect,
+    bounds: (NSRange) -> CGRect?, owns: (CGPoint) -> Bool
+  ) -> Bool {
+    guard range.location >= 0, (2...240).contains(range.length),
+      range.location <= Int.max - range.length, text.utf16.count == range.length, text.count > 1
+    else { return false }
+    let split = text.index(text.startIndex, offsetBy: text.count / 2)
+    let first = text[..<split].utf16.count
+    let parts = [
+      NSRange(location: range.location, length: first),
+      NSRange(location: range.location + first, length: range.length - first),
+    ]
+    return parts.allSatisfy { part in
+      guard let box = bounds(part), !box.isEmpty, field.contains(box), window.contains(box)
+      else { return false }
+      return owns(CGPoint(x: box.midX, y: box.midY))
+    }
+  }
+
   /// An editor hit proves ownership only. Never use the field center to
   /// synthesize input. A pointer operation always needs real glyph bounds.
   static func visible(

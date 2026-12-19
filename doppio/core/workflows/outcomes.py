@@ -2,17 +2,25 @@
 
 import asyncio
 import time
+import unicodedata
 from dataclasses import dataclass, field
 
 from ...domain.actions import Action, Approval, Click, Plan, Press, Wait
 from ...domain.context import Frame
 from ...domain.decisions import MissingTarget, PolicyDenied, UnverifiedReaction, question
 from ..candidates import workspace_controls
-from ..perception import outcome_comparison
+from ..perception import outcome_evidence
 from ..ports import Desktop
 from .context import Work
 
 _OBSERVABLE = {"press", "click", "key", "wait", "scroll", "drag"}
+
+
+def _button_key(control: dict) -> tuple[bool, str]:
+    # AX identifiers can change when a dialog closes. A matching label can
+    # veto a repeat, never identify a target for dispatch.
+    label = unicodedata.normalize("NFKC", control["label"]).casefold()
+    return bool(control.get("modal")), " ".join(label.split())
 
 
 @dataclass(slots=True, repr=False)
@@ -21,6 +29,7 @@ class TurnGoal:
     surface: Frame | None = None
     consumed: set[str] = field(default_factory=set)
     previous_buttons: set[str] = field(default_factory=set)
+    pressed: set[tuple[bool, str]] = field(default_factory=set)
     approval: Approval | None = None
     origin: Frame | None = None
     before: Frame | None = None
@@ -40,24 +49,42 @@ class TurnGoal:
             or frame.surface_seq > self.surface.seq
             or (not self.surface.same_view(frame) and not frame.continues(self.surface))
             or (self.before is not None and self.before.same_view(frame))
+            or (self.origin is not None and self.origin.same_view(frame))
             or self.deadline is None
             or time.monotonic() >= self.deadline
         ):
             raise UnverifiedReaction("The requested outcome could not be verified.")
 
+    def repeated_buttons(self, controls: list[dict]) -> set[str]:
+        return {c["id"] for c in controls if c["role"] == "AXButton" and _button_key(c) in self.pressed}
+
+    def inspect_first(self, controls: list[dict]) -> bool:
+        # A distinct first prompt can proceed directly to nomination. Once a
+        # transition returns to the parent, check for success before offering
+        # another button, even if the parent rebuilt its entire control tree.
+        return bool(
+            self.surface
+            and self.origin
+            and self.before
+            and (
+                not self.origin.same_view(self.before) or self.repeated_buttons(controls) - self.consumed
+            )
+        )
+
     def constrain(self, state: dict, allowed: set[str]) -> None:
         if not self.surface:
             return
         state["verify_outcome"] = True
-        state["consumed_controls"] = sorted(self.consumed)
+        excluded = self.consumed | self.repeated_buttons(state.get("controls", []))
+        state["consumed_controls"] = sorted(excluded)
         state["new_buttons"] = [
             c["id"]
             for c in state.get("controls", ())
-            if c["role"] == "AXButton" and c["id"] not in self.previous_buttons | self.consumed
+            if c["role"] == "AXButton" and c["id"] not in self.previous_buttons | excluded
         ]
         allowed &= _OBSERVABLE | {"fail", "ask", "done", "select_text"}
         state["available_ops"] = sorted(allowed)
-        state["controls"] = [c for c in state.get("controls", ()) if c["id"] not in self.consumed]
+        state["controls"] = [c for c in state.get("controls", ()) if c["id"] not in excluded]
 
     def check_replay(self, action: Action) -> None:
         # Do this even before attempting to refresh an outdated navigation
@@ -76,14 +103,23 @@ class TurnGoal:
             plan.more = True
             if not frame or not frame.same_view(desktop.frame):
                 raise MissingTarget("The current step needs a fresh observation.")
-            if isinstance(action, Click) and any(c["id"] in self.consumed for c in desktop.controls):
+            repeated = self.repeated_buttons(desktop.controls)
+            if isinstance(action, Press) and action.id in repeated:
+                raise UnverifiedReaction("This button has already been attempted.")
+            if isinstance(action, Click) and (
+                repeated or any(c["id"] in self.consumed for c in desktop.controls)
+            ):
                 raise MissingTarget("The previous control is still visible. Check the next target.")
         elif action.op == "done":
-            if not self.surface or not frame or not frame.same_view(desktop.frame) or not frame.image:
-                raise UnverifiedReaction("Completion evidence changed during review.")
-            if (self.origin and self.origin.same_view(frame)) or (
-                self.incomplete and self.incomplete.same_view(frame)
+            if (
+                not self.surface
+                or not frame
+                or not frame.same_view(desktop.frame)
+                or not frame.image
+                or any(c.get("modal") for c in desktop.controls)
             ):
+                raise UnverifiedReaction("Completion evidence changed during review.")
+            if self.incomplete and self.incomplete.same_view(frame):
                 raise UnverifiedReaction("The requested result is still unverified.")
             desktop.metric("goal_done", 1)
         elif action.op in {"ask", "fail"}:
@@ -97,6 +133,9 @@ class TurnGoal:
             self.attempted.append(action.model_dump())
             if isinstance(action, Press):
                 self.consumed.add(action.id)
+                self.pressed.update(
+                    _button_key(c) for c in controls if c["role"] == "AXButton" and c["id"] == action.id
+                )
         elif self.scope == "gesture":
             desktop.metric("gesture_done", 1)
 
@@ -151,12 +190,20 @@ class TurnGoal:
             # it, but every control identity, label, role and workspace must match.
             return (desktop.service, desktop.shortcut_scope, workspace_controls(desktop.controls))
 
+        alternate: Frame | None = None
+        masked = False
+
         def unchanged() -> bool:
             work.ui.check_current()
             self.check(desktop.frame)
             if any(c.get("modal") for c in desktop.controls):
                 raise UnverifiedReaction("A new dialog needs attention.")
-            if not frame.same_view(desktop.frame):
+            if not frame.same_view(desktop.frame) and not (
+                masked
+                and alternate
+                and alternate.same_view(desktop.frame)
+                and desktop.frame.continues(frame)
+            ):
                 desktop.metric("goal_pixels_changed", 1)
                 return False
             if controls != evidence():
@@ -182,19 +229,27 @@ class TurnGoal:
                     or any(c.get("modal") for c in desktop.controls)
                 ):
                     raise UnverifiedReaction("The result no longer matches the reviewed surface.")
+                # Only a fresh, masked second review can cover either of
+                # two known images. Never reuse the first verdict.
+                if not self.incomplete and controls == evidence() and current.continues(frame):
+                    alternate = frame
                 frame = current
                 controls = evidence()
             if not unchanged():
                 continue
-            pair = await asyncio.to_thread(outcome_comparison, self.origin.image, frame.image)
+            pair, masked = await asyncio.to_thread(
+                outcome_evidence, self.origin.image, frame.image, alternate.image if alternate else ""
+            )
             if not unchanged():
                 continue
             if not pair:
                 desktop.metric("goal_pair_unavailable", 1)
-                if attempt:
+                if attempt or self.attempted[-1]["op"] == "key":
                     raise UnverifiedReaction("The result could not be compared.")
                 return False
-            verdict = await self._compare(work, state, pair)
+            if masked:
+                desktop.metric("goal_masked_recheck", 1)
+            verdict = await self._compare(work, state, pair, masked=masked)
             work.ui.check_current()
             if verdict.get("safe") != "allow":
                 raise PolicyDenied("Cannot establish a local result from the comparison.")
@@ -215,13 +270,20 @@ class TurnGoal:
         desktop.metric("goal_unstable", 1)
         raise UnverifiedReaction("The result changed during outcome verification.")
 
-    async def _compare(self, work: Work, state: dict, pair: str) -> dict[str, str]:
+    async def _compare(
+        self, work: Work, state: dict, pair: str, *, masked: bool = False
+    ) -> dict[str, str]:
         evidence = {
             "verify_outcome": True,
             "request": state["current_request"],
             "layout": "TOP is the original view. BOTTOM is the current view after the attempted steps.",
             "attempted_operations": [step["op"] for step in self.attempted],
         }
+        if masked:
+            evidence["layout"] += (
+                " A gray mask excludes an unstable region in both views. Choose inspect if "
+                "any part of the required result could be hidden. Use only visible evidence."
+            )
         if state.get("pending_question"):
             evidence["pending_question"] = state["pending_question"]
         work.desktop.metric("goal_compare", 1)

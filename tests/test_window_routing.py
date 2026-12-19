@@ -238,6 +238,17 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.state.task_window, B)
         self.assertFalse(self.emitted("action"))
 
+    async def test_brief_window_command_batches_direction_and_route_before_planning(self):
+        self.models.ask.return_value.update(window="w0")
+        self.send("say", text="Inspect")
+        await self.drain()
+        self.models.ask.assert_awaited_once()
+        questions = self.models.ask.await_args.args[1]
+        self.assertTrue({"window", "intent", "routing"} <= questions.keys())
+        self.assertIn("left", questions["intent"]["criteria"])
+        self.models.reason.assert_awaited_once()
+        self.assertFalse(self.emitted("target_window"))
+
     async def test_late_scan_can_resolve_one_cold_foreground_ambiguity(self):
         def vote(state, questions, *_):
             if self.models.ask.await_count == 1:

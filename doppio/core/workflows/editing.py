@@ -74,6 +74,38 @@ async def editor_review_frame(work: Work, state: dict, before: Frame, plan: Plan
     return frame
 
 
+async def wait_for_reviewed_range(work: Work, state: dict, reviewed: Frame, action: SelectText) -> bool:
+    """A second blink may return to the exact reviewed image. Never carry a vote to new pixels."""
+    desktop = work.desktop
+    remaining = min(0.6, reviewed.received + 12 - time.monotonic())
+    if remaining <= 0:
+        return False
+    try:
+        async with asyncio.timeout(remaining):
+            while True:
+                work.ui.check_current()
+                current = desktop.frame
+                if not current or not current.continues(reviewed):
+                    return False
+                if not desktop.controls:
+                    await desktop.visible_controls(budget=0.2)
+                    work.ui.check_current()
+                    current = desktop.frame
+                if (
+                    not current
+                    or not current.continues(reviewed)
+                    or not same_editor(desktop, state, action)
+                ):
+                    return False
+                if reviewed.same_view(current):
+                    desktop.metric("text_view_restored", 1)
+                    return True
+                await desktop.next_frame(current.seq, reviewed.window)
+    except TimeoutError:
+        work.ui.check_current()
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class SelectionView:
     """Local context for a native exact selection. Carries no style authority."""

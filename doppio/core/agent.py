@@ -63,6 +63,7 @@ from .workflows.editing import (
     refresh_named_entry,
     same_editor,
     verify_named_insertion,
+    wait_for_reviewed_range,
 )
 from .workflows.gestures import score_round
 from .workflows.navigation import (
@@ -377,8 +378,10 @@ async def _execute(
             if ready:
                 work.desktop.metric("table_candidate", 1)
                 candidate = Plan(alternatives=[action])
-                if tool:
-                    candidate._goal = "outcome" if direct.outcome else "gesture"
+                # One supported command can still describe a result. Only
+                # the independent review can classify it as a gesture.
+                if tool and direct.outcome:
+                    candidate._goal = "outcome"
                 await plan_steps(work, text, source, guide=False, initial=candidate, table=ready)
                 return
             work.desktop.metric("table_stale", 1)
@@ -480,9 +483,14 @@ async def plan_steps(
             and source in {"typed", "speech"}
         ):
             if goal.surface and navigation_progress == "activated_button":
-                await work.desktop.visible_controls(
-                    budget=0.45, after_buttons=goal.previous_buttons | goal.consumed
-                )
+                # The first transition can expose an unmarked prompt late.
+                # On return we need a current scan, not another new button.
+                if goal.inspect_first(work.desktop.controls):
+                    await work.desktop.visible_controls(budget=0.35)
+                else:
+                    await work.desktop.visible_controls(
+                        budget=0.45, after_buttons=goal.previous_buttons | goal.consumed
+                    )
             elif navigation_progress in {"opened_result", "activated_button"} or (
                 frame.foreground and not work.desktop.controls and work.desktop.editor
             ):
@@ -616,6 +624,13 @@ async def plan_steps(
             work.ui.check_current()
         continuation = None
         phase = state.get("navigation_progress")
+        if (
+            phase == "activated_button"
+            and goal.inspect_first(work.desktop.controls)
+            and await goal.complete(work, state, frame)
+        ):
+            work.state.memory = ""
+            return
         if phase and not state.get("reinspected"):
             try:
                 continuation = await landing_button(work, state, goal)
@@ -925,8 +940,10 @@ async def plan_steps(
                 if action.text not in text or (action.then and step + 1 >= work.max_steps):
                     raise MissingTarget("Exact text requires a verifiable request.")
                 plan.more = action.then is not None
-            elif not selected or selected.then != action:
+            elif not selected or selected.then != action or not selected_view:
                 raise MissingTarget("The exact selection is no longer available.")
+            else:
+                selected_view.check(work, work.desktop.frame)
         if action.op in allowed and isinstance(action, (Fill, Insert, Revise)):
             await work.desktop.visible_controls()
             work.ui.check_current()
@@ -951,8 +968,17 @@ async def plan_steps(
                     initial = Plan(alternatives=[action])
                     reinspected = True
                     continue
-            work.desktop.metric("table_stale", 1)
-            raise MissingTarget("The workspace changed during review.")
+            if not (
+                isinstance(action, SelectText)
+                and reinspected
+                and plan._routine is action
+                and not plan._approval
+                and not plan.say
+                and await wait_for_reviewed_range(work, state, frame, action)
+                and reviewed_table.current(work.desktop)
+            ):
+                work.desktop.metric("table_stale", 1)
+                raise MissingTarget("The workspace changed during review.")
         if preflight:
             original, gesture = preflight
             if (

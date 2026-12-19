@@ -68,17 +68,11 @@ async def classify(
             "Never move for a question, quote, negation, multi-step command or discussion. "
         )
         routes.update({d: f"Exactly one manual {d} arrow move" for d in ("left", "right", "up", "down")})
-    if (
-        "left" in routes
-        and not marks
-        and not clarification
-        and (play or (brief and windows and windows.frame.foreground))
-    ):
+    if "left" in routes and not marks and not clarification and play:
         # A manual command addresses the active surface. The first press
         # still needs visual confirmation and a native page binding.
         manual = await models.ask(
-            {"input": text, "source": source, "task": context["arrow_control"]}
-            | ({"context": memory[-300:]} if memory and not play else {}),
+            {"input": text, "source": source, "task": context["arrow_control"]},
             {
                 "intent": question(
                     "Which arrow key does this one game command name? A standalone direction "
@@ -183,6 +177,11 @@ async def classify(
             result = {"intent": "command", **await models.ask(context, questions)}
         else:
             result = await models.ask(context, questions)
+        # Outside an active game lease, a brief command shares the usual
+        # intent batch. Directions are local to the current surface and
+        # still need independent board verification before any input.
+        if result["intent"] in {"left", "right", "up", "down", "stop", "ignore", "cancel"}:
+            return result["intent"]
         if direct and "direct_target" in questions:
             direct.collect(result)
         if windows:

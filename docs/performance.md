@@ -9,6 +9,8 @@ Use `routing_refreshed` and `window_ambiguous` to distinguish a late control sca
 - `text_focus` indicates missing focus. `text_focus_conflict`, `text_editor` and `text_owner` distinguish conflicting focus, an ineligible control and changed ownership. `style_unavailable` and `style_changed` distinguish missing uniform evidence from an unstable indicator. These refusals still count toward `text_unavailable`.
 - `text_view_refreshed` marks new pixels for the style decision after verified selection. `goal_reobserve` marks a second read-only inspection and `goal_unstable` counts comparisons that exhaust recovery. Check that `dispatch_attempt` does not increase during comparison.
 - `table_refreshed` retains a nominated operation for fresh review. Check `table_surface_changed`, `table_scope_changed` and `table_controls_changed` for invalidated nominations. Compare general planning calls, constrained resolutions and visual reviews separately. A saved planning call alone cannot establish a measured speedup.
+- `text_view_restored` records an exact return to reviewed pixels before range dispatch. `goal_masked_recheck` counts a second comparison that excludes an isolated repaint. Both are attempts. Check the native receipt and independent result separately.
+- Compare matched requests on the same route with the same stopping rule. Count initial intent, nomination, visual checks, constrained resolutions and final comparisons separately. Preserve failed turns and report receipt and verified completion times independently. A clarification after a successful change is still a verification failure.
 
 | Interval | Start | Finish |
 |---|---|---|

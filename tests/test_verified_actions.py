@@ -205,6 +205,134 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(comparison.getpixel((175, 165))[0], 180)
             self.assertGreater(comparison.getpixel((175, comparison.height - 135))[1], 90)
 
+    async def test_recreated_parent_is_checked_before_another_press_on_either_route(self):
+        for direct in (False, True):
+            for modal in (False, True):
+                with self.subTest(direct=direct, modal=modal):
+                    await self._check_recreated_parent(direct, modal)
+
+    async def _check_recreated_parent(self, direct, modal):
+        self.setUp()
+        self.desktop.frame = self.frame = replace(
+            self.frame,
+            app="example.converter" if modal else "com.google.Chrome",
+            image=self.screen("red"),
+        )
+        self.first["label"] = "Convert"
+        self.request = "Convert this illustration"
+        self.second.update(label="Apply", modal=modal)
+        events = []
+
+        def settle(before, **kwargs):
+            events.append("press")
+            self.land(before)
+            self.desktop.frame = replace(
+                self.desktop.frame, image=self.screen("blue" if before.seq == 1 else "green")
+            )
+            if before.seq == 2:
+                self.desktop.controls = [
+                    dict(self.first, id="e" * 16, label=" CONVERT "),
+                    dict(self.first, id="f" * 16, label="Preferences"),
+                ]
+            return self.desktop.frame
+
+        def decide(evidence, questions, image):
+            if "completion" in questions:
+                events.append("compare")
+                return {"completion": "complete", "safe": "allow"}
+            events.append("nominate")
+            return {"next_button": "b0", "after_press": "inspect"}
+
+        self.desktop.settle.side_effect = settle
+        self.models.ask.side_effect = decide
+        self.models.reason.return_value = Plan(alternatives=[Press(op="press", id=self.first["id"])])
+        if direct:
+            await execute(
+                self.work,
+                self.request,
+                "typed",
+                "command",
+                direct=self.direct("outcome", button_goal="outcome"),
+            )
+        else:
+            await plan_steps(self.work, self.request, "typed", False)
+        self.assertEqual(events, ["press", "nominate", "press", "compare"])
+        self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.assertEqual(self.models.reason.await_count, int(not direct))
+
+    async def test_inconclusive_comparison_allows_a_distinct_reviewed_step(self):
+        self.desktop.frame = self.frame = replace(self.frame, image=self.screen("red"))
+        third = dict(self.first, label="Choose destination", id="d" * 16)
+
+        def settle(before, **kwargs):
+            self.land(before)
+            self.desktop.controls = {1: [self.second], 2: [third], 3: []}[before.seq]
+            self.desktop.frame = replace(
+                self.desktop.frame, image=self.screen({1: "blue", 2: "yellow", 3: "green"}[before.seq])
+            )
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = settle
+        nomination = {"next_button": "b0", "after_press": "inspect"}
+        self.models.ask.side_effect = [
+            nomination,
+            {"completion": "inspect", "safe": "allow"},
+            nomination,
+            {"completion": "complete", "safe": "allow"},
+        ]
+        await plan_steps(
+            self.work,
+            "Prepare a document in the chosen folder",
+            "typed",
+            False,
+            initial=self.outcome_plan(),
+        )
+        self.assertEqual(
+            [c.args[0]["id"] for c in self.desktop.dispatch.await_args_list],
+            [self.first["id"], self.second["id"], third["id"]],
+        )
+        self.assertEqual(self.models.select.await_count, 3)
+        self.assertEqual(
+            ["completion" in c.args[1] for c in self.models.ask.await_args_list],
+            [False, True, False, True],
+        )
+        self.desktop.metric.assert_any_call("goal_done", 1)
+
+    async def test_key_receipt_and_unreadable_pair_cannot_be_reported_as_an_edit(self):
+        self.desktop.frame = self.frame = replace(self.frame, image=self.screen("red"))
+        self.desktop.controls = []
+
+        def settle(before, **kwargs):
+            self.desktop.frame = replace(before, seq=2, image="unreadable")
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = settle
+        plan = Plan(alternatives=[Key(op="key", key="k", modifiers=["cmd"])])
+        plan._goal = "outcome"
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(self.work, "Split the selection", "typed", False, initial=plan)
+        self.desktop.dispatch.assert_awaited_once()
+        self.models.reason.assert_not_called()
+        self.desktop.metric.assert_any_call("goal_pair_unavailable", 1)
+
+    async def test_inconclusive_return_cannot_replay_parent_with_a_new_id(self):
+        self.desktop.frame = self.frame = replace(self.frame, image=self.screen("red"))
+        replacement = dict(self.first, id="c" * 16)
+
+        def settle(before, **kwargs):
+            self.land(before)
+            self.desktop.controls = [replacement]
+            self.desktop.frame = replace(self.desktop.frame, image=self.screen("blue"))
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = settle
+        self.models.ask.return_value = {"completion": "inspect", "safe": "allow"}
+        self.models.reason.return_value = Plan(alternatives=[Press(op="press", id=replacement["id"])])
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.desktop.dispatch.assert_awaited_once()
+        self.assertIn("completion", self.models.ask.await_args_list[0].args[1])
+
     async def test_positive_comparison_is_discarded_on_late_dialog_or_surface_change(self):
         self.desktop.frame = replace(self.frame, image=self.screen("red"))
 
@@ -258,6 +386,57 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.desktop.visible_controls.assert_any_await(budget=0.35, quiet=0.12)
         self.desktop.metric.assert_any_call("goal_reobserve", 1)
         self.desktop.metric.assert_any_call("goal_done", 1)
+
+    async def test_read_only_recheck_is_stable_only_across_a_disjoint_blink(self):
+        for mode in ("blink", "target", "control", "different", "reverted"):
+            with self.subTest(mode=mode):
+                await self._check_recheck(mode)
+
+    async def _check_recheck(self, mode):
+        self.setUp()
+        self.animated_result()
+        base = self.screen("blue")
+        output = io.BytesIO()
+        with Image.open(io.BytesIO(base64.b64decode(base))) as image:
+            x, y = (163, 155) if mode == "target" else (30, 35)
+            ImageDraw.Draw(image).rectangle((x, y, x + 1, y + 10), fill="black")
+            image.save(output, "PNG")
+        blink = base64.b64encode(output.getvalue()).decode()
+
+        def compare(evidence, questions, image):
+            if self.models.ask.await_count == 1:
+                changed = blink
+            else:
+                changed = {
+                    "different": self.screen("green"),
+                    "reverted": self.screen("red"),
+                }.get(mode, base)
+                if mode == "control":
+                    self.desktop.controls = [self.first]
+                if mode == "blink":
+                    self.assertIn("mask", evidence["layout"])
+            current = self.desktop.frame
+            self.desktop.frame = replace(
+                current,
+                seq=current.seq + 1,
+                image=changed,
+                captured_at_ns=current.captured_at_ns + 100,
+            )
+            return {"completion": "complete", "safe": "allow"}
+
+        self.models.ask.side_effect = compare
+        run = plan_steps(self.work, "Convert the object", "typed", False, initial=self.outcome_plan())
+        if mode == "blink":
+            await run
+            self.desktop.metric.assert_any_call("goal_done", 1)
+            self.desktop.metric.assert_any_call("goal_masked_recheck", 1)
+        else:
+            with self.assertRaises(UnverifiedReaction):
+                await run
+            self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.desktop.dispatch.assert_awaited_once()
+        self.models.reason.assert_not_called()
 
     async def test_reordering_identical_controls_does_not_discard_the_comparison(self):
         self.animated_result()

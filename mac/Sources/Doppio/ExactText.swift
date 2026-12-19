@@ -35,7 +35,10 @@ struct ExactText {
           of: #"(?i)\\(?:object|field|pict|bin|file|attachment|html|nextgraphic|ul)"#,
           options: .regularExpression) == nil,
         let rich = NSAttributedString(rtf: data, documentAttributes: nil),
-        rich.string.utf8.elementsEqual(text.utf8)
+        // AppKit may compose combining marks when serializing RTF. Only
+        // the secondary plain-style witness can use canonical equality.
+        // The attributed AX range must already match the exact span bytes.
+        rich.string == text
       else { return false }
       var offset = 0
       while offset < rich.length {
@@ -264,10 +267,17 @@ struct ExactText {
     } else {
       posted = initial == span.range ? nil : try editor.select(span, valid: valid)
     }
-    for _ in 0..<8 {
-      guard !Task.isCancelled, valid(), editor.current(span),
-        let selected = editor.selection, selected == initial || selected == span.range
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(320))
+    for attempt in 0..<12 {
+      if attempt > 0 { try await Task.sleep(for: .milliseconds(20)) }
+      guard !Task.isCancelled, valid(), editor.current(span), valid(),
+        ContinuousClock.now < deadline
       else { break }
+      // Some editors briefly omit AXSelectedTextRange while repainting.
+      // Poll only with intact ownership and exact bytes. A conflicting
+      // selection is terminal, even if the expected range later returns.
+      guard let selected = editor.selection else { continue }
+      guard selected == initial || selected == span.range else { break }
       if selected == span.range {
         if let style {
           if editor.read(style, span: span) == style.enabled,
@@ -279,7 +289,6 @@ struct ExactText {
           return ("Exact selection verified.", posted)
         }
       }
-      try await Task.sleep(for: .milliseconds(20))
     }
     throw Failure("Text effect unconfirmed")
   }
@@ -503,22 +512,32 @@ struct FocusedEditor: RangeEditor {
     let selected = selection
     let total = count
     let visible = visibleRange(total: total)
+    let literal = text(span.range, total: total, visible: visible)
     guard total.map({ NSMaxRange(span.range) <= $0 }) ?? true,
       EditorText.matches(
-        span, read: text(span.range, total: total, visible: visible),
+        span, read: literal,
         selected: selected,
         selectedText: selected == span.range
           ? Accessibility.attribute(node, kAXSelectedTextAttribute) as? String : nil)
     else { throw Failure("Text readback unavailable") }
     let box = bounds(span.range)
-    guard let field = BrowserFields.bounds(of: node),
-      EditorText.visible(
-        span.range, in: visible, glyph: box, field: field, window: surface.bounds,
-        direct: selected == span.range || writable == true,
-        owns: { point in
-          (try? DoubleClick.resolve(point, on: surface))?.belongs(to: node) == true
-        })
-    else { throw Failure("Text bounds unavailable") }
+    guard let field = BrowserFields.bounds(of: node) else {
+      throw Failure("Text bounds unavailable")
+    }
+    let direct = selected == span.range || writable == true
+    func owns(_ point: CGPoint) -> Bool {
+      (try? DoubleClick.resolve(point, on: surface))?.belongs(to: node) == true
+    }
+    if !EditorText.visible(
+      span.range, in: visible, glyph: box, field: field, window: surface.bounds,
+      direct: direct, owns: owns)
+    {
+      guard direct, visible == nil, box?.isEmpty != false, let literal,
+        EditorText.visibleFragments(
+          span.range, text: literal, field: field, window: surface.bounds, bounds: bounds,
+          owns: owns)
+      else { throw Failure("Text bounds unavailable") }
+    }
     guard focused else { throw Failure("Text focus unavailable") }
   }
 
