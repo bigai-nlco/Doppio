@@ -26,6 +26,10 @@ final class ProtocolFixtureTests: XCTestCase {
     }
     let pixels = frame(1).message(epoch: 1, image: Data([120]))
     let heartbeat = frame(2).message(epoch: 1, image: Data())
+    var transition = frame(3)
+    transition.foreground = true
+    transition.windows = [WindowCandidate(key: key, name: "Test", front: true)]
+    transition.transition = ("1111111111111111", 1)
     for record in [pixels, heartbeat] {
       XCTAssertEqual(record["window"] as? String, screen.identity)
       XCTAssertEqual(record["target"] as? String, key)
@@ -41,6 +45,7 @@ final class ProtocolFixtureTests: XCTestCase {
       ClientMessage.end(epoch: 2, stop: false),
       ClientMessage.end(epoch: 3, stop: true),
       pixels, heartbeat,
+      transition.message(epoch: 1, image: Data([121])),
       ClientMessage.controls(
         epoch: 1, window: "A", seq: 1, items: [button.json],
         page: URL(string: "https://mail.google.com/mail/?view=cm")),
@@ -65,6 +70,9 @@ final class ProtocolFixtureTests: XCTestCase {
         .message(epoch: 1),
       InputReceipt(id: "r2", result: "Declined or expired", info: "", postedAtNS: nil)
         .message(epoch: 1),
+      InputReceipt.refused("r3", .foreground).message(epoch: 1),
+      InputReceipt.refused("r4", .interrupted, .unknown).message(epoch: 1),
+      InputReceipt.refused("r5", .interrupted, .started, completedFields: 1).message(epoch: 1),
       ClientMessage.timing(epoch: 1, turn: 2, name: "review_clarify_ms", ms: 11.25),
       ClientMessage.timing(epoch: 1, turn: 2, name: "visible_ms", ms: 25.5),
     ]

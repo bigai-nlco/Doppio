@@ -315,12 +315,12 @@ class DesktopModels(Models):
                 if not key.startswith(("scope_a", "check_a"))
                 or key in {"scope_" + chosen, "check_" + chosen}
             }
-        # Once the target is known, skip only votes that cannot affect it.
-        # A covered window still needs an explicit decision to bring it forward.
+        # Even a foreground target can lose focus before the planned input.
+        # Resolve the requested visibility for every selected task window.
         target = accepted.get("window")
         if target and "window" in questions:
             no_window = target in {"none", "ask"}
-            if "visibility" in pending and (no_window or target == state.get("front_choice")):
+            if "visibility" in pending and no_window:
                 accepted["visibility"] = "inspect"
                 del pending["visibility"]
             if "distinction" in pending and (no_window or target in state.get("unique_choices", ())):

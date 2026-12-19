@@ -48,11 +48,17 @@ class Observation(Message):
     target: WindowKey | None = None
     foreground: bool = True
     windows: list[WindowEntry] = Field(default_factory=list, max_length=16)
+    rebound_from: WindowKey | None = None
+    binding_turn: Epoch | None = None
     desktop: bool = False
     desktop_unavailable: bool = False
 
     @model_validator(mode="after")
     def check_desktop(self):
+        if (self.rebound_from is None) != (self.binding_turn is None) or (
+            self.rebound_from and (not self.target or not self.image or self.desktop)
+        ):
+            raise ValueError("A task transition requires a fresh window image and turn")
         if self.desktop != (self.window == "finder-desktop"):
             raise ValueError("Desktop identity mismatch")
         if self.desktop_unavailable and (
@@ -117,6 +123,37 @@ class Receipt(Message):
     info: str = Field(default="", max_length=65536)
     posted_at_ns: HostTime | None = None
     focus_verified: bool | None = None
+    reason: (
+        Literal[
+            "repaint",
+            "held",
+            "obscured",
+            "foreground",
+            "background",
+            "target",
+            "permission",
+            "expired",
+            "interrupted",
+        ]
+        | None
+    ) = None
+    delivery: Literal["none", "started", "unknown"] | None = None
+    completed_fields: int | None = Field(default=None, ge=1, le=3)
+
+    @model_validator(mode="after")
+    def check_delivery(self):
+        if self.completed_fields is not None and self.delivery != "started":
+            raise ValueError("Partial form requires started delivery")
+        if self.reason or self.delivery or self.result == "Input refused":
+            if (
+                not self.reason
+                or not self.delivery
+                or self.result != "Input refused"
+                or self.posted_at_ns is not None
+                or self.focus_verified is not None
+            ):
+                raise ValueError("Inconsistent input refusal")
+        return self
 
 
 class Confirmation(Message):

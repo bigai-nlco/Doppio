@@ -14,6 +14,7 @@ struct ControlScan {
   // Read-only hints expire on a repaint. The project stays on this Mac.
   var timeline: PremiereWorkspace? = nil
   var drawing = false
+  var caret: FieldWriter.Caret?
 
   static func read(_ snap: Snapshot, image: Data? = nil) -> Self? {
     let target = snap.surface
@@ -50,7 +51,9 @@ struct ControlScan {
       Accessibility.attribute(after, kAXURLAttribute) as? URL == url,
       !IsSecureEventInputEnabled(), Surface.front() == target
     else { return nil }
-    return Self(items: controls.map(\.json), page: url, inboxNavigation: navigation)
+    let caret = controls.lazy.filter { $0.role == "AXInsertField" }
+      .compactMap { FieldWriter.Caret.read($0, on: target) }.first
+    return Self(items: controls.map(\.json), page: url, inboxNavigation: navigation, caret: caret)
   }
 
   func message(epoch: Int, from start: Snapshot, through end: Snapshot) -> Message? {
@@ -62,8 +65,22 @@ struct ControlScan {
         shortcutScope: start.foreground && start.seq <= end.seq
           ? (timeline != nil ? "timeline" : drawing ? "drawing" : nil) : nil)
     }
-    // Never carry a field, coordinate or link destination across a repaint.
-    // Every press gets a separate native re-resolution.
+    // A short native scan can expose named targets across an unrelated paint.
+    // They still require a separate live lookup at the point of dispatch.
+    if !start.foreground || start.surface.app != Chrome.bundle {
+      guard (0...0.5).contains(end.time - start.time),
+        !items.contains(where: { $0["modal"] as? Bool == true })
+      else { return nil }
+      let names = items.filter { item in
+        guard let role = item["role"] as? String, item["id"] is String,
+          item["enabled"] as? Bool != false
+        else { return false }
+        return role == "AXButton" || (start.foreground && role == "AXEmptyField")
+      }
+      guard !names.isEmpty else { return nil }
+      return ClientMessage.controls(
+        epoch: epoch, window: end.surface.identity, seq: end.seq, items: names)
+    }
     guard !items.contains(where: { $0["modal"] as? Bool == true }),
       start.foreground, start.surface.app == Chrome.bundle, let page,
       Chrome.safeLink(page),

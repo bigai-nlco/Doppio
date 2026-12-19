@@ -5,6 +5,7 @@
     {"event":"control","epoch":3,"mode":"stop"},
     {"event":"frame","epoch":1,"seq":1,"app":"test","window":"A","image":"eA==","captured_at_ns":9007199254740993,"foreground":false,"target":"1111111111111111","windows":[{"key":"1111111111111111","name":"Test","front":false}]},
     {"event":"frame","epoch":1,"seq":2,"app":"test","window":"A","image":"","foreground":false,"target":"1111111111111111","windows":[{"key":"1111111111111111","name":"Test","front":false}]},
+    {"event":"frame","epoch":1,"seq":3,"app":"test","window":"A","image":"eQ==","captured_at_ns":9007199254740993,"foreground":true,"target":"1111111111111111","windows":[{"key":"1111111111111111","name":"Test","front":true}],"rebound_from":"1111111111111111","binding_turn":1},
     {"event":"controls","epoch":1,"window":"A","seq":1,"items":[{"id":"0123456789abcdef","role":"AXButton","label":"Next"}],"service":"gmail","editor":true},
     {"event":"controls","epoch":1,"window":"A","seq":2,"items":[],"service":"other"},
     {"event":"controls","epoch":1,"window":"A","seq":3,"items":[],"service":"excalidraw","editor":false},
@@ -20,6 +21,9 @@
     {"event":"confirmation","epoch":1,"turn":1,"id":"r2","phase":"redirect"},
     {"event":"receipt","epoch":1,"id":"r1","result":"ok","info":"dispatched","posted_at_ns":9007199254740993},
     {"event":"receipt","epoch":1,"id":"r2","result":"Declined or expired","info":""},
+    {"event":"receipt","epoch":1,"id":"r3","result":"Input refused","info":"","reason":"foreground","delivery":"none"},
+    {"event":"receipt","epoch":1,"id":"r4","result":"Input refused","info":"","reason":"interrupted","delivery":"unknown"},
+    {"event":"receipt","epoch":1,"id":"r5","result":"Input refused","info":"","reason":"interrupted","delivery":"started","completed_fields":1},
     {"event":"timing","epoch":1,"turn":2,"name":"review_clarify_ms","ms":11.25},
     {"event":"timing","epoch":1,"turn":2,"name":"visible_ms","ms":25.5}
   ],
@@ -41,6 +45,9 @@
     {"event":"takeover","epoch":1,"serial":0},
     {"event":"receipt","epoch":1,"id":"r","result":"ok","posted_at_ns":9223372036854775808},
     {"event":"receipt","epoch":1,"id":"r","result":"ok","routine":true},
+    {"event":"receipt","epoch":1,"id":"r","result":"Input refused","reason":"stale","delivery":"none"},
+    {"event":"receipt","epoch":1,"id":"r","result":"Input refused","reason":"foreground","delivery":"retry"},
+    {"event":"receipt","epoch":1,"id":"r","result":"Input refused","reason":"interrupted","delivery":"started","completed_fields":4},
     {"event":"timing","epoch":1,"name":"visible_ms","ms":"25.5"}
   ],
   "service": [

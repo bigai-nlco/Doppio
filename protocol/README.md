@@ -40,6 +40,8 @@ The version identifies a checked-in contract. There is no version field on the p
   checking the action, permission, target and current state at dispatch. Fixture
   validity alone never authorizes an action.
 
+[Input recovery tests](../tests/test_input_recovery.py) also check paired frame-transition metadata, refusal reasons, delivery state, partial form counts and both arrival orders for an activation receipt and fresh pixels. The optional v2 fields are produced and consumed by the paired app and service.
+
 ## Changing the protocol
 
 1. Update the producer and receiver together. Edit the production models for inbound
