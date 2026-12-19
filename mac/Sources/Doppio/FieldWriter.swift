@@ -153,30 +153,39 @@ enum FieldWriter {
       guard matches.count == 1, let match = matches.first,
         !RoutineInput.sensitive(match.title), target.app != "com.apple.PhotoBooth"
       else { throw Failure("Field changed or unavailable") }
-      // Suggestions and chips may cover the geometric center. An alternate
-      // point must hit the very same native node, never a similarly named field.
-      var points = [match.point]
-      if target.app == Chrome.bundle, let rect = BrowserFields.bounds(of: match.element) {
-        points += insets(rect.intersection(target.bounds))
-      }
-      for point in points {
-        let candidate = Control(
+      func candidate(_ point: CGPoint) -> Control {
+        Control(
           id: match.id, role: match.role, title: match.title,
           point: point, element: match.element)
-        guard Accessibility.ownsPoint(candidate, on: target),
+      }
+      let point = verifiedPoint(
+        match.point, bounds: BrowserFields.bounds(of: match.element)?.intersection(target.bounds)
+      ) { point in
+        guard Accessibility.ownsPoint(candidate(point), on: target),
           let hit = RoutineInput.inspect(target, at: point), hit.editable,
           hit.label == match.title,
           !entry.insertion || (target.app == Chrome.bundle && hit.role == "AXTextArea")
-        else { continue }
+        else { return false }
         if target.app == Chrome.bundle {
           guard let field = BrowserFields.at(point, on: target),
             CFEqual(field.element, match.element)
-          else { continue }
+          else { return false }
         }
-        return candidate
+        return true
       }
-      throw Failure("Field changed or unavailable")
+      guard let point else { throw Failure("Field changed or unavailable") }
+      return candidate(point)
     }
+  }
+
+  /// A panel or suggestion may cover the center of a native or web field.
+  /// Only probe inside the original field and verify ownership at every point.
+  static func verifiedPoint(
+    _ center: CGPoint, bounds: @autoclosure () -> CGRect?, matches: (CGPoint) -> Bool
+  ) -> CGPoint? {
+    if matches(center) { return center }
+    guard let rect = bounds(), rect.contains(center) else { return nil }
+    return insets(rect).first(where: matches)
   }
 
   static func insets(_ rect: CGRect) -> [CGPoint] {

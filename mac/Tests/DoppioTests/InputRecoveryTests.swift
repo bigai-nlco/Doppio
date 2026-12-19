@@ -185,6 +185,45 @@ final class InputRecoveryTests: XCTestCase {
     XCTAssertFalse(gate.takeover)
   }
 
+  func testFieldWithCoveredCenterChecksOnlyVerifiedPointsOnTheSameField() {
+    let rect = CGRect(x: 20, y: 40, width: 200, height: 30)
+    let center = CGPoint(x: 120, y: 55)
+    var probes = [CGPoint]()
+    let point = FieldWriter.verifiedPoint(center, bounds: rect) { point in
+      probes.append(point)
+      return point.x == 180
+    }
+    XCTAssertEqual(point, CGPoint(x: 180, y: 55))
+    XCTAssertEqual(probes.map(\.x), [120, 60, 180])
+    XCTAssertNil(FieldWriter.verifiedPoint(center, bounds: rect) { _ in false })
+    XCTAssertNil(
+      FieldWriter.verifiedPoint(center, bounds: rect.offsetBy(dx: 220, dy: 0)) {
+        $0 != center
+      })
+    XCTAssertEqual(FieldWriter.verifiedPoint(center, bounds: nil) { _ in true }, center)
+  }
+
+  @MainActor func testCoveredPressCanWaitForAppKitAnimationWithoutRetry() throws {
+    var calls = 0
+    let posted = try BackgroundControls.pressOnce(
+      checkedAt: ProcessInfo.processInfo.systemUptime, valid: { true },
+      prepare: { timeout in timeout > 0.107 && timeout <= 0.3 }
+    ) {
+      calls += 1
+      return true
+    }
+    XCTAssertGreaterThan(posted, 0)
+    XCTAssertThrowsError(
+      try BackgroundControls.pressOnce(
+        checkedAt: ProcessInfo.processInfo.systemUptime, valid: { true },
+        prepare: { _ in false }
+      ) {
+        calls += 1
+        return true
+      })
+    XCTAssertEqual(calls, 1)
+  }
+
   @MainActor func testCoveredPressChangesOnlyTheDisposableTargetEvenIfAckFails() {
     let foreground = NSMutableString(string: "other document")
     let covered = NSMutableString(string: "task")

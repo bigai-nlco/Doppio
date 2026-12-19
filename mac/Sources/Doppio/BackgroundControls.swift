@@ -242,6 +242,7 @@ enum BackgroundControls {
         guard let current = Surface.front(), current != target else { return false }
         return WindowDirectory.resolve(WindowDirectory.key(target)) == target && allowed && valid()
       },
+      prepare: { AXUIElementSetMessagingTimeout(control.element, $0) == .success },
       perform: {
         starting()
         return AXUIElementPerformAction(control.element, kAXPressAction as CFString) == .success
@@ -249,11 +250,15 @@ enum BackgroundControls {
     )
   }
 
-  @MainActor static func pressOnce(checkedAt: TimeInterval, valid: () -> Bool, perform: () -> Bool)
-    throws -> UInt64
-  {
+  @MainActor static func pressOnce(
+    checkedAt: TimeInterval, valid: () -> Bool, prepare: (Float) -> Bool = { _ in true },
+    perform: () -> Bool
+  ) throws -> UInt64 {
     try Task.checkCancellation()
-    guard valid(), (0...0.15).contains(ProcessInfo.processInfo.systemUptime - checkedAt)
+    // The 30 ms discovery timeout can expire while AppKit animates a successful
+    // press. Give the single action its own bounded acknowledgement window.
+    guard valid(), (0...0.15).contains(ProcessInfo.processInfo.systemUptime - checkedAt),
+      prepare(0.25)
     else { throw Failure("Background control unavailable") }
     try Task.checkCancellation()
     let started = HostClock.nowNS
