@@ -24,4 +24,5 @@
 | [Release checks](acceptance.md) | Offline checks and supervised verification before release |
 | [Benchmark tools](../benchmark/README.md) · [Latency](performance.md) | Measurement boundaries, live probes and timing analysis |
 | [Desktop interaction plan](interaction-plan.md) | Demo timing analysis, task completion, text targeting and confirmation priorities |
+| [Input recovery plan](input-recovery-plan.md) | Handling repaints, background work and foreground recovery for issue #7 |
 | [OSWorld 2.1](osworld.md) | Isolated guests, pinned datasets, optional QEMU provider and reporting |

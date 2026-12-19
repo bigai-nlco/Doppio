@@ -8,12 +8,28 @@ struct InputReceipt {
   let info: String
   let postedAtNS: UInt64?
   var focusVerified = false
+  var refusal: (reason: InputReason, delivery: InputDelivery)?
+  var completedFields = 0
+
+  static func refused(
+    _ id: String, _ reason: InputReason, _ delivery: InputDelivery = .none, completedFields: Int = 0
+  )
+    -> Self
+  {
+    Self(
+      id: id, result: "Input refused", info: "", postedAtNS: nil, refusal: (reason, delivery),
+      completedFields: completedFields)
+  }
 
   func message(epoch: Int) -> Message {
     var value: Message = [
       "event": "receipt", "epoch": epoch, "id": id, "result": result, "info": info,
     ]
-    if result == "ok", let postedAtNS {
+    if let refusal {
+      value["reason"] = refusal.reason.rawValue
+      value["delivery"] = refusal.delivery.rawValue
+      if completedFields > 0 { value["completed_fields"] = completedFields }
+    } else if result == "ok", let postedAtNS {
       value["posted_at_ns"] = postedAtNS
       if focusVerified { value["focus_verified"] = true }
     }
@@ -35,6 +51,7 @@ struct Review: Identifiable {
   var timeline: PremiereWorkspace? = nil
   enum Validation { case pending, scoped, bound }
   var validation: Validation = .pending
+  var resolvedTarget = false
   var revision: FieldRevision.Proof? = nil
   var exact: ExactText? = nil
   var link: BrowserLink? = nil
@@ -117,6 +134,47 @@ struct Lease {
   private var pending: Review?
   private var lease: Lease?
   private var executing: Task<Void, Never>?
+  private var proposal: String?
+  private var delivery = InputDelivery.none
+  private var completedFields = 0
+  private var retired: (window: String, seq: Int)?
+  var uncover: ([CGPoint]) -> Void = { _ in }
+  var canRebind: Bool {
+    pending == nil && lease == nil && timer == nil && (executing == nil || proposal != nil)
+  }
+
+  func rebind(from frame: Snapshot) {
+    let pendingID = proposal
+    let state = delivery
+    let count = completedFields
+    revoke()
+    retired = (frame.surface.identity, frame.seq)
+    if let pendingID { onReceipt(.refused(pendingID, .foreground, state, completedFields: count)) }
+  }
+
+  private func refuse(_ id: String, _ error: Error, on frame: Snapshot) {
+    let message = (error as? Failure)?.message ?? "Couldn’t verify the action."
+    if delivery == .none {
+      do { try checkAuthority(frame.surface) } catch let failure as Failure {
+        onReceipt(.refused(id, InputReason(failure.message) ?? .permission))
+        return
+      } catch {
+        onReceipt(.refused(id, .permission))
+        return
+      }
+      if now - frame.time >= 12 {
+        onReceipt(.refused(id, .expired))
+        return
+      }
+    }
+    if completedFields > 0 {
+      onReceipt(.refused(id, .interrupted, .started, completedFields: completedFields))
+    } else if let reason = InputReason(message) {
+      onReceipt(.refused(id, reason, delivery))
+    } else {
+      receipt(id, message, "")
+    }
+  }
   private var timer: Timer?
   private var generation = 0
   private var clockBusy = false
@@ -152,6 +210,10 @@ struct Lease {
     generation += 1
     executing?.cancel()
     executing = nil
+    proposal = nil
+    retired = nil
+    completedFields = 0
+    delivery = .none
     pending = nil
     onReview(nil)
     timer?.invalidate()
@@ -196,6 +258,12 @@ struct Lease {
 
   func propose(_ msg: Message) {
     guard let id = msg["id"] as? String else { return }
+    if let retired, let seq = msg["seq"] as? Int, seq <= retired.seq,
+      msg["window"] as? String == retired.window
+    {
+      onReceipt(.refused(id, .foreground))
+      return
+    }
     let selected = selectionProof
     selectionProof = nil
     let prior = insertionOwnership.consume()
@@ -214,13 +282,22 @@ struct Lease {
     }
     guard pending == nil, executing == nil, let data = msg["action"] as? Message,
       let op = data["op"] as? String, let seq = msg["seq"] as? Int,
-      let frame = capture.snapshots[seq], msg["window"] as? String == frame.surface.identity,
-      eligible(frame.surface), now - frame.time <= 12
+      let frame = capture.snapshots[seq], msg["window"] as? String == frame.surface.identity
     else {
       receipt(id, "Stale target or permission lost", "")
       return
     }
-    if op == "scroll", capture.current?.digest == frame.digest,
+    delivery = .none
+    completedFields = 0
+    guard eligible(frame.surface), now - frame.time <= 12 else {
+      refuse(id, Failure("Window changed"), on: frame)
+      return
+    }
+    if ["click", "scroll", "drag"].contains(op), let point = frame.surface.point(data) {
+      let end = (data["end"] as? Message).flatMap(frame.surface.point)
+      uncover([point, end ?? point])
+    }
+    if op == "scroll", !InputEvidence.held, capture.current?.digest == frame.digest,
       let count = data["lines"] as? Int, (-12...12).contains(count), count != 0,
       automaticScroll()
         || (msg["routine"] as? Bool == true
@@ -313,10 +390,17 @@ struct Lease {
     }
     lease = nil
     let ticket = generation
+    proposal = id
     executing = Task {
-      defer { if ticket == generation { executing = nil } }
+      defer {
+        if ticket == generation {
+          executing = nil
+          proposal = nil
+        }
+      }
       do {
         let bound: String
+        var resolvedTarget = false
         var movie: MovieBinding?
         var revision: FieldRevision.Proof?
         var exact: ExactText?
@@ -388,10 +472,20 @@ struct Lease {
           revision = editor.proof
           bound = editor.proof.field.title
         } else if op == "fill" || op == "insert" {
-          let fields = try await FieldWriter.resolve(FieldWriter.parse(data), in: frame.surface)
+          let fields = try await FieldWriter.resolve(
+            FieldWriter.parse(data), in: frame.surface, uncover: uncover)
+          resolvedTarget =
+            fields.count == 1
+            && (fields[0].role == "AXEmptyField"
+              || frame.caret != nil
+                && FieldWriter.Caret.read(fields[0], on: frame.surface) == frame.caret)
           bound = fields.map(\.title).joined(separator: " · ")
         } else if op == "press", let key = data["id"] as? String {
           let control = try await Accessibility.resolve(key, on: frame.surface)
+          uncover([control.point])
+          resolvedTarget =
+            frame.surface.app != Chrome.bundle && control.role == "AXButton"
+            && control.dialog == nil && control.enabled != false
           bound = control.title
           labels = [bound] + Accessibility.labels(control.element)
           if frame.surface.app == Chrome.bundle, BrowserLink.isLink(control.role) {
@@ -500,18 +594,21 @@ struct Lease {
             || EditorShortcut.supports(data, in: frame.surface.app)
             || RoutineInput.allows(data, app: frame.surface.app, target: item)
           {
-            if op == "fill" || op == "insert" || textGesture != nil || doubleClick != nil {
+            if !resolvedTarget
+              && (op == "fill" || op == "insert" || textGesture != nil || doubleClick != nil)
+            {
               try await awaitFieldReview(frame, ticket: ticket, expires: frame.time + 12)
             }
             let semanticPress = op == "press" && (choice != nil || link != nil)
             guard ticket == generation, eligible(frame.surface), now - frame.time < 12,
               ["open", "search", "video", "scan"].contains(op)
-                || semanticPress || capture.current?.digest == frame.digest
+                || InputEvidence.accepts(
+                  frame, current: capture.current, resolved: semanticPress || resolvedTarget)
             else { throw Failure("View changed before dispatch") }
             let request = Review(
               id: id, action: data, frame: frame, expires: frame.time + 12,
               preview: "", binding: bound, movie: movie, timeline: timeline, validation: .scoped,
-              exact: exact, link: link,
+              resolvedTarget: resolvedTarget, exact: exact, link: link,
               canvas: canvas, choice: choice, doubleClick: doubleClick, textGesture: textGesture)
             try await performAndReport(request, ticket)
             return
@@ -527,13 +624,15 @@ struct Lease {
           timeline = context
         }
         if ["click", "drag", "scroll"].contains(op) {
-          guard let start = frame.surface.point(data), Input.hitTest(start, frame.surface),
-            capture.current?.digest == frame.digest
-          else { throw Failure("View changed before dispatch") }
+          guard let start = frame.surface.point(data), Input.hitTest(start, frame.surface)
+          else { throw Failure("Control obscured") }
+          guard capture.current?.digest == frame.digest else {
+            throw Failure("View changed before dispatch")
+          }
           if op == "drag" {
             guard let end = data["end"] as? Message, let point = frame.surface.point(end),
               Input.hitTest(point, frame.surface)
-            else { throw Failure("View changed before dispatch") }
+            else { throw Failure("Control obscured") }
           }
         }
         if let exact, now >= exact.expires || !exact.editor.current(exact.span) {
@@ -567,7 +666,7 @@ struct Lease {
         }
       } catch {
         if ticket == generation {
-          receipt(id, (error as? Failure)?.message ?? "Couldn’t verify the action.", "")
+          refuse(id, error, on: frame)
         }
       }
     }
@@ -584,20 +683,41 @@ struct Lease {
       return
     }
     let ticket = generation
+    proposal = id
+    delivery = .none
+    completedFields = 0
     executing = Task {
-      defer { if generation == ticket { executing = nil } }
+      defer {
+        if generation == ticket {
+          executing = nil
+          proposal = nil
+        }
+      }
       do {
-        let posted = try await BackgroundControls.press(id: key, on: frame.surface) {
+        let posted = try await BackgroundControls.press(
+          id: key, on: frame.surface,
+          starting: {
+            self.delivery = .unknown
+          }
+        ) {
           self.generation == ticket && self.permitted() && self.now - frame.time <= 12
             && self.capture.current?.surface == frame.surface
             && self.capture.current?.foreground == false
-            && self.capture.current?.digest == frame.digest
         }
         if generation == ticket {
           receipt(id, "ok", "Background button invoked. Check the result.", posted)
         }
       } catch {
-        if generation == ticket { receipt(id, "Control activation unconfirmed", "") }
+        if generation == ticket {
+          if delivery != .none {
+            onReceipt(.refused(id, .interrupted, .unknown))
+          } else if !permitted() || IsSecureEventInputEnabled() || !DesktopAccess.current().complete
+          {
+            onReceipt(.refused(id, .permission))
+          } else {
+            onReceipt(.refused(id, now - frame.time >= 12 ? .expired : .background))
+          }
+        }
       }
     }
   }
@@ -667,6 +787,29 @@ struct Lease {
 
   private func performAndReport(_ r: Review, _ ticket: Int) async throws {
     let target = r.frame.surface
+    if ["click", "scroll", "drag", "key", "press", "type", "fill", "insert"].contains(r.op) {
+      let limit = ContinuousClock.now.advanced(by: .milliseconds(160))
+      let settling = InputEvidence.held
+      while InputEvidence.held {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < limit else { throw Failure("Input held") }
+        try await Task.sleep(for: .milliseconds(16))
+        try checkAuthority(target)
+        guard generation == ticket, now < r.expires else { throw Failure("Review expired") }
+      }
+      if settling && !r.resolvedTarget && !(r.op == "press" && (r.link != nil || r.choice != nil))
+        && capture.current?.digest != r.frame.digest
+      {
+        throw Failure("Review image changed")
+      }
+    }
+    // Compound operations can fail after the first effect. A later generic
+    // view error is never sufficient evidence to repeat them.
+    if !["click", "scroll", "drag", "key", "press", "fill", "insert"].contains(r.op)
+      || r.canvas != nil || r.textGesture != nil
+    {
+      delivery = .unknown
+    }
     if let item = r.itemOpen {
       let posted = try BrowserButton.openItem(item, on: target) {
         r.validation == .bound && self.generation == ticket && self.now < r.expires
@@ -680,6 +823,7 @@ struct Lease {
         self.generation == ticket && self.now < r.expires && self.eligible(target)
           && self.capture.current?.digest == r.frame.digest
       }
+      delivery = .started
       let selected = await hit.selectionVisible(on: target) {
         self.generation == ticket && self.now < r.expires && self.eligible(target)
       }
@@ -760,6 +904,7 @@ struct Lease {
           && (sent || self.capture.current?.digest == r.frame.digest)
       } didPost: {
         sent = true
+        self.delivery = .started
       }
       guard generation == ticket, eligible(target), let posted else {
         throw Failure("Field focus interrupted")
@@ -815,13 +960,25 @@ struct Lease {
       posted = HostClock.nowNS
     case "fill", "insert":
       let entries = try FieldWriter.parse(data)
-      let fields = try await FieldWriter.resolve(entries, in: target)
-      try await awaitFieldReview(r.frame, ticket: ticket, expires: r.expires)
+      let fields = try await FieldWriter.resolve(entries, in: target, uncover: uncover)
+      let named =
+        r.validation == .scoped && r.resolvedTarget && entries.count == 1
+        && (fields[0].role == "AXEmptyField"
+          || r.frame.caret != nil
+            && FieldWriter.Caret.read(fields[0], on: target) == r.frame.caret)
+      guard !r.resolvedTarget || named else { throw Failure("View changed") }
+      if !named { try await awaitFieldReview(r.frame, ticket: ticket, expires: r.expires) }
       guard generation == ticket, eligible(target), now < r.expires,
-        capture.current?.digest == r.frame.digest,
+        InputEvidence.accepts(r.frame, current: capture.current, resolved: named),
         fields.map(\.title).joined(separator: " · ") == r.binding
       else { throw Failure("View changed before dispatch") }
-      let insertion = try await FieldWriter.insert(entries, fields: fields, target: target) {
+      let insertion = try await FieldWriter.insert(
+        entries, fields: fields, target: target,
+        expectedCaret: named && r.op == "insert" ? r.frame.caret : nil,
+        starting: {
+          self.delivery = .started
+        }, completed: { count in self.completedFields = count }
+      ) {
         self.generation == ticket && self.eligible(target) && self.now < r.expires
       }
       guard generation == ticket, eligible(target), now < r.expires else {
@@ -846,8 +1003,11 @@ struct Lease {
     case "press":
       guard let id = data["id"] as? String else { throw Failure("No control ID") }
       let item = try await Accessibility.resolve(id, on: target)
+      let named =
+        r.validation == .scoped && r.resolvedTarget && item.role == "AXButton"
+        && item.dialog == nil && target.app != Chrome.bundle
       guard generation == ticket, eligible(target), item.title == r.binding,
-        capture.current?.digest == r.frame.digest
+        InputEvidence.accepts(r.frame, current: capture.current, resolved: named)
       else { throw Failure("View changed") }
       guard !["AXEmptyField", "AXFocusedField", "AXInsertField"].contains(item.role),
         target.app != Chrome.bundle || !Chrome.isSend(item.title)
@@ -869,6 +1029,7 @@ struct Lease {
         // The page can redraw synchronously inside AXPress. Fence at call entry
         // and issue one operation only, even if Chrome times out after handling it.
         let start = HostClock.nowNS
+        delivery = .unknown
         guard AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success
         else { throw Failure("Control activation unconfirmed") }
         return ("Control activated. Check the resulting page.", start)
@@ -876,7 +1037,7 @@ struct Lease {
       guard Accessibility.ownsPoint(item, on: target, passiveChildrenOnly: true),
         Accessibility.attribute(item.element, kAXEnabledAttribute) as? Bool != false,
         generation == ticket, eligible(target), now < r.expires,
-        capture.current?.digest == r.frame.digest
+        InputEvidence.accepts(r.frame, current: capture.current, resolved: named)
       else { throw Failure("View changed") }
       posted = try Input.pointer(
         [
@@ -916,6 +1077,7 @@ struct Lease {
       {
         throw Failure("Ask me to send this draft separately.")
       }
+      delivery = .started
       posted = try Input.key(
         data["key"] as? String ?? "", data["modifiers"] as? [String] ?? [], target)
     case "type":

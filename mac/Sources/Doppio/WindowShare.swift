@@ -14,6 +14,22 @@ enum WindowCrop {
 enum WindowFollow: Equatable {
   case keep, replace, wait, pause
 
+  /// Only an uninterrupted WindowServer identity can survive a task transition.
+  /// A second window belonging to the same process could be a modal sheet.
+  static func taskWindow(current: Surface, front: Surface, directory: [Surface], background: Bool)
+    -> Surface?
+  {
+    guard !current.isDesktop, !front.isDesktop, directory.contains(front) else { return nil }
+    let matches = directory.filter {
+      $0.app == current.app && $0.pid == current.pid && $0.id == current.id
+    }
+    guard matches.count == 1, let task = matches.first,
+      task != current || (task == front) == background,
+      task == front || task.pid != front.pid
+    else { return nil }
+    return task
+  }
+
   static func route(
     current: Surface?, front: Surface?, protected: Bool = false, expected: String? = nil,
     waiting: Bool = false, background: Bool = false, stillAvailable: Bool = true

@@ -1170,6 +1170,20 @@
           "title": "App",
           "type": "string"
         },
+        "binding_turn": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Binding Turn"
+        },
         "captured_at_ns": {
           "anyOf": [
             {
@@ -1215,6 +1229,19 @@
           "maxLength": 3000000,
           "title": "Image",
           "type": "string"
+        },
+        "rebound_from": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rebound From"
         },
         "seq": {
           "maximum": 9223372036854775807,
@@ -1764,6 +1791,37 @@
     "Receipt": {
       "additionalProperties": false,
       "properties": {
+        "completed_fields": {
+          "anyOf": [
+            {
+              "maximum": 3,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Completed Fields"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "started",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delivery"
+        },
         "epoch": {
           "maximum": 9223372036854775807,
           "minimum": 1,
@@ -1812,6 +1870,29 @@
           ],
           "default": null,
           "title": "Posted At Ns"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "repaint",
+                "held",
+                "obscured",
+                "foreground",
+                "background",
+                "target",
+                "permission",
+                "expired",
+                "interrupted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
         },
         "result": {
           "maxLength": 2048,

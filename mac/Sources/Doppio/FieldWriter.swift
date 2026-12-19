@@ -4,6 +4,24 @@ import Carbon
 /// Bounded plain text entry into individually named fields. Never read or
 /// assign a whole AXValue, press Return or use the clipboard.
 enum FieldWriter {
+  /// Only focused insertion fields with a collapsed selection can survive
+  /// a repaint. The offsets never leave the Mac.
+  struct Caret: Equatable {
+    let id: String
+    let offset: Int
+    let length: Int
+
+    static func read(_ field: Control, on target: Surface) -> Self? {
+      guard field.role == "AXInsertField", field.dialog == nil,
+        focused(field.element, target: target),
+        let offset = RoutineInput.insertionPoint(field.element),
+        let length = Accessibility.attribute(field.element, kAXNumberOfCharactersAttribute) as? Int,
+        offset >= 0, offset <= length
+      else { return nil }
+      return Self(id: field.id, offset: offset, length: length)
+    }
+  }
+
   /// A caret can blink during AX discovery. Wait only before the first host
   /// effect, and only for the exact original image on the same surface.
   @MainActor static func awaitReview(
@@ -16,7 +34,9 @@ enum FieldWriter {
       ) {
         guard valid() else { throw Failure("View changed before dispatch") }
       }
-    } catch is Failure { throw Failure("View changed before dispatch") }
+    } catch let failure as Failure where failure.message == "Review foreground changed" {
+      throw Failure("Foreground required")
+    }
   }
 
   /// Some editable comboboxes move focus to a suggestion after the last
@@ -121,9 +141,13 @@ enum FieldWriter {
     return []
   }
 
-  static func resolve(_ entries: [Entry], in target: Surface) async throws -> [Control] {
+  @MainActor static func resolve(
+    _ entries: [Entry], in target: Surface, uncover: ([CGPoint]) -> Void = { _ in }
+  ) async throws -> [Control] {
     let fields = await Task.detached { discover(entries, on: target) }.value
     try Task.checkCancellation()
+    let requested = Set(entries.map(\.id))
+    uncover(fields.filter { requested.contains($0.id) }.map(\.point))
     return try entries.map { entry in
       let matches = fields.filter { $0.id == entry.id && $0.role == entry.requiredRole }
       guard matches.count == 1, let match = matches.first,
@@ -224,19 +248,26 @@ enum FieldWriter {
 
   @MainActor static func insert(
     _ entries: [Entry], fields: [Control], target: Surface,
+    expectedCaret: Caret? = nil,
+    starting: () -> Void = {},
+    completed: (Int) -> Void = { _ in },
     valid: () -> Bool
   ) async throws -> (info: String, proof: FieldRevision.Proof?) {
     guard fields.count == entries.count else { throw Failure("Missing field") }
-    for (entry, field) in zip(entries, fields) {
+    for (index, pair) in zip(entries, fields).enumerated() {
+      let (entry, field) = pair
       let node = field.element
       guard valid(), !IsSecureEventInputEnabled(), entry.id == field.id,
         field.role == entry.requiredRole, Accessibility.ownsPoint(field, on: target),
+        expectedCaret == nil || Caret.read(field, on: target) == expectedCaret,
         entry.insertion || empty(node)
       else { throw Failure("Field changed. Check for partial input.") }
+      starting()
       _ = try await focus(field, target: target, valid: valid)
       let length = Accessibility.attribute(node, kAXNumberOfCharactersAttribute) as? Int
       guard valid(), focused(node, target: target), entry.insertion || empty(node),
-        let caret = RoutineInput.insertionPoint(node)
+        let caret = RoutineInput.insertionPoint(node),
+        expectedCaret == nil || expectedCaret?.offset == caret && expectedCaret?.length == length
       else {
         throw Failure("Field focus changed. Check for partial input.")
       }
@@ -282,6 +313,7 @@ enum FieldWriter {
         }
       }
       guard checked else { throw Failure("Field length unconfirmed. Inspect before continuing.") }
+      if index + 1 < entries.count { completed(index + 1) }
     }
     return (
       "Inserted plain text in \(entries.count) fields. Caret movement checked. Nothing submitted.",

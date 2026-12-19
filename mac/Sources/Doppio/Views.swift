@@ -45,13 +45,13 @@ struct Bar: View {
   @ObservedObject var model: Companion
   var resize: (CGSize) -> Void
   private var folded: Bool {
-    model.active && model.compact && model.review == nil
+    model.active && model.compact && model.review == nil && !model.waitingToPresent
   }
   private var mascot: Mascot {
     Mascot(state: model.avatarState, energy: model.avatarEnergy, avatar: model.avatars.selected)
   }
   private var attached: Bool {
-    model.review != nil || !model.reply.isEmpty
+    model.review != nil || !model.reply.isEmpty || model.waitingToPresent
       || alert
   }
   private var alert: Bool {
@@ -184,6 +184,10 @@ struct Bar: View {
 
   @ViewBuilder private var detail: some View {
     VStack(alignment: .leading, spacing: 8) {
+      if model.waitingToPresent {
+        Button("Bring forward and continue") { model.continuePresentation() }
+          .controlSize(.small)
+      }
       if alert {
         Text(model.status).font(.callout).foregroundStyle(.secondary).fixedSize(
           horizontal: false, vertical: true)

@@ -213,12 +213,14 @@ enum BackgroundControls {
     return controls.filter { kept.contains($0.id) }
   }
 
-  @MainActor static func press(id: String, on target: Surface, valid: () -> Bool) async throws
+  @MainActor static func press(
+    id: String, on target: Surface, starting: () -> Void = {}, valid: () -> Bool
+  ) async throws
     -> UInt64
   {
     try Task.checkCancellation()
     guard valid(), allowed, let front = Surface.front(), front != target else {
-      throw Failure("View changed before dispatch")
+      throw Failure("Background control unavailable")
     }
     let lookup = Task.detached(priority: .userInitiated) { () -> (Control, TimeInterval)? in
       let matches = visible(target).filter { $0.id == id }
@@ -233,14 +235,17 @@ enum BackgroundControls {
       lookup.cancel()
     }
     try Task.checkCancellation()
-    guard let (control, checkedAt) = result else { throw Failure("View changed before dispatch") }
+    guard let (control, checkedAt) = result else { throw Failure("Background control unavailable") }
     return try pressOnce(
       checkedAt: checkedAt,
       valid: {
-        WindowDirectory.resolve(WindowDirectory.key(target)) == target
-          && Surface.front() == front && allowed && valid()
+        guard let current = Surface.front(), current != target else { return false }
+        return WindowDirectory.resolve(WindowDirectory.key(target)) == target && allowed && valid()
       },
-      perform: { AXUIElementPerformAction(control.element, kAXPressAction as CFString) == .success }
+      perform: {
+        starting()
+        return AXUIElementPerformAction(control.element, kAXPressAction as CFString) == .success
+      }
     )
   }
 
@@ -249,7 +254,7 @@ enum BackgroundControls {
   {
     try Task.checkCancellation()
     guard valid(), (0...0.15).contains(ProcessInfo.processInfo.systemUptime - checkedAt)
-    else { throw Failure("View changed before dispatch") }
+    else { throw Failure("Background control unavailable") }
     try Task.checkCancellation()
     let started = HostClock.nowNS
     guard perform() else { throw Failure("Control activation unconfirmed") }

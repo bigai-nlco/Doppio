@@ -1,0 +1,479 @@
+"""Offline desktop replays. No live providers, capture or host input."""
+
+import asyncio
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from pydantic import ValidationError
+
+from doppio.adapters.desktop import NativeDesktop
+from doppio.domain.actions import Plan
+from doppio.domain.decisions import Rejected, UnverifiedReaction, ViewNotPosted
+from doppio.domain.events import Controls, Receipt
+from doppio.runtime import Session
+from tests.test_backend import config, plan
+from tests.test_window_routing import WINDOWS, A, B, C, frame
+
+BUTTON = dict(id="c" * 16, role="AXButton", label="Next")
+COVERED = dict(BUTTON, id="d" * 16)
+OTHER_FRONT = (
+    WINDOWS[1].model_copy(update={"front": True}),
+    WINDOWS[0].model_copy(update={"front": False}),
+)
+
+
+class RepaintTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.emitted = []
+        self.outcome = dict(result="ok")
+
+        def acknowledge(event, **fields):
+            self.emitted.append(fields)
+            self.desktop.receive(Receipt(event="receipt", epoch=1, id=fields["id"], **self.outcome))
+
+        self.desktop = NativeDesktop(acknowledge, Mock(), Mock(), lambda: True)
+
+    def labels(self, seq, *items):
+        self.desktop.labels(
+            Controls(event="controls", epoch=1, window="window-" + A, seq=seq, items=list(items))
+        )
+
+    async def test_unchanged_named_target_survives_unrelated_animation(self):
+        for op in ("press", "fill"):
+            with self.subTest(op=op):
+                item = BUTTON if op == "press" else dict(BUTTON, role="AXEmptyField")
+                start = 1 if op == "press" else 3
+                self.desktop.observe(frame(start))
+                self.labels(start, item)
+                reviewed = self.desktop.frame
+                self.desktop.observe(frame(start + 1))
+                self.labels(start + 1, item)
+                action = (
+                    dict(op="press", id=item["id"])
+                    if op == "press"
+                    else dict(op="fill", fields=[dict(id=item["id"], text="x")])
+                )
+                with patch("doppio.adapters.desktop._TYPING_SETTLE_SECONDS", 0):
+                    await self.desktop.dispatch(action, reviewed, routine=True)
+        self.assertEqual([e["seq"] for e in self.emitted], [2, 4])
+
+    async def test_scan_after_repaint_can_finish_the_review_without_another_image(self):
+        self.desktop.observe(frame(1))
+        self.labels(1, BUTTON)
+        original = self.desktop.frame
+        self.desktop.observe(frame(2))
+        pending = asyncio.create_task(
+            self.desktop.dispatch(dict(op="press", id=BUTTON["id"]), original, routine=True)
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(self.emitted)
+        self.labels(2, BUTTON)
+        await asyncio.wait_for(pending, 0.2)
+        self.assertEqual(len(self.emitted), 1)
+
+    async def test_changed_disabled_ambiguous_and_modal_controls_do_not_rebind(self):
+        self.desktop.observe(frame(1))
+        self.labels(1, BUTTON)
+        first = self.desktop.frame
+        for seq, items in enumerate(
+            (
+                [COVERED],
+                [dict(BUTTON, enabled=False)],
+                [dict(BUTTON, modal=True)],
+                [dict(BUTTON, label="Other")],
+                [BUTTON, COVERED],
+                [BUTTON, BUTTON],
+                [dict(BUTTON, role="AXLink")],
+                [],
+            ),
+            start=2,
+        ):
+            with self.subTest(seq=seq), patch("doppio.adapters.desktop._TYPING_SETTLE_SECONDS", 0):
+                self.desktop.observe(frame(seq))
+                self.labels(seq, *items)
+                with self.assertRaises(ViewNotPosted):
+                    await self.desktop.dispatch(dict(op="press", id=BUTTON["id"]), first, routine=True)
+        self.assertFalse(self.emitted)
+
+    async def test_partial_and_unknown_delivery_are_never_preflight(self):
+        self.desktop.observe(frame(1))
+        for delivery in ("started", "unknown"):
+            self.outcome = dict(result="Input refused", reason="foreground", delivery=delivery)
+            with self.assertRaises(UnverifiedReaction):
+                await self.desktop.dispatch(dict(op="key", key="tab"), self.desktop.frame, routine=True)
+        self.assertEqual(len(self.emitted), 2)
+
+    async def test_old_generic_field_error_is_not_evidence_of_zero_input(self):
+        self.desktop.observe(frame(1).model_copy(update=dict(app="com.google.Chrome")))
+        self.outcome = dict(result="View changed before dispatch")
+        with self.assertRaises(Rejected) as error:
+            await self.desktop.dispatch(
+                dict(op="insert", id=A, text="x"), self.desktop.frame, routine=True
+            )
+        self.assertNotIsInstance(error.exception, ViewNotPosted)
+
+    def test_refusal_fields_must_agree(self):
+        refusal = dict(
+            event="receipt",
+            id="proposal",
+            epoch=1,
+            result="Input refused",
+            reason="foreground",
+            delivery="none",
+        )
+        for change in (
+            dict(reason=None),
+            dict(delivery=None),
+            dict(posted_at_ns=9),
+            dict(focus_verified=True),
+            dict(completed_fields=1),
+            dict(result="ok"),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValidationError):
+                Receipt.model_validate(refusal | change)
+
+    async def test_partial_form_reports_the_verified_count_and_stops(self):
+        self.desktop.observe(frame(1))
+        self.outcome = dict(
+            result="Input refused", reason="interrupted", delivery="started", completed_fields=1
+        )
+        with self.assertRaisesRegex(Rejected, "Verified 1 of 2 fields"):
+            await self.desktop.dispatch(
+                dict(op="fill", fields=[dict(id=A, text="x"), dict(id=B, text="y")]),
+                self.desktop.frame,
+                routine=True,
+            )
+        self.assertEqual(len(self.emitted), 1)
+
+    def test_transition_cannot_bridge_an_unrelated_binding_or_turn(self):
+        self.desktop.observe(frame(1))
+        first = self.desktop.frame
+        self.desktop.observe(
+            frame(2, A, foreground=False, windows=OTHER_FRONT).model_copy(
+                update=dict(rebound_from=A, binding_turn=7)
+            )
+        )
+        self.assertTrue(self.desktop.frame.rebound(first, 7))
+        self.assertFalse(self.desktop.frame.rebound(first, 8))
+        self.desktop.observe(frame(3, B, windows=OTHER_FRONT))
+        self.desktop.observe(frame(4, A, foreground=False, windows=OTHER_FRONT))
+        self.assertFalse(self.desktop.frame.rebound(first, 7))
+
+    async def test_named_insertion_keeps_the_snapshot_with_the_original_caret(self):
+        for seq in (1, 2):
+            self.desktop.observe(frame(seq).model_copy(update=dict(app="com.google.Chrome")))
+            self.labels(seq, dict(BUTTON, role="AXInsertField"))
+            if seq == 1:
+                first = self.desktop.frame
+        await self.desktop.dispatch(dict(op="insert", id=BUTTON["id"], text="x"), first, routine=True)
+        self.assertEqual([e["seq"] for e in self.emitted], [1])
+
+
+class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.models = AsyncMock()
+        self.models.config = config()
+        self.models.metric = Mock()
+        self.models.ask.return_value = dict(
+            intent="command", routing="general", window="w0", visibility="prefer"
+        )
+
+        def select(p, *_):
+            p._routine = p.alternatives[0]
+            return p._routine
+
+        self.models.select.side_effect = select
+        self.events = []
+        self.session = Session(self.models, self.events.append)
+        self.addAsyncCleanup(self.session.close)
+        self.send("control", mode="start", control=True, continuous=True, apps=["preview"])
+        self.observe(1, True, BUTTON)
+
+    def send(self, event, **fields):
+        self.session.accept(dict(event=event, epoch=1, **fields))
+
+    def observe(self, seq, front, *items):
+        view = frame(seq, A, foreground=front, windows=WINDOWS if front else OTHER_FRONT)
+        if (
+            self.session.frame
+            and self.session.frame.foreground != front
+            and not front
+            and "work" in self.session.jobs
+        ):
+            view = view.model_copy(update=dict(rebound_from=A, binding_turn=self.session.turn))
+        self.session.accept(view)
+        self.send("controls", seq=seq, window="window-" + A, items=list(items))
+
+    def emitted(self, event):
+        return [e for e in self.events if e["event"] == event]
+
+    async def drain(self):
+        for _ in range(25):
+            await asyncio.sleep(0)
+
+    async def test_shared_mac_focus_switch_during_plan_uses_new_background_control(self):
+        def reason(state, image, **kwargs):
+            if self.models.reason.await_count == 1:
+                self.observe(2, False, COVERED)
+                return plan("press", id=BUTTON["id"])
+            return plan("press", id=COVERED["id"])
+
+        self.models.reason.side_effect = reason
+        self.send("say", text="Advance one page")
+        await self.drain()
+        self.assertEqual([a["action"]["id"] for a in self.emitted("action")], [COVERED["id"]])
+        self.assertFalse(self.emitted("target_window"))
+        self.assertTrue(self.models.reason.await_args.args[0]["background"])
+        self.send("receipt", id=self.emitted("action")[0]["id"], result="ok")
+        await self.drain()
+        self.assertFalse(self.emitted("error"))
+        self.assertEqual(len(self.session.history), 1)
+
+    async def test_handoff_raises_covered_target_then_reviews_fresh_pixels(self):
+        self.models.ask.return_value["visibility"] = "present"
+
+        def reason(state, image, **kwargs):
+            if self.models.reason.await_count == 1:
+                self.observe(2, False)
+            return plan("key", key="tab")
+
+        self.models.reason.side_effect = reason
+        self.session.submit("Advance to the next field", "speech")
+        await self.drain()
+        self.assertEqual([w["key"] for w in self.emitted("target_window")], [A])
+        switch = self.emitted("target_window")[0]
+        self.assertTrue(switch["present"])
+        self.assertFalse(self.emitted("action"))
+        self.send("receipt", id=switch["id"], result="ok")
+        await self.drain()
+        self.assertFalse(self.emitted("action"))
+        self.observe(3, True)
+        await self.drain()
+        self.assertEqual([a["seq"] for a in self.emitted("action")], [3])
+        self.assertEqual(self.models.reason.await_args.args[1], "image-3")
+        self.send("receipt", id=self.emitted("action")[0]["id"], result="ok")
+        await self.drain()
+        self.assertFalse(self.emitted("error"))
+
+    async def test_switch_while_selecting_discards_the_coordinate_and_uses_a_covered_button(self):
+        original = self.models.select.side_effect
+
+        def select(p, *args):
+            if self.models.select.await_count == 1:
+                self.observe(2, False, COVERED)
+            return original(p, *args)
+
+        self.models.select.side_effect = select
+        self.models.reason.side_effect = [plan("click", x=0.3, y=0.4), plan("press", id=COVERED["id"])]
+        self.send("say", text="Advance one page")
+        await self.drain()
+        self.assertEqual(
+            [e["action"] for e in self.emitted("action")], [dict(op="press", id=COVERED["id"])]
+        )
+        self.assertEqual(self.models.select.await_count, 2)
+        self.assertFalse(self.emitted("target_window"))
+
+    async def test_covered_lookup_failure_before_axpress_can_present_once_image_first(self):
+        self.observe(2, False, COVERED)
+        self.models.ask.return_value.update(window="w1")
+        self.models.reason.side_effect = [
+            plan("press", id=COVERED["id"]),
+            plan("press", id=BUTTON["id"]),
+        ]
+        self.send("say", text="Advance one page")
+        await self.drain()
+        (first,) = self.emitted("action")
+        self.send(
+            "receipt", id=first["id"], result="Input refused", reason="background", delivery="none"
+        )
+        await self.drain()
+        (switch,) = self.emitted("target_window")
+        self.assertTrue(switch["present"])
+        self.observe(3, True, BUTTON)
+        await self.drain()
+        self.assertEqual(len(self.emitted("action")), 1)
+        self.send("receipt", id=switch["id"], result="ok")
+        await self.drain()
+        first, second = self.emitted("action")
+        self.assertEqual(second["action"]["id"], BUTTON["id"])
+        self.assertNotEqual(first["id"], second["id"])
+        self.send("receipt", id=second["id"], result="ok")
+        await self.drain()
+        self.assertEqual(len(self.session.history), 1)
+        self.assertEqual(len(self.emitted("target_window")), 1)
+
+    async def test_unknown_press_after_handoff_never_falls_back_to_a_click(self):
+        self.observe(2, False, COVERED)
+        self.models.ask.return_value.update(window="w1")
+        ask = Plan.model_validate({"alternatives": [{"op": "ask"}], "say": "Did the page advance?"})
+        self.models.reason.side_effect = [plan("press", id=COVERED["id"]), ask]
+        self.send("say", text="Advance one page")
+        await self.drain()
+        (first,) = self.emitted("action")
+        self.send(
+            "receipt", id=first["id"], result="Input refused", reason="interrupted", delivery="unknown"
+        )
+        self.send(
+            "receipt", id=first["id"], result="Input refused", reason="background", delivery="none"
+        )
+        await self.drain()
+        self.assertEqual(len(self.emitted("action")), 1)
+        self.assertFalse(self.emitted("target_window"))
+        self.assertEqual(self.models.reason.await_args.args[0]["verification"], "unconfirmed_input")
+
+    async def test_explicit_background_never_presents_after_lookup_failure(self):
+        self.observe(2, False, COVERED)
+        self.models.ask.return_value.update(window="w1", visibility="inspect")
+        self.models.reason.return_value = plan("press", id=COVERED["id"])
+        self.send("say", text="Advance without switching windows")
+        await self.drain()
+        (first,) = self.emitted("action")
+        self.send(
+            "receipt", id=first["id"], result="Input refused", reason="background", delivery="none"
+        )
+        await self.drain()
+        self.assertFalse(self.emitted("target_window"))
+        self.assertEqual(len(self.emitted("action")), 1)
+        self.assertIn("background", self.emitted("error")[-1]["message"])
+
+    async def test_preflight_precedes_transition_and_takeover_cancels_the_raise(self):
+        self.models.ask.return_value.update(visibility="present")
+        self.models.reason.return_value = plan("key", key="tab")
+        self.send("say", text="Go to the next field")
+        await self.drain()
+        (first,) = self.emitted("action")
+        self.send(
+            "receipt", id=first["id"], result="Input refused", reason="foreground", delivery="none"
+        )
+        await self.drain()
+        self.assertFalse(self.emitted("target_window"))
+        self.observe(2, False)
+        await self.drain()
+        (switch,) = self.emitted("target_window")
+        self.send("takeover", serial=2)
+        self.send("receipt", id=switch["id"], result="ok")
+        self.observe(3, True)
+        await self.drain()
+        self.assertEqual(len(self.emitted("action")), 1)
+        self.assertEqual(self.models.reason.await_count, 1)
+
+    async def test_continued_activity_yields_without_repeated_activation(self):
+        self.observe(2, False)
+        self.models.ask.return_value.update(window="w1")
+        self.send("say", text="Advance one page")
+        await self.drain()
+        (switch,) = self.emitted("target_window")
+        self.send("receipt", id=switch["id"], result="User active")
+        await self.drain()
+        self.assertEqual(len(self.emitted("target_window")), 1)
+        self.assertFalse(self.emitted("action"))
+        self.models.reason.assert_not_called()
+        self.assertIn("other app", self.emitted("error")[-1]["message"])
+
+    async def test_refused_write_does_not_consume_the_write_or_loop(self):
+        self.models.reason.side_effect = [plan("type", text="x"), plan("type", text="x")]
+        self.send("say", text="Type one letter")
+        await self.drain()
+        for seq in (2, 3):
+            self.assertEqual(len(self.emitted("action")), seq - 1)
+            self.observe(seq, True)
+            self.send(
+                "receipt",
+                id=self.emitted("action")[-1]["id"],
+                result="Input refused",
+                reason="repaint",
+                delivery="none",
+            )
+            await self.drain()
+        self.assertEqual(len(self.emitted("action")), 2)
+        self.assertFalse(self.session.history)
+        self.assertEqual(self.models.reason.await_count, 2)
+        self.assertIn("changed again", self.emitted("error")[-1]["message"])
+
+    async def test_native_geometry_transition_requires_the_original_window_and_turn(self):
+        def reason(*args, **kwargs):
+            if self.models.reason.await_count == 1:
+                windows = (WINDOWS[0].model_copy(update=dict(key=C)), WINDOWS[1])
+                self.session.accept(
+                    frame(2, C, windows=windows).model_copy(
+                        update=dict(rebound_from=A, binding_turn=self.session.turn)
+                    )
+                )
+                self.send("controls", window="window-" + C, seq=2, items=[])
+            return plan("key", key="tab")
+
+        self.models.reason.side_effect = reason
+        self.send("say", text="Go to next field")
+        await self.drain()
+        self.assertEqual([a["window"] for a in self.emitted("action")], ["window-" + C])
+        self.assertEqual(self.session.state.task_window, C)
+
+    async def test_replacement_window_never_inherits_the_task(self):
+        def reason(*args, **kwargs):
+            self.session.accept(frame(2, B, windows=OTHER_FRONT))
+            return plan("key", key="tab")
+
+        self.models.reason.side_effect = reason
+        self.send("say", text="Go to next field")
+        await self.drain()
+        self.assertFalse(self.emitted("target_window"))
+        self.assertFalse(self.emitted("action"))
+
+    async def test_local_repaint_replans_coordinates_without_sending_the_old_point(self):
+        def reason(*args, **kwargs):
+            if self.models.reason.await_count == 1:
+                self.observe(2, True)
+                return plan("click", x=0.1, y=0.2)
+            return plan("click", x=0.7, y=0.8)
+
+        self.models.reason.side_effect = reason
+        with patch("doppio.adapters.desktop._TYPING_SETTLE_SECONDS", 0):
+            self.send("say", text="Click the arrow")
+            await self.drain()
+        self.assertEqual([(a["seq"], a["action"]["x"]) for a in self.emitted("action")], [(2, 0.7)])
+        self.assertEqual(self.models.select.await_count, 2)
+
+    async def test_focus_switch_during_intent_evaluation_keeps_the_selected_window(self):
+        def choose(*args):
+            self.observe(2, False, COVERED)
+            return dict(intent="command", routing="general", window="w0", visibility="prefer")
+
+        self.models.ask.side_effect = choose
+        self.models.reason.return_value = plan("press", id=COVERED["id"])
+        self.send("say", text="Advance one page")
+        await self.drain()
+        self.assertEqual([a["seq"] for a in self.emitted("action")], [2])
+        self.assertFalse(self.emitted("target_window"))
+
+    async def test_focus_loss_while_waiting_for_exact_pixels_uses_the_new_binding(self):
+        self.models.ask.return_value.update(visibility="present")
+
+        def reason(*args, **kwargs):
+            self.observe(2, True)
+            return plan("key", key="tab")
+
+        self.models.reason.side_effect = reason
+        self.send("say", text="Go to the next field")
+        await self.drain()
+        self.assertFalse(self.emitted("action"))
+        self.observe(3, False)
+        await self.drain()
+        self.assertEqual([e["key"] for e in self.emitted("target_window")], [A])
+        self.assertFalse(self.emitted("action"))
+
+    async def test_old_heartbeat_cannot_satisfy_a_native_focus_refusal(self):
+        self.models.ask.return_value.update(visibility="present")
+        self.models.reason.return_value = plan("key", key="tab")
+        self.send("say", text="Go to the next field")
+        await self.drain()
+        (first,) = self.emitted("action")
+        self.session.accept(frame(2).model_copy(update=dict(image="")))
+        self.send(
+            "receipt", id=first["id"], result="Input refused", reason="foreground", delivery="none"
+        )
+        await self.drain()
+        self.assertEqual(self.models.reason.await_count, 1)
+        self.observe(3, False)
+        await self.drain()
+        self.assertEqual([e["key"] for e in self.emitted("target_window")], [A])
+        self.assertEqual(len(self.emitted("action")), 1)

@@ -169,6 +169,8 @@ struct Snapshot {
   var foreground = true
   var windows: [WindowCandidate] = []
   var desktopUnavailable = false
+  var transition: (previous: String, turn: Int)?
+  var caret: FieldWriter.Caret?
 
   var badge: String {
     if surface.isDesktop { return desktopUnavailable ? "Desktop · No image" : "Desktop" }
@@ -200,6 +202,10 @@ struct Snapshot {
     } else {
       value["target"] = WindowDirectory.key(surface)
       value["windows"] = windows.map(\.message)
+      if let transition, !image.isEmpty {
+        value["rebound_from"] = transition.previous
+        value["binding_turn"] = transition.turn
+      }
     }
     // Empty bytes reference the previously published image and its original display time.
     if !image.isEmpty, let capturedAtNS { value["captured_at_ns"] = capturedAtNS }
@@ -247,9 +253,17 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   // current can already include an image waiting for the previous pipe ACK.
   // A control sample must only refer to a sequence the service has received.
   var published: Snapshot? { snapshots[seq] }
+
+  func recordCaret(_ caret: FieldWriter.Caret?, for snapshot: Snapshot) {
+    guard published?.seq == snapshot.seq, snapshot.foreground else { return }
+    snapshots[snapshot.seq]?.caret = caret
+  }
   var publish: (Snapshot, Data) -> Void = { _, _ in }
   var lost: (String) -> Void = { _ in }
   var willChange: (Surface) -> Void = { _ in }
+  var preserveTask: (Snapshot) -> Int? = { _ in nil }
+  private var transition: (previous: String, turn: Int)?
+  var taskSurface: Surface? { current?.surface ?? (transition == nil ? nil : surface) }
 
   func initialSurface() -> Surface? {
     guard !IsSecureEventInputEnabled(), DesktopAccess.current().complete else { return nil }
@@ -344,6 +358,16 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     if selection != nil && !protected { return }
     let front = protected ? nil : Surface.front(allowDesktop: !background)
     if let front, !front.isDesktop { refreshDirectory(front, now: now) }
+    if !switching, let front, let published, let surface,
+      let task = WindowFollow.taskWindow(
+        current: surface, front: front, directory: directory, background: background),
+      let turn = preserveTask(published)
+    {
+      scope = task.app
+      follow(task, background: task != front)
+      transition = (WindowDirectory.key(surface), turn)
+      return
+    }
     switch WindowFollow.route(
       current: surface, front: front, protected: protected,
       expected: switching ? scope : nil, waiting: now < deadline,
@@ -633,7 +657,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       surface: surface, digest: latest.digest, time: ProcessInfo.processInfo.systemUptime,
       seq: seq + 1,
       capturedAtNS: HostClock.captureNS(latest.displayTicks, now: now),
-      foreground: !background, windows: advertised)
+      foreground: !background, windows: advertised, transition: transition)
     let ticket = serial
     if samples.deferIfEarly(
       now: now,
@@ -650,14 +674,17 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     emit(snap, image: latest.image)
   }
 
-  private func emit(_ snap: Snapshot, image: Data) {
+  func emit(_ snap: Snapshot, image: Data) {
     firstWindowFrameDeadline = nil
     current = snap
     guard pending == nil else { return }
+    let priorCaret = publishedDigest == snap.digest ? published?.caret : nil
     seq += 1
     pending = seq
     lastPublish = snap.time
     snapshots[seq] = snap
+    snapshots[seq]?.caret = priorCaret
+    transition = nil
     snapshots.removeValue(forKey: seq - 300)
     let payload = publishedDigest == snap.digest ? Data() : image
     publishedDigest = snap.digest
@@ -671,6 +698,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   private func detach() {
+    transition = nil
     serial += 1
     firstWindowFrameDeadline = nil
     desktopCapture = nil

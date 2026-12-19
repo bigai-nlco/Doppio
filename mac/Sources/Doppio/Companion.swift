@@ -88,6 +88,7 @@ import SwiftUI
   var draw: ([Message], CGRect?) -> Void = { _, _ in }
   var toggle: () -> Void = {}
   var releaseCommandFocus: () -> Bool = { true }
+  var uncover: ([CGPoint]) -> Void = { _ in }
   var openSettings: (SettingsTab) -> Void = { _ in }
   var closeSettings: () -> Void = {}
   var openPermissions: (() -> Void)?
@@ -100,6 +101,9 @@ import SwiftUI
   private let audio: Audio
   private let capture: Capture
   private var targeting: Task<Void, Never>?
+  private var presenting: Surface?
+  private var sharedActivity = SharedActivity()
+  @Published private(set) var waitingToPresent = false
   private lazy var gate = Gate(capture)
   private var epoch = 0
   private var turn = 0
@@ -173,17 +177,26 @@ import SwiftUI
       return self.activity.available
     }
     gate.automaticScroll = { [weak self] in self?.automaticScroll == true }
+    gate.uncover = { [weak self] points in self?.uncover(points) }
     gate.assisted = { [weak self] in self?.assisted == true }
     gate.onReceipt = { [weak self] receipt in
       guard let self else { return }
       if let start = self.approvedAt { self.timing("approved_ms", since: start) }
       self.approvedAt = nil
       self.bridge.send(receipt.message(epoch: self.epoch))
-      if receipt.result != "ok" { self.status = receipt.result }
+      if receipt.result != "ok" && receipt.refusal == nil { self.status = receipt.result }
       if receipt.info.contains("delivery unknown") { self.reply = receipt.info }
     }
     gate.fail = { [weak self] why in self?.pause(why) }
     capture.lost = { [weak self] why in self?.pause(why) }
+    capture.preserveTask = { [weak self] frame in
+      guard let self, self.taskActive, self.targeting == nil else { return nil }
+      self.gate.rebind(from: frame)
+      self.clearWindowMarks()
+      self.frameReady = false
+      self.lastRead = 0
+      return self.turn
+    }
     capture.willChange = { [weak self] target in
       guard let self, self.active, self.share else { return }
       self.cancelTargeting()
@@ -236,6 +249,7 @@ import SwiftUI
             {
               self.gate.recordTimeline(timeline, frame: end)
             }
+            self.capture.recordCaret(snap.digest == end.digest ? observation?.caret : nil, for: end)
             self.bridge.send(message)
           }
         }
@@ -302,6 +316,15 @@ import SwiftUI
     start(closePreferences: false)
   }
 
+  private var taskActive: Bool {
+    control && activity.available && awaitingTakeover == nil && !hold
+      && request?.epoch == epoch && request?.turn == turn && review == nil && gate.canRebind
+  }
+
+  private var mayPresent: Bool {
+    sharedActivity.quiet(at: uptime, held: InputEvidence.held)
+  }
+
   private func input(_ event: NSEvent, local: Bool) {
     if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == Input.tag { return }
     if event.type == .keyDown && !event.isARepeat {
@@ -327,22 +350,29 @@ import SwiftUI
     if !local && active && (event.type != .mouseMoved || gate.takeover) {
       if event.type != .mouseMoved { gate.forgetInsertion() }
       let escape = event.type == .keyDown && event.keyCode == 53
-      if !escape && targeting == nil && !proactive, let current = capture.current,
-        !current.foreground, let front = Surface.front(), front != current.surface,
-        !IsSecureEventInputEnabled(), annotationWindow == nil,
-        event.type == .keyDown || event.type == .mouseMoved
-          || (event.cgEvent.map {
-            front.bounds.contains($0.location) && !current.surface.bounds.contains($0.location)
-          } == true)
+      if !escape && !IsSecureEventInputEnabled() && annotationWindow == nil,
+        taskActive || (capture.current?.foreground == false && !proactive),
+        let target = presenting ?? capture.taskSurface, let front = Surface.front()
       {
-        // Input in an unrelated window cannot move the task or affect its target.
-        return
+        if event.type == .mouseMoved { return }
+        let recipient = event.cgEvent.flatMap {
+          pid_t(exactly: $0.getIntegerValueField(.eventTargetUnixProcessID))
+        }
+        if SharedActivity.elsewhere(
+          target: target, front: front, recipient: recipient,
+          point: event.type == .keyDown ? nil : event.cgEvent?.location,
+          windows: WindowDirectory.list())
+        {
+          sharedActivity.note(at: uptime)
+          return
+        }
       }
       if !proactive && !IsSecureEventInputEnabled()
         && Surface.front(allowDesktop: true) != nil
         && (event.type != .keyDown || event.keyCode != 53)
       {
-        if annotationWindow == nil && !busy && targeting == nil && !hold && !performing
+        if !taskActive && annotationWindow == nil && !busy && targeting == nil && !hold
+          && !performing
           && review == nil && !gate.takeover && !audio.playbackPending && reply.isEmpty
           && queuedDraft == nil
         {
@@ -765,6 +795,13 @@ import SwiftUI
   private func cancelTargeting() {
     targeting?.cancel()
     targeting = nil
+    presenting = nil
+    waitingToPresent = false
+  }
+
+  func continuePresentation() {
+    guard waitingToPresent, targeting != nil, taskActive else { return }
+    sharedActivity = SharedActivity()
   }
 
   private func targetWindow(_ msg: Message) {
@@ -784,14 +821,34 @@ import SwiftUI
     }
     let session = epoch
     let request = turn
+    presenting = present ? WindowDirectory.resolve(key) : nil
     clearWindowMarks()
     gate.revoke()
     targeting = Task {
-      defer { if !Task.isCancelled { targeting = nil } }
+      defer {
+        if !Task.isCancelled {
+          targeting = nil
+          presenting = nil
+          waitingToPresent = false
+        }
+      }
       do {
+        if present {
+          let deadline = uptime + 2
+          while !mayPresent {
+            try Task.checkCancellation()
+            waitingToPresent = true
+            if uptime >= deadline {
+              acknowledge("User active")
+              return
+            }
+            try await Task.sleep(for: .milliseconds(40))
+          }
+          waitingToPresent = false
+        }
         try await capture.select(key: key, present: present, from: origin) {
           self.active && self.epoch == session && self.turn == request && !self.hold
-            && self.awaitingTakeover == nil && !Task.isCancelled
+            && self.awaitingTakeover == nil && !Task.isCancelled && (!present || self.mayPresent)
         }
         if !Task.isCancelled {
           frameReady = false
@@ -885,6 +942,7 @@ import SwiftUI
     guard version == turn, !hold, awaitingTakeover == nil else { return }
     switch event {
     case .release:
+      cancelTargeting()
       gate.revoke()
       performing = false
       busy = false
@@ -902,6 +960,7 @@ import SwiftUI
       answeringByVoice = review.id
       audio.silence()
     case .idle:
+      cancelTargeting()
       request = nil
       answeringByVoice = nil
       busy = false

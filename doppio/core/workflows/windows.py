@@ -1,10 +1,12 @@
 """Resolve the subject of one committed turn without granting desktop input."""
 
+import asyncio
+import time
 from dataclasses import dataclass
 
 from ...domain.capabilities import EDITOR_KEYS
 from ...domain.context import Frame
-from ...domain.decisions import MissingTarget, question
+from ...domain.decisions import MissingTarget, Rejected, question
 from ...domain.events import WindowEntry
 from .context import Work
 
@@ -73,9 +75,14 @@ class WindowRoute:
         questions["visibility"] = question(
             "How should the requested window be used? Teaching, pointing, drawing on an app, "
             "showing the window, typing, pointer gestures and keyboard interaction require it "
-            "in front. Reading, analysis and a simple named button can stay in the background. "
-            "Never move focus for chat, launching elsewhere or a request to stay in background.",
-            {"inspect": "Keep focus unchanged", "present": "Show the exact target to the user"},
+            "in front. Prefer background for a simple named button. Choose inspect for reading, "
+            "analysis, chat, launching elsewhere or any explicit request to stay in the background. "
+            "Decide even if the window is currently in front.",
+            {
+                "inspect": "Keep focus unchanged",
+                "prefer": "Try a background button first, show if needed",
+                "present": "Show the exact target to the user",
+            },
         )
         if len({e.name for e in self.entries}) < len(self.entries):
             questions["distinction"] = question(
@@ -118,9 +125,26 @@ class WindowRoute:
             return intent
         work.ui.check_current()
         current = work.desktop.frame
-        if not self.frame.same_surface(current):
-            raise MissingTarget("The task window changed.")
         by_name = {f"w{i}": e for i, e in enumerate(self.entries)}
+        if not self.frame.same_surface(current):
+            chosen = by_name.get(self.choice)
+            if (
+                not current
+                or not chosen
+                or chosen.key != self.frame.target
+                or not current.rebound(self.frame, work.ui.turn)
+                or not work.settings.control
+                or time.monotonic() - self.frame.received >= 12
+                or sum(e.name == chosen.name for e in self.entries) != 1
+                or sum(
+                    e.key == current.target and e.name == chosen.name and e.front == current.foreground
+                    for e in work.desktop.windows
+                )
+                != 1
+            ):
+                raise MissingTarget("The task window changed.")
+            work.state.task_window = current.target
+            return "command"
         if self.choice == "none":
             if current.foreground:
                 return intent
@@ -149,6 +173,11 @@ class WindowRoute:
         if entry.key != current.target or show:
             current = await work.desktop.target_window(entry.key, present=show)
             work.ui.check_current()
+            if show:
+                await work.desktop.visible_controls()
+                work.ui.check_current()
+                if not current.same_surface(work.desktop.frame):
+                    raise MissingTarget("The presented window changed during discovery.")
             work.state.delegation = ""
             work.state.destination = ""
             work.state.marks.clear()
@@ -159,3 +188,83 @@ class WindowRoute:
             if not current.foreground or show:
                 return "command"
         return intent
+
+
+@dataclass(slots=True)
+class InputRecovery:
+    """One new review per unissued step. Never carry an old action across a switch."""
+
+    deadline: float | None = None
+
+    def check(self) -> None:
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise Rejected("The task window did not become ready in time.")
+
+    async def refresh(
+        self, work: Work, before: Frame, *, reason: str = "", until: float | None = None
+    ) -> Frame:
+        work.ui.check_current()
+        if self.deadline is not None:
+            raise Rejected("The task window changed again. Please check the target.")
+        started = time.monotonic()
+        self.deadline = min(before.received + 12, until or float("inf"))
+        self.check()
+        try:
+            async with asyncio.timeout(self.deadline - started):
+                current = work.desktop.frame
+                # The native gate can see focus loss before the next frame is published.
+                if reason == "foreground" and before.same_surface(current):
+                    # Even a newer heartbeat may have been in the pipe before the refusal.
+                    current = await work.desktop.next_frame(current.seq)
+                elif (
+                    reason in {"foreground", "repaint", "obscured", "held"}
+                    and current
+                    and current.seq <= before.seq
+                ):
+                    current = await work.desktop.next_frame(before.seq)
+                if (
+                    not current
+                    or not current.image
+                    or not (
+                        (before.same_surface(current) and current.surface_seq <= before.seq)
+                        or current.rebound(before, work.ui.turn)
+                    )
+                ):
+                    raise Rejected("The requested task window changed.")
+                if not current.foreground and work.visibility == "prefer" and reason != "background":
+                    await work.desktop.visible_controls()
+                work.ui.check_current()
+                if not current.same_surface(work.desktop.frame):
+                    raise Rejected("The task window changed during recovery.")
+                route = "refresh" if current.foreground else "background"
+                if not current.foreground and (
+                    work.visibility == "present"
+                    or work.visibility == "prefer"
+                    and (
+                        reason == "background"
+                        or not any(c["role"] == "AXButton" for c in work.desktop.controls)
+                    )
+                ):
+                    if not current.target or not work.settings.control:
+                        raise MissingTarget("Bring the task window forward to continue.")
+                    route = "present"
+                    current = await work.desktop.target_window(current.target, present=True)
+                elif reason == "background" and not current.foreground:
+                    raise Rejected("This step needs the window in front. I left it in the background.")
+                work.ui.check_current()
+                await work.desktop.visible_controls()
+                work.ui.check_current()
+                if (
+                    not current.same_surface(work.desktop.frame)
+                    or work.desktop.frame.surface_seq > current.seq
+                ):
+                    raise Rejected("The task window changed again during recovery.")
+                work.desktop.metric("recovery_" + route, 1)
+                work.state.task_window = current.target
+                work.state.insertion = None
+                work.state.marks.clear()
+                return work.desktop.frame
+        except TimeoutError:
+            raise Rejected("The task window did not become ready in time.") from None
+        finally:
+            work.desktop.metric("recovery_ms", (time.monotonic() - started) * 1000)

@@ -1,0 +1,256 @@
+import AppKit
+import XCTest
+
+@testable import Doppio
+
+final class InputRecoveryTests: XCTestCase {
+  private let task = Surface(
+    app: "fixture", pid: 21, id: 8, bounds: CGRect(x: 0, y: 0, width: 500, height: 400))
+  private let other = Surface(
+    app: "second", pid: 22, id: 9, bounds: CGRect(x: 250, y: 0, width: 500, height: 400))
+
+  @MainActor func testCompanionRetainsOnlyTheCommittedTaskUntilIdleOrTakeover() throws {
+    for speech in [false, true] {
+      let suite = UUID().uuidString
+      let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let capture = IsolatedCapture()
+      let model = Companion(
+        defaults: defaults,
+        readDesktopAccess: { DesktopAccess(accessibility: true, screenRecording: true) },
+        capture: capture, activity: IsolatedActivity(), audio: IsolatedAudio())
+      model.bindSession()
+      model.ready = true
+      model.voice = false
+      model.start()
+      defer { model.stop() }
+      let snap = Snapshot(surface: task, digest: Data([1]), time: 0, seq: 17)
+      XCTAssertNil(capture.preserveTask(snap))
+      if !speech {
+        model.draft = "Next"
+        model.submit()
+      }
+      model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+      if speech {
+        model.receive(["event": "utterance", "epoch": 1, "turn": 1, "text": "Next"])
+      }
+      XCTAssertEqual(capture.preserveTask(snap), 1)
+      if speech {
+        model.takeControl()
+      } else {
+        model.receive(["event": "idle", "epoch": 1, "turn": 1])
+      }
+      XCTAssertNil(capture.preserveTask(snap))
+    }
+  }
+
+  func testRepaintingScansExposeOnlyControlsWithIndependentNativeChecks() throws {
+    let items: [Message] = [
+      ["id": "a", "role": "AXButton", "label": "Next"],
+      ["id": "b", "role": "AXInsertField", "label": "Body"],
+      ["id": "c", "role": "AXEmptyField", "label": "Name"],
+      ["id": "d", "role": "AXButton", "label": "Pause", "enabled": false],
+    ]
+    for front in [true, false] {
+      let start = Snapshot(surface: task, digest: Data([1]), time: 1, seq: 2, foreground: front)
+      let end = Snapshot(surface: task, digest: Data([2]), time: 1.2, seq: 3, foreground: front)
+      let scan = ControlScan(items: items, page: nil, drawing: true)
+      let body = try XCTUnwrap(scan.message(epoch: 1, from: start, through: end))
+      let controls = try XCTUnwrap(body["items"] as? [Message])
+      XCTAssertEqual(controls.compactMap { $0["id"] as? String }, front ? ["a", "c"] : ["a"])
+      XCTAssertNil(body["shortcut_scope"])
+    }
+  }
+
+  @MainActor func testCaretEvidenceIsLocalAndExpiresOnTheNextImage() {
+    let capture = Capture()
+    let original = Snapshot(surface: task, digest: Data([1]), time: 1, seq: 1)
+    capture.emit(original, image: original.digest)
+    let caret = FieldWriter.Caret(id: "a", offset: 3, length: 5)
+    capture.recordCaret(caret, for: original)
+    capture.ack(1)
+    let heartbeat = Snapshot(surface: task, digest: original.digest, time: 1.2, seq: 2)
+    capture.emit(heartbeat, image: original.digest)
+    XCTAssertEqual(capture.published?.caret, caret)
+    XCTAssertNil(capture.published?.message(epoch: 1, image: Data())["caret"])
+    capture.ack(2)
+    let changed = Snapshot(surface: task, digest: Data([2]), time: 1.4, seq: 3)
+    capture.emit(changed, image: changed.digest)
+    capture.recordCaret(caret, for: original)
+    XCTAssertNil(capture.published?.caret)
+    XCTAssertEqual(capture.snapshots[1]?.caret, caret)
+    capture.stop()
+  }
+
+  @MainActor func testPublishedFrameCanLagTheLocalFrameDuringAcknowledgement() throws {
+    let a = Snapshot(surface: task, digest: Data([1]), time: 1, seq: 1)
+    let b = Snapshot(surface: task, digest: Data([2]), time: 2, seq: 2)
+    for pending in [true, false] {
+      let capture = Capture()
+      capture.emit(a, image: a.digest)
+      if !pending { capture.ack(a.seq) }
+      capture.emit(b, image: b.digest)
+      XCTAssertEqual(capture.published?.seq, pending ? 1 : 2)
+      XCTAssertEqual(capture.current?.digest, b.digest)
+      XCTAssertFalse(InputEvidence.accepts(a, current: capture.current, resolved: false))
+      XCTAssertTrue(InputEvidence.accepts(a, current: capture.current, resolved: true))
+      if pending {
+        capture.ack(a.seq)
+        capture.emit(b, image: b.digest)
+        XCTAssertEqual(capture.published?.seq, 2)
+      }
+      capture.stop()
+    }
+  }
+
+  func testNamedTargetCannotTransferBetweenDocumentsOrVisibilityBindings() {
+    let a = Snapshot(surface: task, digest: Data([1]), time: 1, seq: 1)
+    for view in [
+      Snapshot(surface: other, digest: a.digest, time: 2, seq: 2),
+      Snapshot(surface: task, digest: a.digest, time: 2, seq: 2, foreground: false),
+      Snapshot(surface: task, digest: a.digest, time: 0, seq: 0),
+    ] {
+      XCTAssertFalse(InputEvidence.accepts(a, current: view, resolved: true))
+    }
+  }
+
+  func testActiveTaskStaysOnTheOriginalWindowAcrossCoverAndHandoff() {
+    let windows = [other, task]
+    XCTAssertEqual(
+      WindowFollow.taskWindow(current: task, front: other, directory: windows, background: false),
+      task)
+    XCTAssertNil(
+      WindowFollow.taskWindow(current: task, front: other, directory: windows, background: true))
+    XCTAssertEqual(
+      WindowFollow.taskWindow(current: task, front: task, directory: windows, background: true),
+      task)
+    XCTAssertNil(
+      WindowFollow.taskWindow(current: task, front: other, directory: [other], background: false))
+    let modal = Surface(app: task.app, pid: task.pid, id: 13, bounds: task.bounds)
+    XCTAssertNil(
+      WindowFollow.taskWindow(
+        current: task, front: modal, directory: [task, modal], background: false))
+    let moved = Surface(
+      app: task.app, pid: task.pid, id: task.id, bounds: task.bounds.offsetBy(dx: 20, dy: 40))
+    XCTAssertEqual(
+      WindowFollow.taskWindow(
+        current: task, front: moved, directory: [moved, other], background: false), moved)
+    XCTAssertNotEqual(WindowDirectory.key(task), WindowDirectory.key(moved))
+    XCTAssertNil(
+      WindowFollow.taskWindow(
+        current: task, front: moved, directory: [moved, task], background: false))
+  }
+
+  func testSharedActivityHandlesEitherOrderAndYieldsToAmbiguousInput() {
+    func elsewhere(_ front: Surface, _ pid: pid_t?, _ point: CGPoint? = nil) -> Bool {
+      SharedActivity.elsewhere(
+        target: task, front: front, recipient: pid, point: point, windows: [task, other])
+    }
+    for front in [task, other] {
+      XCTAssertTrue(elsewhere(front, other.pid, CGPoint(x: 320, y: 60)))
+      XCTAssertTrue(elsewhere(front, other.pid))
+      XCTAssertFalse(elsewhere(front, task.pid))
+      XCTAssertFalse(elsewhere(front, task.pid, CGPoint(x: 320, y: 60)))
+      XCTAssertFalse(elsewhere(front, nil, CGPoint(x: 320, y: 60)))
+      XCTAssertFalse(elsewhere(front, 12345))
+    }
+    XCTAssertTrue(elsewhere(other, nil, CGPoint(x: 570, y: 60)))
+    XCTAssertFalse(elsewhere(task, nil))
+  }
+
+  func testNoForegroundRaiseDuringActiveTypingOrDragAndNoDelayForIdleHandoff() {
+    var activity = SharedActivity()
+    XCTAssertTrue(activity.quiet(at: 1, held: false))
+    for tick in 0...30 {
+      let now = Double(tick) / 10 + 2
+      activity.note(at: now)
+      XCTAssertFalse(activity.quiet(at: now + 0.49, held: false))
+    }
+    XCTAssertFalse(activity.quiet(at: 5.5, held: true))
+    XCTAssertTrue(activity.quiet(at: 5.5, held: false))
+  }
+
+  @MainActor func testRetiredForegroundProposalReturnsOneNoEffectReceipt() {
+    let gate = Gate(Capture())
+    var receipts = [Message]()
+    gate.onReceipt = { receipts.append($0.message(epoch: 1)) }
+    gate.rebind(from: Snapshot(surface: task, digest: Data([1]), time: 0, seq: 3))
+    gate.propose([
+      "id": "late", "seq": 3, "window": task.identity, "action": ["op": "key", "key": "tab"],
+    ])
+    XCTAssertEqual(receipts.count, 1)
+    XCTAssertEqual(receipts.first?["reason"] as? String, "foreground")
+    XCTAssertEqual(receipts.first?["delivery"] as? String, "none")
+    XCTAssertNil(receipts.first?["posted_at_ns"])
+    XCTAssertFalse(gate.takeover)
+  }
+
+  @MainActor func testCoveredPressChangesOnlyTheDisposableTargetEvenIfAckFails() {
+    let foreground = NSMutableString(string: "other document")
+    let covered = NSMutableString(string: "task")
+    var count = 0
+    XCTAssertThrowsError(
+      try BackgroundControls.pressOnce(
+        checkedAt: ProcessInfo.processInfo.systemUptime, valid: { true },
+        perform: {
+          count += 1
+          covered.append(" advanced")
+          return false
+        }
+      )
+    ) { error in
+      XCTAssertEqual((error as? Failure)?.message, "Control activation unconfirmed")
+    }
+    XCTAssertEqual(count, 1)
+    XCTAssertEqual(covered, "task advanced")
+    XCTAssertEqual(foreground, "other document")
+  }
+
+  func testBarMovesOnlyWhenItCoversTheRequestedPointAndAvoidsBothDragEnds() {
+    let bar = CGRect(x: 350, y: 0, width: 300, height: 70)
+    let screen = CGRect(x: 0, y: 0, width: 1000, height: 700)
+    XCTAssertNil(BarAnchor.avoiding([CGPoint(x: 10, y: 10)], bar: bar, in: screen))
+    XCTAssertEqual(
+      BarAnchor.avoiding([CGPoint(x: 400, y: 40), CGPoint(x: 12, y: 12)], bar: bar, in: screen),
+      .right)
+  }
+
+  func testTransitionMetadataOnlyRidesOnFreshPixels() {
+    let snap = Snapshot(
+      surface: task, digest: Data([2]), time: 2, seq: 3, foreground: false,
+      transition: (WindowDirectory.key(task), 17))
+    let payload = snap.message(epoch: 1, image: Data([2]))
+    XCTAssertEqual(payload["binding_turn"] as? Int, 17)
+    XCTAssertEqual(payload["rebound_from"] as? String, WindowDirectory.key(task))
+    XCTAssertNil(snap.message(epoch: 1, image: Data())["binding_turn"])
+  }
+
+  @MainActor func testCoveredEditorIsDifferentFromAnOrdinaryRepaint() async throws {
+    let window = Surface(app: "fixture", pid: 2, id: 8, bounds: .zero)
+    let original = Snapshot(surface: window, digest: Data([1]), time: 0, seq: 1)
+    let covered = Snapshot(surface: window, digest: Data([1]), time: 1, seq: 2, foreground: false)
+    do {
+      try await FieldWriter.awaitReview(
+        original, current: { covered }, valid: { true }, timeout: .zero)
+      XCTFail("Unexpected permission to write")
+    } catch let error as Failure {
+      XCTAssertEqual(error.message, "Foreground required")
+    }
+  }
+
+  @MainActor func testSharedMacStaleBackgroundLookupIsDefinitelyBeforePress() {
+    var posts = 0
+    XCTAssertThrowsError(
+      try BackgroundControls.pressOnce(
+        checkedAt: ProcessInfo.processInfo.systemUptime - 1, valid: { true },
+        perform: {
+          posts += 1
+          return true
+        }
+      )
+    ) { error in
+      XCTAssertEqual((error as? Failure)?.message, "Background control unavailable")
+    }
+    XCTAssertEqual(posts, 0)
+  }
+}

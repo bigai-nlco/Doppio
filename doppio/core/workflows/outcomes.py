@@ -20,6 +20,7 @@ class TurnGoal:
     scope: str | None = None
     surface: Frame | None = None
     consumed: set[str] = field(default_factory=set)
+    consumed_labels: set[str] = field(default_factory=set, repr=False)
     previous_buttons: set[str] = field(default_factory=set)
     approval: Approval | None = None
     origin: Frame | None = None
@@ -45,6 +46,14 @@ class TurnGoal:
         ):
             raise UnverifiedReaction("The requested outcome could not be verified.")
 
+    def rebind(self, frame: Frame, controls: list[dict]) -> None:
+        """Drop visual comparisons, retaining the deadline and previously issued effects."""
+        self.surface = frame
+        self.before = self.incomplete = self.origin = None
+        self.compared = False
+        self.consumed.update(c["id"] for c in controls if c["label"] in self.consumed_labels)
+        self.check(frame)
+
     def constrain(self, state: dict, allowed: set[str]) -> None:
         if not self.surface:
             return
@@ -62,7 +71,9 @@ class TurnGoal:
     def check_replay(self, action: Action) -> None:
         # Do this even before attempting to refresh an outdated navigation
         # target. An issued action is never eligible for another proposal.
-        if self.attempted and not isinstance(action, Wait) and action.model_dump() in self.attempted:
+        if (isinstance(action, Press) and action.id in self.consumed) or (
+            self.attempted and not isinstance(action, Wait) and action.model_dump() in self.attempted
+        ):
             raise UnverifiedReaction("Already attempted. Check the result before repeating.")
 
     def review(self, plan: Plan, action: Action, frame: Frame | None, desktop: Desktop) -> None:
@@ -97,6 +108,7 @@ class TurnGoal:
             self.attempted.append(action.model_dump())
             if isinstance(action, Press):
                 self.consumed.add(action.id)
+                self.consumed_labels.update(c["label"] for c in controls if c["id"] == action.id)
         elif self.scope == "gesture":
             desktop.metric("gesture_done", 1)
 

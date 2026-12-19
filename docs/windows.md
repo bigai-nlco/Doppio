@@ -22,7 +22,7 @@ This scope supports questions, captions, registered app launches and public sear
 |---|---|
 | “What does this dialog mean?” | Start from the current permitted foreground view. A sheet or changed window gets its own geometry and fresh frame. |
 | “Read the total in Preview while I work here.” | Select Preview and read its own window. The focused application stays in front. |
-| “Press Next in that window.” | With routine control enabled, a single verified Accessibility button can receive a press while covered. If it cannot be identified safely, ask for clarification or a visible target. |
+| “Press Next in that window.” | Try one verified background button. If it is unavailable before activation, Doppio can present the window once and review a fresh view. An explicit request to keep it covered rules out presentation. |
 | “Show me where to rotate this picture.” | Present the selected window, verify actual foreground ownership, wait for fresh pixels and ground the annotation. View-only users can bring it forward manually. |
 | Two similar windows | Use an explicit ordinal in front-to-back order, an explicit foreground reference or an unambiguous continuation. Otherwise ask which window. App names alone cannot distinguish two documents. |
 | “Choose the first one” while editing a field | An ordinal can refer to a suggestion in the current document. Check the list in the existing task before considering a window switch. |
@@ -41,11 +41,17 @@ This scope supports questions, captions, registered app launches and public sear
 5. The [desktop adapter](../doppio/adapters/desktop.py) waits up to four seconds for both a successful receipt and a new image of the exact requested window. A reused heartbeat cannot supply the first frame. No foreground operation can proceed on an old background frame. New pixels invalidate old control IDs. A switch revokes outstanding proposals and clears stale marks.
 6. [ScreenCaptureKit](../mac/Sources/Doppio/Capture.swift) streams only the selected window. Foreground capture uses a single-window display crop when possible to preserve sheet coordinates. Covered windows use an independent window filter. The stream excludes system audio and the cursor. Frame delivery and microphone processing continue independently.
 
-While the task is bound to a background surface, typing in a different foreground app can continue. Ambiguous overlapping mouse input may revoke the task. Bringing the selected window forward, changing its geometry or losing ownership invalidates the old binding. Foreground work follows permitted user focus changes with a fresh observation. Changing focus never transfers a previously authorized input.
+## Sharing a Mac and handing off
+
+During a committed task, changing to another permitted application keeps the original task window selected. Its badge changes to **Background**. Doppio can read it and use a verified button while you work elsewhere. Pointer motion alone can change a hover state. The writer checks the target again. A click, key or scroll in the task window, ambiguous input, a correction or Stop cancels pending recovery.
+
+When the next step needs focus, Doppio can bring the selected window forward once. An idle handoff proceeds immediately. Input in another app starts a 500 ms quiet interval. During this wait, **Bring forward and continue** signals a handoff. A held modifier or mouse button still delays presentation. If activity continues for two seconds, Doppio yields and leaves focus alone.
+
+A move or resize must match the original app, process and window ID. The Mac refreshes the capture, geometry and control scan. A new document window in the same app cannot inherit the old command. A focus change invalidates coordinates, pending approvals and selection proofs. The [controller](backend.md#recovering-before-input) reviews the new view within the original time budget.
 
 ## Covered controls
 
-The controller intersects available actions with read-only responses, captions, waiting and a possible `press`. [BackgroundControls](../mac/Sources/Doppio/BackgroundControls.swift) exposes only recognized, enabled, uniquely labeled routine buttons. The host checks the owner, Accessibility tree, role, allowed labels, geometry and process-specific hit test. A Chrome button also requires a matching document and a permitted page. The local identifier binds the page, window, element and label. The host resolves the control again before one `AXPress`. A stale lookup, failed check or changed foreground refuses the press. No synthetic mouse event compensates for a failed press.
+The controller intersects available actions with read-only responses, captions, waiting and a possible `press`. [BackgroundControls](../mac/Sources/Doppio/BackgroundControls.swift) exposes only recognized, enabled, uniquely labeled routine buttons. The host checks the owner, Accessibility tree, role, allowed labels, geometry and process-specific hit test. A Chrome button also requires a matching document and a permitted page. The local identifier binds the page, window, element and label. The host resolves the control again before one `AXPress`. An unrelated foreground change can proceed while the target remains covered. A failed lookup can allow a fresh foreground review. Once the host calls AXPress, a timeout or error stops further input.
 
 Some apps lack suitable Accessibility controls. Coincident windows, complex nested views and unsupported controls can make background input unavailable. A successful local dispatch still needs [fresh evidence](protocol.md#screen-evidence-after-input). Sensitive actions retain their [existing review rules](safety.md).
 

@@ -5,6 +5,15 @@ import CoreGraphics
 enum BarAnchor: CaseIterable {
   case left, center, right
 
+  static func avoiding(_ points: [CGPoint], bar: CGRect, in display: CGRect) -> Self? {
+    guard points.contains(where: bar.contains) else { return nil }
+    return allCases.first { anchor in
+      var moved = bar
+      moved.origin.x = anchor.left(in: display, width: bar.width)
+      return !points.contains(where: moved.contains)
+    }
+  }
+
   func left(in display: CGRect, width: CGFloat) -> CGFloat {
     let space = max(0, display.width - width)
     switch self {

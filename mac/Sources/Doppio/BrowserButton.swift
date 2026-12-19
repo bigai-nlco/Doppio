@@ -51,14 +51,16 @@ import Carbon
     at point: CGPoint, selectWord: Bool = false, valid: () -> Bool, ownsPoint: () -> Bool
   ) throws -> UInt64 {
     let events = try makeEvents(at: point, selectWord: selectWord)
+    try Task.checkCancellation()
+    guard !IsSecureEventInputEnabled(), valid() else {
+      throw Failure("View changed before dispatch")
+    }
+    guard !InputEvidence.held else { throw Failure("Input held") }
+    guard ownsPoint() else { throw Failure("Control obscured") }
     return try deliver(
       events,
       permitted: {
-        guard !IsSecureEventInputEnabled(), valid(), ownsPoint(),
-          NSEvent.pressedMouseButtons == 0,
-          CGEventSource.flagsState(.combinedSessionState)
-            .intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty,
-          !IsSecureEventInputEnabled(), valid()
+        guard !InputEvidence.held, !IsSecureEventInputEnabled(), valid()
         else { return false }
         return true
       },

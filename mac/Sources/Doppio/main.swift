@@ -93,6 +93,17 @@ final class SessionPanel: NSPanel {
     }
     model.toggle = { [weak self] in self?.toggle() }
     model.releaseCommandFocus = { [weak self] in self?.panel.releaseCommandFocus() == true }
+    model.uncover = { [weak self] points in
+      guard let self, self.panel.isVisible, !self.draggingBar, !self.panel.isKeyWindow,
+        let screen = self.panel.screen?.visibleFrame, let top = NSScreen.screens.first?.frame.maxY
+      else { return }
+      let local = points.map { CGPoint(x: $0.x, y: top - $0.y) }
+      let frame = self.panel.frame
+      guard let anchor = BarAnchor.avoiding(local, bar: frame, in: screen) else { return }
+      self.barAnchor = anchor
+      self.panel.setFrameOrigin(
+        CGPoint(x: anchor.left(in: screen, width: frame.width), y: frame.minY))
+    }
     model.openSettings = { [weak self] in self?.showDashboard($0) }
     model.closeSettings = { [weak self] in self?.dashboard?.close() }
     model.openPermissions = { [weak self] in self?.showPermissions() }
