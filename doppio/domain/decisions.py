@@ -14,6 +14,10 @@ class LocalAudioError(Rejected):
         super().__init__(f"Local speech transport failed ({code})")
 
 
+class AudioStalled(Rejected):
+    """Microphone input stopped before an utterance could be completed."""
+
+
 class Uncertain(Rejected):
     """A valid distribution had no sufficiently likely choice."""
 

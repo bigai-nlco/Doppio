@@ -107,7 +107,7 @@ Only the explicit proactive option starts the [observation policy](../doppio/ser
 | Completed but malformed plan | Record `invalid_plan`. In an active visual control turn, a view under six seconds old may receive one format correction with a four-second deadline. Recheck the view and apply normal selection. Never send back the invalid output. |
 | Low-confidence prediction | Abstain. A matching prefetch is consumed once. Direct control ambiguity can defer to full planning. |
 | Changed app, invalid window or expired evidence | Reject before the desktop request. The host independently rechecks focus and scope. |
-| Missing detector, failed recognition or audio backlog | Notify the client and disarm. Keep the local stop independent. |
+| Missing detector, failed recognition, [stalled batch audio](turns.md#timing-and-interruption) or audio backlog | Notify the client and disarm. Keep the local stop independent. |
 | Declined action or expired receipt | End the step and request inspection. Preserve unresolved effects. |
 | Missing Chrome or unchanged page after a site launch | Exclude unavailable destinations. Wait for changed Chrome pixels before planning further browser input. Stop on timeout. |
 | Replaced job still exiting | Revoke its ownership immediately. Supervise cleanup until completion without publishing stale status. |

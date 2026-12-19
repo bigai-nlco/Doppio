@@ -8,11 +8,12 @@ from collections.abc import Awaitable, Callable
 
 from ..config import Recognition
 from ..core.ports import Metric, ShortTurn, Transcript, TurnDetector
-from ..domain.decisions import Rejected
+from ..domain.decisions import AudioStalled, Rejected
 
 BLOCK = 1024  # 512 mono samples at 16 kHz
 MAX_UTTERANCE = 32_000 * 25
 SHORT_TURN_MS = 448
+AUDIO_GAP_TIMEOUT_S = 2.0
 
 
 def probability(value):
@@ -59,19 +60,12 @@ async def listen(
         )
 
     async def hold_pause(minimum_ms: int, text: str, invalid: float):
-        # The microphone and speculative intent continue while we wait. Speech
-        # resumption cancels this task through the normal revision fence.
+        # Only received quiet samples can satisfy the pause. The input loop
+        # cancels this candidate on resumed speech or a gap in delivery.
         floor = min(minimum_ms, cfg.max_silence_ms)
-        deadline = time.monotonic() + (floor - silence * 32) / 1000
-        while silence * 32 < floor:
-            if ready_early(text, invalid):
-                return
+        while silence * 32 < floor and not ready_early(text, invalid):
             advanced.clear()
-            try:
-                async with asyncio.timeout_at(deadline):
-                    await advanced.wait()
-            except TimeoutError:
-                return
+            await advanced.wait()
 
     async def provisional(ticket):
         started = time.monotonic()
@@ -138,7 +132,20 @@ async def listen(
 
     async with asyncio.TaskGroup() as jobs:
         while True:
-            tail.extend(await queue.get())
+            # Bound only the wait for the next PCM block during an utterance.
+            # Silent samples count as progress, independent of the VAD score.
+            try:
+                async with asyncio.timeout(AUDIO_GAP_TIMEOUT_S if segment else None):
+                    while len(tail) < BLOCK:
+                        tail.extend(await queue.get())
+            except TimeoutError:
+                if not segment:
+                    # The pending decision completed while we waited for input.
+                    continue
+                revision += 1  # Fence late ASR results before the group cancels the candidate.
+                raise AudioStalled(
+                    "Microphone audio stopped. Check your input device and click the microphone to reconnect."
+                ) from None
             while len(tail) >= BLOCK:
                 raw = bytes(tail[:BLOCK])
                 del tail[:BLOCK]

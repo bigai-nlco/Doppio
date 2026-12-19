@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import struct
 import unittest
@@ -11,7 +12,9 @@ from pydantic import ValidationError
 from doppio import batch
 from doppio.config import Recognition, Synthesis
 from doppio.models import Rejected
+from doppio.runtime import Session
 from doppio.speech import recognize, synthesize
+from tests.test_backend import config
 
 SILENT = bytes(batch.BLOCK)
 TALKING = struct.pack("<h", 2000) * 512
@@ -42,6 +45,136 @@ class Detector:
 
 def tts_config():
     return Synthesis(model="TTS", base_url="http://127.0.0.1:8001/v1", wire="batch")
+
+
+class BatchAudioWatchdog(unittest.IsolatedAsyncioTestCase):
+    gap = 0.2
+
+    async def asyncSetUp(self):
+        self.enterContext(patch("doppio.services.segments.AUDIO_GAP_TIMEOUT_S", self.gap))
+        self.transcribe = self.enterContext(patch("doppio.batch.transcribe", return_value="test"))
+        self.detector = Detector()
+        self.detector.eot = 0.01
+        self.detector.resumed.set()
+        policy = MagicMock(config=config(), detector=self.detector, pool={"asr": None})
+        policy.config.asr = Recognition(
+            model="test", base_url="http://localhost", wire="batch", silence_ms=128
+        )
+        policy.ask = AsyncMock(return_value={"intent": "ignore"})
+        self.events = []
+        self.received = asyncio.Queue()
+
+        def output(message):
+            self.events.append(message["event"])
+            self.received.put_nowait(message)
+
+        self.session = Session(policy, output)
+        self.addAsyncCleanup(self.session.close)
+        self.session.accept(dict(event="control", mode="start", epoch=1, mic=True))
+        await self.wait_for_event("listening")
+
+    async def wait_for_event(self, name):
+        async with asyncio.timeout(1):
+            while True:
+                message = await self.received.get()
+                if message["event"] == name:
+                    return message
+
+    def audio(self, raw):
+        self.session.accept(dict(event="audio", epoch=1, pcm=base64.b64encode(raw).decode()))
+
+    async def check_stall(self):
+        error = await self.wait_for_event("mic_error")
+        self.assertIn("Microphone audio stopped", error["message"])
+        self.assertIn("reconnect", error["message"])
+        self.assertFalse(self.session.active)
+        self.assertNotIn("utterance", self.events)
+        self.assertNotIn("action", self.events)
+        self.assertNotIn("intent", self.session.jobs)
+
+    async def test_frames_stop_before_first_pause(self):
+        self.audio(TALKING * 10)
+        await self.wait_for_event("status")
+        await self.check_stall()
+        self.transcribe.assert_not_awaited()
+
+    async def test_frames_stop_after_partial_and_incomplete_vote(self):
+        self.audio(TALKING * 10 + SILENT * 4)
+        await self.wait_for_event("partial")
+        await self.check_stall()
+        self.assertEqual(self.detector.calls, 1)
+
+    async def test_elapsed_time_cannot_complete_a_short_pause_without_samples(self):
+        self.detector.eot = 0.95
+        self.session.cfg.asr.opening_pause_ms = 192
+        self.audio(TALKING * 10 + SILENT * 4)
+        await self.wait_for_event("partial")
+        await self.check_stall()
+
+    async def test_late_transcription_is_discarded_on_stall(self):
+        async def late_result(*args):
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                return "late"
+
+        self.transcribe.side_effect = late_result
+        self.audio(TALKING * 10 + SILENT * 4)
+        await self.check_stall()
+        self.transcribe.assert_awaited_once()
+        self.assertNotIn("partial", self.events)
+
+    async def test_silence_before_speech_never_arms_the_watchdog(self):
+        for _ in range(6):
+            self.audio(SILENT * 2)
+            await asyncio.sleep(self.gap / 4)
+        await asyncio.sleep(self.gap)
+        self.assertTrue(self.session.listening)
+        self.assertNotIn("mic_error", self.events)
+        self.assertNotIn("utterance", self.events)
+        self.transcribe.assert_not_awaited()
+
+    async def test_continuous_silence_advances_boundary_and_keeps_listening(self):
+        self.audio(TALKING * 10 + SILENT * 4)
+        await self.wait_for_event("partial")
+        # Span more than one watchdog interval without enough quiet audio to commit yet.
+        for _ in range(6):
+            await asyncio.sleep(self.gap / 4)
+            self.audio(SILENT * 5)
+        self.assertNotIn("utterance", self.events)
+        self.audio(SILENT * 11)
+        await self.wait_for_event("utterance")
+        # The pending read may have started before the candidate finished.
+        await asyncio.sleep(self.gap * 1.5)
+        self.assertEqual(self.events.count("utterance"), 1)
+        self.assertNotIn("mic_error", self.events)
+        self.assertTrue(self.session.listening)
+
+    async def test_cancel_discards_stalled_turn_and_keeps_the_next_one(self):
+        self.audio(TALKING * 10 + SILENT * 4)
+        await self.wait_for_event("partial")
+        self.session.accept(dict(event="cancel", epoch=1))
+        await asyncio.sleep(self.gap * 1.5)
+        self.assertTrue(self.session.listening)
+        self.assertNotIn("mic_error", self.events)
+        self.assertNotIn("utterance", self.events)
+        self.transcribe.return_value = "next"
+        self.audio(TALKING * 10)
+        self.audio(SILENT * 45)
+        message = await self.wait_for_event("utterance")
+        self.assertEqual(message["text"], "next")
+        self.assertEqual(self.events.count("listening"), 1)
+
+    async def test_pause_and_restart_retire_the_old_watchdog(self):
+        self.audio(TALKING * 10 + SILENT * 4)
+        await self.wait_for_event("partial")
+        self.session.accept(dict(event="control", mode="pause", epoch=2))
+        self.session.accept(dict(event="control", mode="start", epoch=3, mic=True))
+        await self.wait_for_event("listening")
+        await asyncio.sleep(self.gap * 1.5)
+        self.assertTrue(self.session.listening)
+        self.assertNotIn("mic_error", self.events)
+        self.assertNotIn("utterance", self.events)
 
 
 class LocalBatch(unittest.IsolatedAsyncioTestCase):
@@ -179,6 +312,7 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
         await self.audio.put(TALKING * 2 + SILENT * 4)
         await asyncio.wait_for(self.resume.wait(), 1)
         self.detector.resumed.set()
+        await self.audio.put(SILENT * 18)  # Complete the 704 ms opening pause.
         await asyncio.wait_for(self.final.wait(), 1)
         self.assertEqual(
             [x for x in self.events if x[0] == "final"], [("final", "the corrected instruction")]
@@ -198,12 +332,12 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
         await self.audio.put(SILENT * 14)
         await asyncio.sleep(0.02)
         self.assertFalse(self.final.is_set())
-        await self.audio.put(TALKING * 35 + SILENT * 17)
+        await self.audio.put(TALKING * 35 + SILENT * 19)
         await asyncio.wait_for(self.final.wait(), 0.4)
         self.assertEqual(self.events[-1], ("final", "Good morning, can you hear me?"))
         self.assertEqual(self.events.count(("start", "")), 1)
         self.final.clear()
-        await self.audio.put(TALKING * 3 + SILENT * 4)
+        await self.audio.put(TALKING * 3 + SILENT * 5)
         await asyncio.wait_for(self.final.wait(), 0.4)
         self.assertEqual(self.events[-1], ("final", "Larger"))
 
@@ -222,7 +356,7 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.partial.wait(), 0.4)
         await asyncio.sleep(0.02)
         self.assertFalse(self.final.is_set())
-        await self.audio.put(TALKING * 20 + SILENT * 17)
+        await self.audio.put(TALKING * 20 + SILENT * 19)
         await asyncio.wait_for(self.final.wait(), 0.4)
         self.assertEqual(self.events.count(("start", "")), 2)
         self.assertEqual(

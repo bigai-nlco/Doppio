@@ -33,6 +33,8 @@ Set `asr.detector_root: turn` in a checkout. For a standalone installation, use 
 
 For a short opening (up to 1.4 seconds including pre-roll), `opening_pause_ms` defaults to 704 ms of silence. For all other utterances, the minimum quiet period is 1.5 times the elapsed speech span, capped at `clause_pause_ms` (608 ms by default). The span excludes pre-roll and trailing quiet. A 416 ms correction followed by a half-second pause can continue into a replacement request. Very short utterances can still settle sooner. Both floors include silence already observed while ASR, intent prediction and turn scoring ran. Each is bounded by `max_silence_ms`. Resumed speech cancels the candidate and extends the original segment. Neither floor delays interruption at onset. Set either to zero to disable it. A longer floor can increase end-of-turn latency when the detector is confident early.
 
+Keep sending PCM during pauses. Only received quiet samples count toward a pause. During an active batch utterance, each complete 32 ms block, including silence, resets a two-second watchdog. If the next block fails to arrive in time, Doppio discards the unfinished utterance, reports a microphone error and pauses. Check the input device and click the microphone to reconnect. The watchdog is off between utterances. If you already canceled the utterance or replaced it with a typed request, Doppio discards the stalled audio and keeps listening.
+
 ## Voice reference and deployment boundaries
 
 Use [named speaker presets](voice.md) when available. On a server requiring a reference, supply authorized audio and its exact transcript. It goes to the configured server with each phrase. No voice is recorded during setup.
