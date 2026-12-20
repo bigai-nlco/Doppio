@@ -1,4 +1,10 @@
 {
+  "coverage": [
+    {"event":"controls","epoch":1,"window":"A","seq":1,"items":[{"id":"0123456789abcdef","role":"AXButton","label":"Next"}]},
+    {"event":"controls","epoch":1,"window":"A","seq":1,"items":[],"incomplete":true},
+    {"event":"frame","epoch":1,"seq":2,"app":"test","window":"A","image":""},
+    {"event":"controls","epoch":1,"window":"A","seq":2,"items":[]}
+  ],
   "timing": [
     {"name":"early result","posted":9007199254740992,"captured":9007199254740993,"before_receipt":true,"ready":true},
     {"name":"late stale image","posted":201,"captured":200,"before_receipt":false,"ready":false},

@@ -147,7 +147,26 @@ Public release and source review as of 17 December 2026. No external agent was i
 
 No Peekaboo or AXorcist dependency appeared in the tracked tree, [Mac manifest](../mac/Package.swift), packaging scripts or available Git history. [Peekaboo v4.9.12](https://github.com/openclaw/Peekaboo/releases/tag/v4.9.12) has a [double-click command](https://github.com/openclaw/Peekaboo/blob/v4.9.12/docs/commands/click.md) and [snapshot mutation tracking](https://github.com/openclaw/Peekaboo/blob/v4.9.12/Core/PeekabooAutomationKit/Sources/PeekabooAutomationKit/Services/Support/SnapshotManagerProtocol%2BMutation.swift). Its distinction between pre-dispatch refusal and unknown completion is useful now. A second click implementation cannot establish which word was selected.
 
-The [root package](https://github.com/openclaw/Peekaboo/blob/v4.9.12/Package.swift) exposes PeekabooAutomationKit for macOS 14+ and requires Swift tools 6.2. The inspected toolchain is Swift 6.0.3. On a compatible toolchain, compare in-memory observation against the current resolver on the same disposable targets. Measure correct unique targets, false matches, cold and warm p95, extra grants and storage. Keep Doppio's Mac gate as sole writer. Exclude external daemons, background input and persistent snapshots. If the comparison finds no benefit, retain the current resolver.
+The [root package](https://github.com/openclaw/Peekaboo/blob/v4.9.12/Package.swift) requires Swift tools 6.2. Xcode 27.3 and Swift 6.4.4 meet that requirement. Doppio keeps its own [native reader](../mac/Sources/Doppio/AXReader.swift) and a single Mac writer. Batch metadata only after role and protected-field checks. Report [incomplete coverage](protocol.md) explicitly. This path adds no external package, daemon, persistent snapshot or new input authority.
+
+The reader requests at most 33 children to detect overflow beyond 32, caps the queue at 360 nodes and allows 48 foreground or 24 covered controls. A walk at the exact limit succeeds if no work remains. A slow or cancelled read cannot publish a late result. The foreground scan has a 250 ms budget and the covered walk has 300 ms. The Chrome focused and nearby field queries still use separate document-bound probes. Their results can re-resolve an exact field ID without claiming full-page coverage.
+
+Run `make test-interaction` for deterministic boundary, failure, privacy and revocation cases. The 32-button fixture counts 65 metadata batches and one child request. This is a request count. Measure latency on the actual Accessibility server separately.
+
+Run `make live-ax` on macOS for [disposable AppKit checks](../mac/Tests/DoppioTests/AXScanLiveTests.swift). The local test checks callbacks and state after 30 cycles of overflow and recovery. The cross-process test launches [Doppio AX Fixture](../mac/Fixtures/AX/main.swift) from ignored `var/ax-test/`. It exercises the native batch API, compares 100 alternating pairs of scalar and batched reads of the same metadata, and verifies one fixture button change. It skips the paired measurements when macOS denies access. Do not interpret a skipped run as a latency result.
+
+On macOS 27.3, the optional `DOPPIO_AX_PROMPT=1 make live-ax` requests access only to the fixture on supported SDKs. Use [Apple's per-app controls](https://support.apple.com/en-us/149699) to select the test host and restrict its access to the fixture. No microphone, screen recording or general desktop grant is needed for this check. `make live-mac` separately sends generated fixture content to configured providers and verifies selection of a moved button after a failed scan. Provider calls may incur charges.
+
+#### Native fixture measurement, 2026-12-20
+
+On macOS 27.3 arm64 with Xcode 27.3, a dedicated local test host ran the cross-process XCTest with temporary access to the fixture only. Each pair read the same 32 AppKit buttons in alternating order. Both variants used the same traversal, metadata and safety checks. The scalar variant fetched one attribute per request. Timings cover the warm subtree walk, excluding app startup, provider time and dispatch.
+
+| Reader | Matching ID sets | Median | p95 |
+|---|---:|---:|---:|
+| Individual attributes | 100/100 | 11.73 ms | 12.20 ms |
+| Batched attributes | 100/100 | 4.31 ms | 4.57 ms |
+
+The final run withheld all IDs on 30/30 overflows and excluded disabled and secure controls on 30/30 mixed forms. The first paired run finished both sets of 100 reads but the button changed after its 30 ms AX messaging deadline. The test did not retry the effect. A fresh fixture with a separate 250 ms press timeout returned success and a changed title and ID. This measurement does not establish performance for web pages, large native projects or complete user tasks.
 
 ## How to decide whether to ship
 

@@ -79,7 +79,14 @@ class TurnGoal:
             if isinstance(action, Click) and any(c["id"] in self.consumed for c in desktop.controls):
                 raise MissingTarget("The previous control is still visible. Check the next target.")
         elif action.op == "done":
-            if not self.surface or not frame or not frame.same_view(desktop.frame) or not frame.image:
+            if (
+                not self.surface
+                or not frame
+                or not frame.same_view(desktop.frame)
+                or not frame.image
+                or frame.controls_incomplete
+                or desktop.frame.controls_incomplete
+            ):
                 raise UnverifiedReaction("Completion evidence changed during review.")
             if (self.origin and self.origin.same_view(frame)) or (
                 self.incomplete and self.incomplete.same_view(frame)
@@ -118,6 +125,8 @@ class TurnGoal:
             or self.compared
             or not frame
             or not frame.foreground
+            or frame.controls_incomplete
+            or (work.desktop.frame and work.desktop.frame.controls_incomplete)
             or not self.origin.same_surface(frame)
             or self.origin.same_view(frame)
             or not state.get("verify_outcome")
@@ -154,6 +163,8 @@ class TurnGoal:
         def unchanged() -> bool:
             work.ui.check_current()
             self.check(desktop.frame)
+            if desktop.frame.controls_incomplete:
+                raise UnverifiedReaction("Control discovery is incomplete.")
             if any(c.get("modal") for c in desktop.controls):
                 raise UnverifiedReaction("A new dialog needs attention.")
             if not frame.same_view(desktop.frame):
@@ -177,6 +188,7 @@ class TurnGoal:
                 self.check(current)
                 if (
                     self.origin.same_view(current)
+                    or current.controls_incomplete
                     or (self.incomplete and self.incomplete.same_view(current))
                     or (not frame.same_view(current) and not current.continues(frame))
                     or any(c.get("modal") for c in desktop.controls)

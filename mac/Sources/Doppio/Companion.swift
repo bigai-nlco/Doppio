@@ -50,7 +50,7 @@ import SwiftUI
   @Published var effort: String { didSet { defaults.set(effort, forKey: "effort") } }
   @Published var keepFocus: Bool { didSet { defaults.set(keepFocus, forKey: "keepFocus") } }
   @Published var instructions: String { didSet { defaults.set(instructions, forKey: "guidance") } }
-  private var axBusy = false
+  private var axRead: Task<ControlScan, Never>?
   private var lastRead = 0.0
   @Published var busy = false
   @Published var ready = false
@@ -210,32 +210,31 @@ import SwiftUI
           if self.active && self.epoch == session && self.draft == draft { self.submit() }
         }
       }
-      if self.control && !snap.surface.isDesktop && !self.axBusy && snap.time - self.lastRead > 0.3
+      if self.control && !snap.surface.isDesktop && self.axRead == nil
+        && snap.time - self.lastRead > 0.3
       {
         self.lastRead = snap.time
-        self.axBusy = true
         let ticket = self.epoch
         let pixels =
           snap.foreground && self.capture.current?.digest == snap.digest
             && PremiereWorkspace.accepts(snap.surface.app)
           ? self.capture.foregroundImage(snap.surface) : nil
+        let read = Task.detached(priority: .userInitiated) {
+          ControlScan.read(snap, image: pixels)
+        }
+        self.axRead = read
         Task {
-          let observation = await Task.detached(priority: .userInitiated) {
-            ControlScan.read(snap, image: pixels)
-          }.value
-          self.axBusy = false
-          if self.active, self.epoch == ticket, self.capture.snapshots[snap.seq] != nil,
+          let observation = await read.value
+          self.axRead = nil
+          if !read.isCancelled, self.active, self.control, self.share, self.epoch == ticket,
+            self.capture.snapshots[snap.seq] != nil,
             let end = self.capture.published, self.capture.current?.surface == end.surface,
             self.capture.current?.foreground == end.foreground,
-            let message = observation?.message(epoch: ticket, from: snap, through: end),
+            let message = observation.message(epoch: ticket, from: snap, through: end),
             self.capture.current?.digest == end.digest
               || message["service"] == nil && end.digest != snap.digest
           {
-            if message["shortcut_scope"] as? String == "timeline",
-              let timeline = observation?.timeline
-            {
-              self.gate.recordTimeline(timeline, frame: end)
-            }
+            self.gate.recordTimeline(observation.timeline, frame: end)
             self.bridge.send(message)
           }
         }
@@ -763,6 +762,8 @@ import SwiftUI
   }
 
   private func cancelTargeting() {
+    // Keep the slot occupied until the outstanding native call returns.
+    axRead?.cancel()
     targeting?.cancel()
     targeting = nil
   }
@@ -785,6 +786,7 @@ import SwiftUI
     let session = epoch
     let request = turn
     clearWindowMarks()
+    axRead?.cancel()
     gate.revoke()
     targeting = Task {
       defer { if !Task.isCancelled { targeting = nil } }

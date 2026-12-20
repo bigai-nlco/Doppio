@@ -26,6 +26,8 @@ class Frame:
     # First observation in this uninterrupted foreground/background binding.
     # Local metadata only. Switching away and back must retire old evidence.
     surface_seq: int = 0
+    # A failed AX walk cannot prove that a dialog or a second match is absent.
+    controls_incomplete: bool = False
 
     def continues(self, earlier: "Frame") -> bool:
         """A later view of the same uninterrupted surface, never a delayed capture."""

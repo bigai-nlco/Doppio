@@ -17,6 +17,33 @@ final class ControlScanTests: XCTestCase {
     return ControlScan(items: roles.map { ["role": $0] }, page: URL(string: path))
   }
 
+  func testIncompleteScanRetiresOnlyCurrentBindingsWithoutRouteOrShortcut() throws {
+    let start = frame(3, 10, 1)
+    let scan = ControlScan(items: [], page: nil, incomplete: true)
+    let msg = try XCTUnwrap(scan.message(epoch: 1, from: start, through: frame(4, 10.1, 1)))
+    XCTAssertEqual(msg["seq"] as? Int, 4)
+    XCTAssertEqual(msg["incomplete"] as? Bool, true)
+    XCTAssertEqual((msg["items"] as? [Message])?.count, 0)
+    XCTAssertNil(msg["shortcut_scope"])
+    XCTAssertNil(msg["service"])
+    XCTAssertNil(scan.message(epoch: 1, from: start, through: frame(4, 10.1, 2)))
+    XCTAssertNil(scan.message(epoch: 1, from: start, through: frame(4, 10.1, 1, window: 8)))
+    XCTAssertNil(scan.message(epoch: 1, from: start, through: frame(4, 10.1, 1, foreground: false)))
+  }
+
+  @MainActor func testInvalidationRetiresLocalTimelineOnUnchangedPixels() {
+    let snap = frame(1, 10, 1, app: "com.adobe.PremierePro.27")
+    let gate = Gate(IsolatedCapture())
+    let workspace = PremiereWorkspace(
+      surface: snap.surface, project: URL(fileURLWithPath: "/tmp/test.prproj"),
+      linkedSelection: true)
+    gate.recordTimeline(workspace, frame: snap)
+    XCTAssertEqual(gate.timeline(for: snap), workspace)
+    let partial = ControlScan(items: [], page: nil, incomplete: true)
+    gate.recordTimeline(partial.timeline, frame: snap)
+    XCTAssertNil(gate.timeline(for: snap))
+  }
+
   func testAnimatedPageOnlyExposesNavigationIdsFromSameDocument() throws {
     let start = frame(3, 10, 1)
     let scan = sample()

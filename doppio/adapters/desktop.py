@@ -4,6 +4,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 
 from ..core.ports import Emit, Metric
 from ..domain.actions import APPROVAL_OPS, Approval
@@ -136,6 +137,7 @@ class NativeDesktop:
         self._controls_changed = asyncio.Event()
         self._route_ready = asyncio.Event()
         self.image_seq = -1
+        self._labels_seq = -1
         self.changed = asyncio.Event()
         self.pending: dict[str, asyncio.Future[tuple[Receipt, int]]] = {}
         self._timing: DispatchTiming | None = None
@@ -155,6 +157,7 @@ class NativeDesktop:
         self.pending.clear()
 
     def _clear_controls(self) -> None:
+        self._labels_seq = -1
         self.controls = []
         self.shortcut_scope = None
         self.service = None
@@ -228,6 +231,7 @@ class NativeDesktop:
             msg.desktop,
             msg.desktop_unavailable,
             self._surface_seq,
+            controls_incomplete=bool(same and prior.controls_incomplete),
         )
         self.changed.set()
 
@@ -284,34 +288,47 @@ class NativeDesktop:
             self.pending.pop(token, None)
 
     def labels(self, msg: Controls) -> None:
-        if (
-            self.permitted()
-            and self.frame
-            and not self.frame.desktop
-            and self.frame.window == msg.window
-            and (msg.seq is None or self.image_seq <= msg.seq <= self.frame.seq)
-        ):
-            modal = any(item.modal for item in msg.items)
-            self.controls = [
-                item.model_dump(exclude_none=True)
-                for item in msg.items
-                if item.enabled is not False and (not modal or item.modal)
-            ]
-            self.shortcut_scope = (
-                msg.shortcut_scope
-                if self.frame.foreground and not modal and msg.seq is not None
-                else None
-            )
-            self.service = msg.service if self.frame.app == "com.google.Chrome" else None
-            self.editor = bool(self.service and self.service != "other" and msg.editor)
-            self._route_ready.set()
+        frame = self.frame
+        if not self.permitted() or not frame or frame.desktop or frame.window != msg.window:
+            return
+        if msg.seq is None:
+            # A legacy unsequenced record cannot restore a retired binding.
+            if self._labels_seq >= 0 or frame.controls_incomplete:
+                return
+        elif not max(self.image_seq, self._labels_seq) <= msg.seq <= frame.seq:
+            return
+        elif msg.incomplete:
+            self._clear_controls()
+            self._labels_seq = msg.seq
+            self.frame = replace(frame, controls_incomplete=True)
             self._controls_changed.set()
-            # A repaint can confirm the editor route without yielding any
-            # field IDs. Let a pending edit wait for the next complete scan.
-            if self.editor and not self.controls:
-                self._labels_ready.clear()
-            else:
-                self._labels_ready.set()
+            self.metric("scan_incomplete", 1)
+            return
+        else:
+            if frame.controls_incomplete:
+                if msg.seq == self._labels_seq:
+                    return
+                self.frame = replace(frame, controls_incomplete=False)
+            self._labels_seq = msg.seq
+        modal = any(item.modal for item in msg.items)
+        self.controls = [
+            item.model_dump(exclude_none=True)
+            for item in msg.items
+            if item.enabled is not False and (not modal or item.modal)
+        ]
+        self.shortcut_scope = (
+            msg.shortcut_scope if frame.foreground and not modal and msg.seq is not None else None
+        )
+        self.service = msg.service if frame.app == "com.google.Chrome" else None
+        self.editor = bool(self.service and self.service != "other" and msg.editor)
+        self._route_ready.set()
+        self._controls_changed.set()
+        # A repaint can confirm the editor route without yielding any
+        # field IDs. Let a pending edit wait for the next complete scan.
+        if self.editor and not self.controls:
+            self._labels_ready.clear()
+        else:
+            self._labels_ready.set()
 
     async def visible_controls(
         self,
@@ -576,6 +593,8 @@ class NativeDesktop:
             current = await self._reviewed_frame(frame, current, typing=action["op"] == "type")
         if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
             raise Rejected("Input target changed. No input was dispatched.")
+        if current.controls_incomplete and action["op"] in {"press", "fill", "insert"}:
+            raise Rejected("Control discovery is incomplete. Wait for a fresh scan.")
         if self.awaiting_evidence:
             raise Rejected("Another proposal is outstanding")
         self._timing = None

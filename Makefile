@@ -43,7 +43,7 @@ test-interaction:
 	@if test -f .build/mac-session.json; then $(MAKE) check-pin; fi
 	$(PY) -m protocol.contract
 	$(PY) -m unittest tests.test_verified_actions tests.test_direct_edits tests.test_continuous tests.test_action_table tests.test_settling tests.test_confirmation tests.test_navigation_steps tests.test_parallel_intent tests.test_window_routing tests.test_reasoning_escalation tests.test_speech_quality tests.test_protocol
-	swift test --package-path mac --filter 'SettingsTests|StatusMenuTests|FieldRevisionTests|ExactTextTests|ConfirmationTests|CommandFieldTests|BrowserFieldsTests|BrowserButtonTests|ControlScanTests|EditorShortcutTests|ProtocolFixtureTests'
+	swift test --package-path mac --filter 'SettingsTests|StatusMenuTests|FieldRevisionTests|ExactTextTests|ConfirmationTests|CommandFieldTests|BrowserFieldsTests|BrowserButtonTests|AXScanTests|BackgroundControlsTests|ControlScanTests|EditorShortcutTests|ProtocolFixtureTests'
 	@if test -f .build/mac-session.json; then $(MAKE) check-pin; fi
 
 doctor:
@@ -64,6 +64,21 @@ live-mac:
 .PHONY: live-edit
 live-edit:
 	DOPPIO_ROOT="$(CURDIR)" DOPPIO_EDIT_TEST=1 swift test --package-path mac --filter EditingLiveTests
+
+.PHONY: live-ax ax-fixture
+AX_FIXTURE = $(CURDIR)/var/ax-test/Doppio AX Fixture.app
+ax-fixture:
+	@mkdir -p "$(AX_FIXTURE)/Contents/MacOS"
+	@if [ ! -x "$(AX_FIXTURE)/Contents/MacOS/AXFixture" ] || \
+	    [ mac/Fixtures/AX/main.swift -nt "$(AX_FIXTURE)/Contents/MacOS/AXFixture" ] || \
+	    [ mac/Fixtures/AX/Info.plist -nt "$(AX_FIXTURE)/Contents/Info.plist" ]; then \
+		cp mac/Fixtures/AX/Info.plist "$(AX_FIXTURE)/Contents/Info.plist" && \
+		xcrun swiftc mac/Fixtures/AX/main.swift -o "$(AX_FIXTURE)/Contents/MacOS/AXFixture" && \
+		codesign --force --sign - "$(AX_FIXTURE)"; \
+	fi
+
+live-ax: ax-fixture
+	DOPPIO_AX_FIXTURE="$(AX_FIXTURE)" DOPPIO_AX_PROMPT="$${DOPPIO_AX_PROMPT:-0}" swift test --package-path mac --filter 'AXScanLiveTests.test(AppKit|Disposable)'
 
 osworld-check:
 	$(PY) benchmark/run.py --check

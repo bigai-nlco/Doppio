@@ -11,6 +11,17 @@ struct Control {
   let element: AXUIElement
   var dialog: CFHashCode? = nil
   var enabled: Bool? = nil
+
+  /// AX messaging timeouts belong to the element reference. A short scan
+  /// budget must not turn a posted action into an apparent read timeout.
+  /// The gate has already validated the target. Never retry a failed press.
+  @MainActor func pressOnce() -> Bool {
+    guard AXUIElementSetMessagingTimeout(element, 0.25) == .success, !Task.isCancelled else {
+      return false
+    }
+    return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+  }
+
   var json: Message {
     var data: Message = ["id": id, "role": role, "label": title]
     if dialog != nil { data["modal"] = true }
@@ -91,8 +102,12 @@ enum Accessibility {
     return value
   }
 
+  private static let labelKeys = [
+    kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute,
+  ]
+
   static func labels(_ node: AXUIElement) -> [String] {
-    [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute]
+    labelKeys
       .compactMap { attribute(node, $0) as? String }
       .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   }
@@ -146,126 +161,134 @@ enum Accessibility {
   static func visible(
     _ target: Surface, documentRoot: AXUIElement? = nil, discovery: Discovery = .all
   ) -> [Control] {
-    guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return [] }
-    let app = AXUIElementCreateApplication(target.pid)
-    AXUIElementSetMessagingTimeout(app, 0.04)
-    guard let root = attribute(app, kAXFocusedWindowAttribute),
-      CFGetTypeID(root) == AXUIElementGetTypeID()
-    else { return [] }
+    scan(target, documentRoot: documentRoot, discovery: discovery).controls
+  }
+
+  static func scan(
+    _ target: Surface, documentRoot: AXUIElement? = nil, discovery: Discovery = .all
+  ) -> AXScan {
+    guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else {
+      return .incomplete(.unavailable)
+    }
     let start = ProcessInfo.processInfo.systemUptime
-    var queue: [AXUIElement] = [root as! AXUIElement]
+    let reader = AXReader.native(pid: target.pid, deadline: start + 0.25)
+    let app = AXUIElementCreateApplication(target.pid)
+    guard
+      let window = try? reader.attributes(app, [kAXFocusedWindowAttribute])[
+        kAXFocusedWindowAttribute],
+      CFGetTypeID(window) == AXUIElementGetTypeID()
+    else { return .incomplete(.readFailed) }
+    var root = window as! AXUIElement
     var pageURL: URL?
+    var seeds = [AXUIElement]()
     if target.app == Chrome.bundle {
-      // Never offer a toolbar or a tab from the browser chrome as page content.
-      guard let page = documentRoot ?? document(target) else { return [] }
-      queue = [page]
-      pageURL = attribute(page, kAXURLAttribute) as? URL
-      // A floating editor can be deeper than the bounded control walk. Seed
-      // the same scan with visible fields without traversing the entire page.
+      // Never offer browser chrome as page content. A scoped field probe
+      // still has to match the exact document and requested opaque ID.
+      guard let page = documentRoot ?? document(target),
+        let pageInfo = try? reader.attributes(page, [kAXURLAttribute])
+      else { return .incomplete(.readFailed) }
+      root = page
+      pageURL = pageInfo[kAXURLAttribute] as? URL
       if discovery == .focusedField {
         guard
           let field = BrowserFields.focused(
             on: target, application: app, page: page, deadline: start + 0.07)
-        else { return [] }
-        queue.append(field)
+        else { return .incomplete(.unavailable) }
+        seeds = [field]
       } else {
-        queue += BrowserFields.visible(
+        seeds = BrowserFields.visible(
           on: target, application: app, page: page,
           deadline: start + (discovery == .all ? 0.07 : 0.135))
       }
     }
-    var found = [Control]()
-    var owners = [Int: CFHashCode]()
-    var dialogs = Set<CFHashCode>()
-    var index = discovery == .all ? 0 : 1
-    let roles = [
+    let result = scanTree(
+      target, root: root, reader: reader, seeds: seeds,
+      discovery: discovery, pageURL: pageURL)
+    guard result.failure == nil else { return result }
+    guard !Task.isCancelled, !IsSecureEventInputEnabled(), AXIsProcessTrusted(),
+      let current = try? reader.attributes(app, [kAXFocusedWindowAttribute])[
+        kAXFocusedWindowAttribute],
+      CFEqual(current, window)
+    else { return .incomplete(.unavailable) }
+    return ProcessInfo.processInfo.systemUptime < reader.deadline ? result : .incomplete(.deadline)
+  }
+
+  static func scanTree(
+    _ target: Surface, root: AXUIElement, reader: AXReader,
+    seeds: [AXUIElement] = [], discovery: Discovery = .all, pageURL: URL? = nil
+  ) -> AXScan {
+    let roles: Set<String> = [
       "AXButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXMenuButton", "AXPopUpButton",
       "AXDisclosureTriangle", "AXTab", "AXMenuItem",
     ]
-    while index < min(360, queue.count), found.count < 48,
-      ProcessInfo.processInfo.systemUptime - start < 0.25
-    {
-      let item = queue[index]
-      var owner = owners[index]
-      index += 1
-      guard let role = attribute(item, kAXRoleAttribute) as? String else { continue }
-      if discovery == .all,
-        ["AXWindow", "AXSheet", "AXDialog", "AXGroup", "AXAlertDialog"].contains(role),
-        isDialog(
-          role, subrole: attribute(item, kAXSubroleAttribute) as? String,
-          modal: attribute(item, kAXModalAttribute) as? Bool == true),
-        attribute(item, "AXHidden") as? Bool != true,
-        let bounds = BrowserFields.bounds(of: item), bounds.intersects(target.bounds)
-      {
-        owner = CFHash(item)
-        dialogs.insert(CFHash(item))
-      }
+    var seen = Set<String>()
+    let roots = discovery == .all ? [root] + seeds : seeds
+    return reader.walk(roots, in: target, limit: 48) { item, role, owner in
       let field = ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
-      if roles.contains(role) || field {
-        if field && attribute(item, kAXSubroleAttribute) as? String == "AXSecureTextField" {
-          continue
-        }
-        let names = labels(item)
-        let enabled = attribute(item, kAXEnabledAttribute) as? Bool
-        guard let title = names.first,
-          title.count <= 320,
-          enabled != false,
-          let pos = attribute(item, kAXPositionAttribute),
-          let size = attribute(item, kAXSizeAttribute),
-          CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
-        else { continue }
-        var p = CGPoint.zero
-        var s = CGSize.zero
-        guard AXValueGetValue(pos as! AXValue, .cgPoint, &p),
-          AXValueGetValue(size as! AXValue, .cgSize, &s),
-          s.width > 0, s.height > 0
-        else { continue }
-        let center = CGPoint(x: p.x + s.width / 2, y: p.y + s.height / 2)
-        guard target.bounds.contains(center) else { continue }
-        let url = role == "AXLink" ? attribute(item, kAXURLAttribute) as? URL : nil
-        let id = controlID(
-          target, role: role, title: title, center: center, url: url, pageURL: pageURL,
-          root: CFHash(queue[0]), element: CFHash(item), dialog: role == "AXButton" ? owner : nil)
-        if !found.contains(where: { $0.id == id }) {
-          let host = Chrome.resultHost(page: pageURL, link: url)
-          var kind = host == nil ? role : "AXSearchResult"
-          if field {
-            guard !names.contains(where: RoutineInput.sensitive) else { continue }
-            let focused = attribute(item, kAXFocusedAttribute) as? Bool == true
-            guard
-              let fieldRole = FieldWriter.role(
-                native: role, empty: FieldWriter.empty(item), focused: focused,
-                browser: target.app == Chrome.bundle,
-                safePage: pageURL.map(Chrome.safeLink) == true,
-                comboCaret: role == "AXComboBox" ? RoutineInput.insertionPoint(item) : nil
-              )
-            else { continue }
-            kind = fieldRole
-          }
-          let label = host.map { String(($0 + " · " + title).prefix(450)) } ?? title
-          found.append(
-            Control(
-              id: id, role: kind, title: label, point: center, element: item,
-              dialog: owner, enabled: enabled))
-        }
-      } else if discovery == .all && !["AXTextField", "AXTextArea", "AXStaticText"].contains(role) {
-        var children: CFArray?
-        if AXUIElementCopyAttributeValues(item, kAXChildrenAttribute as CFString, 0, 32, &children)
-          == .success,
-          let items = children as? [AXUIElement]
-        {
-          if let owner {
-            for offset in items.indices { owners[queue.count + offset] = owner }
-          }
-          queue.append(contentsOf: items)
-        }
+      guard field || roles.contains(role) else {
+        return discovery == .all && role != "AXStaticText" ? .descend : .skip
       }
+      if discovery != .all && !field { return .skip }
+      var keys = labelKeys + [kAXEnabledAttribute, kAXPositionAttribute, kAXSizeAttribute]
+      if role == "AXLink" { keys.append(kAXURLAttribute) }
+      let attrs = try reader.attributes(item, keys)
+      let names = labelKeys.compactMap { attrs[$0] as? String }
+        .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+      let enabled = attrs[kAXEnabledAttribute] as? Bool
+      guard let title = names.first, title.count <= 320, enabled != false else { return .skip }
+      let rect = try AXReader.bounds(attrs)
+      let center = CGPoint(x: rect.midX, y: rect.midY)
+      guard rect.size.width > 0, rect.size.height > 0, target.bounds.contains(center) else {
+        return .skip
+      }
+      let url = attrs[kAXURLAttribute] as? URL
+      let id = controlID(
+        target, role: role, title: title, center: center, url: url, pageURL: pageURL,
+        root: CFHash(root), element: CFHash(item), dialog: role == "AXButton" ? owner : nil)
+      guard seen.insert(id).inserted else { return .skip }
+      let host = Chrome.resultHost(page: pageURL, link: url)
+      var kind = host == nil ? role : "AXSearchResult"
+      if field {
+        guard !names.contains(where: RoutineInput.sensitive) else { return .skip }
+        var fieldKeys = [kAXSubroleAttribute, kAXFocusedAttribute, kAXNumberOfCharactersAttribute]
+        if role == "AXComboBox" { fieldKeys.append(kAXSelectedTextRangeAttribute) }
+        let state = try reader.attributes(item, fieldKeys)
+        guard state[kAXSubroleAttribute] as? String != "AXSecureTextField" else {
+          throw AXScanFailure.unavailable
+        }
+        var caret: Int?
+        if let value = state[kAXSelectedTextRangeAttribute],
+          CFGetTypeID(value) == AXValueGetTypeID()
+        {
+          var range = CFRange()
+          if AXValueGetValue(value as! AXValue, .cfRange, &range) {
+            caret = RoutineInput.caret(range)
+          }
+        }
+        guard
+          let fieldRole = FieldWriter.role(
+            native: role, empty: state[kAXNumberOfCharactersAttribute] as? Int == 0,
+            focused: state[kAXFocusedAttribute] as? Bool == true,
+            browser: target.app == Chrome.bundle,
+            safePage: pageURL.map(Chrome.safeLink) == true, comboCaret: caret)
+        else { return .skip }
+        kind = fieldRole
+      }
+      let label = host.map { String(($0 + " · " + title).prefix(450)) } ?? title
+      return .control(
+        Control(
+          id: id, role: kind, title: label, point: center, element: item,
+          dialog: owner, enabled: enabled))
     }
-    return scoped(found, dialogs: dialogs)
   }
 
   static func resolve(_ id: String, on target: Surface) async throws -> Control {
-    let controls = await Task.detached { visible(target) }.value.filter { $0.id == id }
+    let lookup = Task.detached { visible(target) }
+    let controls = await withTaskCancellationHandler {
+      await lookup.value.filter { $0.id == id }
+    } onCancel: {
+      lookup.cancel()
+    }
     try Task.checkCancellation()
     guard controls.count == 1 else { throw Failure("Control is no longer unique or visible") }
     return controls[0]

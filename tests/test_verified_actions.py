@@ -904,6 +904,93 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
                 await plan_steps(self.work, "Format that word", "typed", False)
         self.desktop.dispatch.assert_not_awaited()
 
+    async def test_incomplete_scan_revokes_bindings_until_a_current_rescan(self):
+        desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
+
+        def observe(seq, image=""):
+            desktop.observe(
+                Observation(event="frame", epoch=1, app=self.frame.app, window="w", seq=seq, image=image)
+            )
+
+        def labels(seq, *, incomplete=False, window="w"):
+            hints = {} if incomplete else dict(service="gmail", editor=True, shortcut_scope="drawing")
+            desktop.labels(
+                Controls(
+                    event="controls",
+                    epoch=1,
+                    window=window,
+                    seq=seq,
+                    items=[] if incomplete else [self.first],
+                    incomplete=incomplete,
+                    **hints,
+                )
+            )
+
+        observe(1, "a")
+        labels(1)
+        reviewed = desktop.frame
+        self.assertEqual(desktop.controls, [self.first])
+        observe(2)
+        labels(2, incomplete=True)
+        observe(3)
+        labels(1)
+        labels(None)
+        self.assertTrue(desktop.frame.controls_incomplete)
+        desktop.metric.assert_called_once_with("scan_incomplete", 1)
+        self.assertEqual(desktop.controls, [])
+        self.assertIsNone(desktop.shortcut_scope)
+        self.assertIsNone(desktop.service)
+        self.assertFalse(desktop.editor)
+        for op in ["press", "fill", "insert"]:
+            with self.subTest(op=op), self.assertRaises(Rejected):
+                await desktop.dispatch({"op": op, "id": self.first["id"]}, reviewed, routine=True)
+        desktop.emit.assert_not_called()
+        labels(3)
+        labels(2, incomplete=True)
+        labels(3, incomplete=True, window="other")
+        self.assertFalse(desktop.frame.controls_incomplete)
+        self.assertEqual(desktop.controls, [self.first])
+
+    def test_incomplete_scans_require_a_sequence_and_cannot_include_hints(self):
+        for invalid in (
+            {"seq": None},
+            {"items": [self.first]},
+            {"shortcut_scope": "drawing"},
+            {"service": "gmail"},
+            {"editor": True},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                Controls.model_validate(
+                    dict(event="controls", epoch=1, window="w", seq=1, items=[], incomplete=True)
+                    | invalid
+                )
+
+    async def test_failed_scan_is_not_evidence_for_a_planner_or_a_comparison(self):
+        goal = TurnGoal(scope="outcome", attempted=[{"op": "press"}])
+        current = replace(self.frame, seq=2, image="changed", controls_incomplete=True)
+        self.desktop.frame = current
+        self.desktop.controls = []
+        goal.observed(self.frame, current)
+        state = dict(verify_outcome=True, continuous=True)
+        self.assertFalse(await goal.complete(self.work, state, current))
+        self.models.ask.assert_not_awaited()
+        with self.assertRaises(UnverifiedReaction):
+            goal.review(self.outcome_plan(), Finish(op="done"), current, self.desktop)
+        self.assertFalse(goal.compared)
+
+    async def test_incomplete_scan_during_comparison_blocks_completion_on_identical_pixels(self):
+        self.animated_result()
+
+        def compare(*args):
+            self.desktop.frame = replace(self.desktop.frame, controls_incomplete=True)
+            return {"completion": "complete", "safe": "allow"}
+
+        self.models.ask.side_effect = compare
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
+        self.desktop.dispatch.assert_awaited_once()
+
     def test_enabled_modal_controls_supersede_covered_parent(self):
         desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
         desktop.observe(Observation(event="frame", epoch=1, app="test", window="w", seq=1, image="a"))
