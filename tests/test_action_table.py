@@ -44,8 +44,95 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe(scope)
         self.models._decision.ask.side_effect = [
             dict(routing="general", direct_target="tool", direct_scope="single", table_tool=f"k{index}"),
-            dict(pick="a0", check_a0="allow", scope_a0="routine", goal="gesture"),
+            dict(pick="a0", check_a0="allow", scope_a0="routine"),
+            dict(goal="gesture"),
         ]
+
+    async def test_committed_button_menu_shares_one_visual_review_without_label_leak(self):
+        self.app = "example.converter"
+        buttons = [
+            dict(self.field, role="AXButton", label=name, id=k * 16)
+            for k, name in (("b", "Render"), ("c", "Export"))
+        ]
+        self.observe(None, buttons + [dict(self.field, role="AXLink", label="Help")])
+        self.models._decision.ask.side_effect = [
+            dict(routing="general", direct_target="visible", direct_scope="outcome"),
+            Abstained(dict(pick="a1", check_a1="allow", scope_a1="routine")),
+        ]
+        self.send("say", text="Produce a copy of the current result")
+        (action,) = await self.actions()
+        self.assertEqual(action["action"], {"op": "press", "id": "c" * 16})
+        self.assertTrue(action["routine"])
+        intent, review = self.models._decision.ask.await_args_list
+        self.assertEqual(intent.args[2], "")
+        self.assertNotIn("Export", str(intent))
+        self.assertIn("Export", review.args[1]["pick"]["criteria"]["a1"])
+        self.assertNotIn("Help", str(review.args[1]["pick"]))
+        self.assertEqual(review.args[2], "frame1")
+        self.models._reasoning.resolve.assert_not_called()
+        self.models._reasoning.reason.assert_not_called()
+
+    async def test_new_self_contained_edit_after_clarification_needs_current_literal_and_review(self):
+        self.app = "example.writer"
+        self.session.state.ask("Edit that passage", "Which one?", None)
+        self.observe(None, [dict(self.field, role="AXFocusedField")])
+        self.models._decision.ask.side_effect = [
+            dict(
+                routing="general",
+                direct_target="range",
+                direct_scope="single",
+                table_span="s0",
+                table_style="bold_on",
+                new_edit="yes",
+            ),
+            dict(matches="yes", safe="allow", scope_a0="routine"),
+        ]
+        self.send("say", text='Make "Aube" bold')
+        (action,) = await self.actions()
+        self.assertEqual(action["action"]["text"], "Aube")
+        self.assertIn("new_edit", self.models._decision.ask.await_args_list[0].args[1])
+        self.assertIsNone(self.session.state.clarification)
+        self.models._reasoning.reason.assert_not_called()
+
+    async def test_pending_answer_does_not_inherit_a_prior_range_or_an_unconfirmed_style(self):
+        self.app = "example.writer"
+        self.session.state.ask("Edit that passage", "Which one?", None)
+        self.observe(None, [dict(self.field, role="AXFocusedField")])
+        self.models._decision.ask.return_value = dict(
+            routing="general",
+            direct_target="range",
+            direct_scope="single",
+            table_span="s0",
+            table_style="bold_on",
+            new_edit="no",
+        )
+        self.models._reasoning.reason.side_effect = Rejected("Clarification required")
+        self.send("say", text="The first one")
+        self.assertEqual(await self.actions(), [])
+        self.models._reasoning.reason.assert_awaited_once()
+        self.assertIn("pending_question", self.models._reasoning.reason.await_args.args[0])
+
+    async def test_tool_scope_can_share_intent_but_never_replaces_live_review(self):
+        self.observe("timeline")
+        self.models._decision.ask.side_effect = [
+            dict(
+                routing="general",
+                direct_target="tool",
+                direct_scope="single",
+                table_tool="k7",
+                tool_goal="gesture",
+            ),
+            dict(pick="a0", check_a0="allow", scope_a0="routine"),
+        ]
+        self.send("say", text="Press Command K once")
+        (action,) = await self.actions()
+        self.assertEqual(action["action"]["key"], "k")
+        first, visual = self.models._decision.ask.await_args_list
+        self.assertIn("tool_goal", first.args[1])
+        self.assertEqual(first.args[2], "")
+        self.assertIn("check_a0", visual.args[1])
+        self.assertEqual(visual.args[2], "frame1")
+        self.models._reasoning.resolve.assert_not_called()
 
     async def test_premiere_eligible_timeline_command_is_batched_and_visually_reviewed(self):
         self.key_vote("timeline", 7)
@@ -53,7 +140,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         (action,) = await self.actions()
         self.assertEqual(action["action"], {"op": "key", "key": "k", "modifiers": ["cmd"]})
         self.assertTrue(action["routine"])
-        first, review = self.models._decision.ask.await_args_list
+        first, review, scope = self.models._decision.ask.await_args_list
         self.assertIn("table_tool", first.args[1])
         self.assertEqual(first.args[2], "")
         self.assertEqual(review.args[2], "frame1")
@@ -62,7 +149,10 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._reasoning.resolve.assert_not_awaited()
         self.assertFalse(any(row[1] == "delete" for items in EDITOR_KEYS.values() for row in items))
 
-        self.assertIn("goal", review.args[1])
+        self.assertNotIn("goal", review.args[1])
+        self.assertEqual(set(scope.args[1]), {"goal"})
+        self.assertEqual(set(scope.args[0]), {"current_request"})
+        self.assertEqual(scope.args[2], "")
         self.send("receipt", id=action["id"], result="ok", info="Posted")
         await self.actions()
         self.models.metric.assert_any_call("gesture_done", 1)
@@ -72,7 +162,8 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe("drawing")
         self.models._decision.ask.side_effect = [
             dict(routing="general", direct_target="tool", direct_scope="single", table_tool="k2"),
-            dict(pick="a0", check_a0="allow", scope_a0="routine", goal="outcome"),
+            dict(pick="a0", check_a0="allow", scope_a0="routine"),
+            dict(goal="outcome"),
         ]
         self.send("say", text="Fit the entire document in view")
         (action,) = await self.actions()
@@ -101,14 +192,16 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 table_extent="one",
                 table_tool="k8",
             ),
-            dict(pick="a0", check_a0="allow", scope_a0="routine", goal="outcome"),
+            dict(pick="a0", check_a0="allow", scope_a0="routine"),
+            dict(goal="outcome"),
         ]
         self.send(
             "say", text="Split the picture and sound on all tracks at the playhead with one shortcut."
         )
         (action,) = await self.actions()
         self.assertEqual(action["action"], dict(op="key", key="k", modifiers=["cmd", "shift"]))
-        first, review = self.models._decision.ask.await_args_list
+        first, review, goal = self.models._decision.ask.await_args_list
+        self.assertEqual(goal.args[2], "")
         self.assertEqual(set(first.args[1]["direct_target"]["criteria"]), {"tool", "plan"})
         self.assertIn("all unlocked tracks", review.args[0]["workspace_command"])
         self.assertEqual(review.args[2], "frame1")
@@ -132,7 +225,8 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe("timeline")
         self.models._decision.ask.side_effect = [
             Abstained(dict(routing="general")),
-            dict(pick="a0", check_a0="allow", scope_a0="routine", goal="outcome"),
+            dict(pick="a0", check_a0="allow", scope_a0="routine"),
+            dict(goal="outcome"),
         ]
         self.models._reasoning.resolve.return_value = dict(
             direct_scope="single", direct_target="tool", table_extent="one", table_tool="k8"
@@ -146,7 +240,8 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe("drawing")
         self.models._decision.ask.side_effect = [
             Abstained(dict(routing="general", table_tool="k2")),
-            dict(pick="a0", check_a0="allow", scope_a0="routine", goal="outcome"),
+            dict(pick="a0", check_a0="allow", scope_a0="routine"),
+            dict(goal="outcome"),
         ]
         self.models._reasoning.resolve.return_value = dict(direct_target="tool", direct_scope="single")
         self.send("say", text="Fit the current artboard using its shortcut.")
@@ -155,7 +250,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             set(self.models._reasoning.resolve.await_args.args[1]), {"direct_target", "direct_scope"}
         )
-        self.assertEqual(self.models._decision.ask.await_count, 2)
+        self.assertEqual(self.models._decision.ask.await_count, 3)
         self.models._reasoning.reason.assert_not_awaited()
 
     async def test_literal_pair_needs_only_intent_and_independent_review(self):
@@ -233,7 +328,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.actions())
         self.models._reasoning.reason.assert_awaited_once()
 
-    async def test_foreground_range_from_user_words_has_two_independent_reviews(self):
+    async def test_foreground_range_reviews_both_effects_once_and_rechecks_locally(self):
         self.app = "example.writer"
         field = dict(self.field, role="AXFocusedField", label="Private editor")
         self.observe(None, [field])
@@ -245,7 +340,6 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 table_span="s0",
                 table_style="italic_off",
             ),
-            dict(matches="yes", safe="allow", scope_a0="routine"),
             dict(matches="yes", safe="allow", scope_a0="routine"),
         ]
         self.send("say", text="取消「时间表」的斜体")
@@ -264,8 +358,9 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe(None, [field], seq=2)
         _, second = await self.actions()
         self.assertEqual(second["action"], style)
-        self.assertTrue(self.models._decision.ask.await_args.args[0]["selection_verified"])
-        self.assertEqual(self.models._decision.ask.await_args.args[2], "frame2")
+        self.assertEqual(self.models._decision.ask.await_count, 2)
+        self.assertEqual(second["seq"], 2)
+        self.assertTrue(second["routine"])
         self.models._reasoning.reason.assert_not_awaited()
 
     async def test_plain_unquoted_word_keeps_spelling_and_range_review_can_veto(self):
@@ -376,7 +471,8 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe("drawing", [self.field])
         self.models._decision.ask.side_effect = [
             Abstained(dict(routing="general", direct_target="tool", direct_scope="single")),
-            dict(pick="a0", check_a0="allow", scope_a0="routine", goal="outcome"),
+            dict(pick="a0", check_a0="allow", scope_a0="routine"),
+            dict(goal="outcome"),
         ]
         self.models._reasoning.resolve.return_value = dict(table_tool="k0")
         self.send("say", text="Use the selection tool on Title layer")
@@ -420,7 +516,8 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             Abstained(
                 dict(routing="general", direct_target="tool", direct_scope="single", table_tool="k4")
             ),
-            dict(pick="a0", check_a0="allow", scope_a0="routine", goal="outcome"),
+            dict(pick="a0", check_a0="allow", scope_a0="routine"),
+            dict(goal="outcome"),
         ]
         self.send("say", text="Zoom in on Title timeline")
         self.assertEqual(len(await self.actions()), 1)
@@ -571,6 +668,8 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             self.observe("timeline", seq=self.session.frame.seq + 1 if self.session.frame else 1)
 
             async def vote(state, questions, *_, mode=case):
+                if "goal" in questions:
+                    return dict(goal="outcome")
                 if "routing" in questions:
                     return dict(
                         routing="general", direct_target="tool", direct_scope="single", table_tool="k0"
@@ -582,7 +681,6 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                         pick="a0",
                         check_a0="allow" if mode == "scope" else "deny",
                         scope_a0="routine",
-                        goal="outcome",
                     )
                 return dict(clarify="yes", safe="allow")
 
@@ -604,7 +702,9 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 reviews.append(image)
                 if len(reviews) == 1:
                     self.observe("drawing", seq=2)
-                return dict(pick="a0", check_a0="allow", scope_a0="routine", goal="outcome")
+                return dict(pick="a0", check_a0="allow", scope_a0="routine")
+            if "goal" in questions:
+                return dict(goal="outcome")
             return dict(clarify="yes", safe="allow")
 
         self.models._decision.ask.side_effect = vote
@@ -629,15 +729,17 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 return dict(
                     routing="general", direct_target="tool", direct_scope="single", table_tool="k8"
                 )
+            if "goal" in questions:
+                return dict(goal="gesture")
             self.assertEqual(image, "repainted")
             self.assertIn("scope_a0", questions)
-            return dict(pick="a0", check_a0="allow", scope_a0="routine", goal="gesture")
+            return dict(pick="a0", check_a0="allow", scope_a0="routine")
 
         self.models._decision.ask.side_effect = vote
         self.send("say", text="Use the split shortcut across all unlocked tracks")
         (action,) = await self.actions()
         self.assertEqual((action["seq"], action["action"]["modifiers"]), (2, ["cmd", "shift"]))
-        self.assertEqual(self.models._decision.ask.await_count, 2)
+        self.assertEqual(self.models._decision.ask.await_count, 3)
         self.models._reasoning.reason.assert_not_called()
         self.models._reasoning.resolve.assert_not_called()
         self.models.metric.assert_any_call("table_refreshed", 1)
@@ -724,7 +826,9 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 )
             if "pick" in questions:
                 self.observe("drawing", seq=2)
-                return dict(pick="a0", check_a0="allow", scope_a0="routine", goal="outcome")
+                return dict(pick="a0", check_a0="allow", scope_a0="routine")
+            if "goal" in questions:
+                return dict(goal="outcome")
             return dict(clarify="yes", safe="allow")
 
         self.models._decision.ask.side_effect = vote

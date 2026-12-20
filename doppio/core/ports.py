@@ -49,6 +49,12 @@ class Voice(Protocol):
 
 class Desktop(Protocol):
     @property
+    def control_revision(self) -> int: ...
+    @property
+    def image_revision(self) -> int: ...
+    @property
+    def modal_active(self) -> bool: ...
+    @property
     def frame(self) -> Frame | None: ...
     @property
     def controls(self) -> list[dict]: ...
@@ -89,6 +95,7 @@ class Desktop(Protocol):
         pace: float = 0,
         response_budget: float = 1.5,
         quiet: float = 0,
+        watch_dialog: bool = False,
         destinations: tuple[str, ...] = (),
         require_change: bool = True,
     ) -> Frame: ...

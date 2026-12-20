@@ -41,6 +41,7 @@ from ..domain.decisions import (
     Uncertain,
     UnclearEdit,
     UnclearGoal,
+    UnclearTextEdit,
     UnconfirmedInsertion,
     UnverifiedPointer,
     UnverifiedReaction,
@@ -77,6 +78,7 @@ from .workflows.navigation import (
     open_result,
     result_page,
 )
+from .workflows.observation import Observation
 from .workflows.outcomes import TurnGoal
 from .workflows.video import scan
 from .workflows.visual_links import visual_result
@@ -262,6 +264,10 @@ async def execute(
         verification = "missing_target"
         if intent in {"up", "down", "left", "right"}:
             verification = "missing_game"
+        elif isinstance(problem, UnclearTextEdit):
+            verification = "unclear_text_edit"
+        elif isinstance(problem, UnclearGoal):
+            verification = "unclear_goal"
         elif route and route.choice == "ask":
             work.desktop.metric("window_ambiguous", 1)
             verification = "ambiguous_window"
@@ -355,7 +361,7 @@ async def _execute(
         and not guide
         and work.settings.continuous
         and source in {"typed", "speech"}
-        and not work.state.clarification
+        and (not work.state.clarification or direct.new_edit and isinstance(direct.action, SelectText))
     ):
         if intent == "launch":
             if isinstance(direct.action, Open):
@@ -368,6 +374,21 @@ async def _execute(
             intent = "resolve_launch"
         elif (
             intent == "command"
+            and direct.inspect_buttons
+            and work.visual_decisions
+            and direct.current(work.desktop)
+        ):
+            # Current labels are shown only in the live, committed visual review.
+            options = [
+                Press(op="press", id=c["id"]) for c in work.desktop.controls if c["role"] == "AXButton"
+            ]
+            candidate = Plan(alternatives=options, more=True)
+            candidate._goal = "outcome"
+            work.desktop.metric("indexed_buttons", 1)
+            await plan_steps(work, text, source, guide=False, initial=candidate, table=direct)
+            return
+        elif (
+            intent == "command"
             and direct.table
             and isinstance(direct.action, (Fill, Insert, Key, SelectText))
         ):
@@ -377,11 +398,20 @@ async def _execute(
             work.ui.check_current()
             if ready:
                 work.desktop.metric("table_candidate", 1)
+                if isinstance(action, SelectText):
+                    work.desktop.metric("text_plan_nominated", 1)
+                    if direct.new_edit:
+                        # Keep uncertain prior receipts. This request was
+                        # independently classified as a self-contained edit.
+                        work.state.clarification = None
+                        work.desktop.metric("fresh_edit", 1)
                 candidate = Plan(alternatives=[action])
                 # One supported command can still describe a result. Only
                 # the independent review can classify it as a gesture.
-                if tool and direct.outcome:
-                    candidate._goal = "outcome"
+                if tool and (direct.outcome or direct.tool_goal):
+                    candidate._goal = "outcome" if direct.outcome else direct.tool_goal
+                    if direct.tool_goal:
+                        work.desktop.metric("tool_goal_combined", 1)
                 await plan_steps(work, text, source, guide=False, initial=candidate, table=ready)
                 return
             work.desktop.metric("table_stale", 1)
@@ -609,6 +639,8 @@ async def plan_steps(
             image = ""
         quick = initial if initial and isinstance(initial.alternatives[0], (Fill, Insert)) else None
         if table and not step:
+            if table.inspect_buttons:
+                state["indexed_buttons"] = True
             if not initial:
                 work.desktop.metric("table_fallback", 1)
             elif not table.current(work.desktop):
@@ -754,7 +786,31 @@ async def plan_steps(
             return
         observed_input = None
         reviewed_table = table if initial is plan else None
-        preselected = initial is plan and plan._routine is plan.alternatives[0]
+        preselected = (initial is plan or continuation is plan) and plan._routine is plan.alternatives[0]
+        # The first live review explicitly covered literal, direction and
+        # style. The host consumes a one-use proof for that exact nested effect.
+        if selected and selected_view and selected_view.local_review(work, frame):
+            plan._routine = plan.alternatives[0]
+            preselected = True
+            work.desktop.metric("style_review_local", 1)
+        indexed_binding = (
+            Observation.capture(work.desktop, frame) if state.get("indexed_buttons") else None
+        )
+        edit_binding = None
+        proposed = plan.alternatives[0]
+        if (
+            isinstance(proposed, SelectText)
+            and proposed.then
+            and not guide
+            and frame
+            and frame.foreground
+            and work.visual_decisions
+            and state.get("continuous")
+            and not state.get("pending_question")
+            and not goal.surface
+            and range_editor(state.get("controls", ()))
+        ):
+            edit_binding = Observation.capture(work.desktop, frame)
         initial = None
         if (
             not goal.scope
@@ -848,6 +904,8 @@ async def plan_steps(
             return
         stage = state.get("navigation_progress")
         goal.check_replay(action)
+        if indexed_binding and not indexed_binding.current(work.desktop):
+            raise MissingTarget("The button inventory changed before dispatch.")
         scope = state.get("shortcut_scope")
         if frame and editor_command(scope, action):
             if (
@@ -1091,6 +1149,10 @@ async def plan_steps(
                         continue
                     return
                 data = action.model_dump()
+                if edit_binding and not (
+                    routine and action is proposed and edit_binding.current(work.desktop)
+                ):
+                    edit_binding = None
                 progress.check(frame.image if frame else "", data)
                 work.state.insertion = None
                 try:
@@ -1156,6 +1218,19 @@ async def plan_steps(
                         return
                     work.desktop.metric("field_unconfirmed", 1)
                     raise UnverifiedReaction(str(pending)) from None
+                except Rejected:
+                    if isinstance(action, StyleText):
+                        # The preceding selection receipt is not a style receipt.
+                        # Preserve the uncertainty without replaying either step.
+                        work.state.history.append(
+                            {
+                                "action": data,
+                                "receipt": "Style not verified.",
+                                "unconfirmed_operation": True,
+                            }
+                        )
+                        work.desktop.metric("style_incomplete", 1)
+                    raise
                 preflight = None
                 remember_insertion(work, frame, action, info)
                 record = {"action": data, "receipt": info or "dispatched, verify on screen"}
@@ -1169,14 +1244,19 @@ async def plan_steps(
                 if isinstance(action, SelectText):
                     if info != "Exact selection verified.":
                         raise UnverifiedReaction("Could not verify the exact selection.")
+                    # Only the selection landed. Never show the next planner
+                    # a nested effect as part of the completed operation.
+                    record["action"] = data | {"then": None}
                     if not action.then:
                         return
-                    selected = action
+                    selected = action.model_copy(deep=True)
                     after = await work.desktop.settle(frame, require_change=False)
                     work.ui.check_current()
                     if not frame.same_surface(after):
                         raise MissingTarget("The editor changed.")
-                    selected_view = SelectionView(after, range_editor(state.get("controls", ())))
+                    selected_view = SelectionView(
+                        after, range_editor(state.get("controls", ())), edit_binding
+                    )
                     continue
                 if isinstance(action, StyleText):
                     if info not in {"Style verified.", "Style already set."}:
@@ -1216,10 +1296,13 @@ async def plan_steps(
                         await work.desktop.next_frame(after.seq, frame.window)
                         continue
                     current = await work.desktop.settle(
-                        frame, pace=work.settings.pace, quiet=0.12 if goal.scope == "outcome" else 0
+                        frame,
+                        pace=work.settings.pace,
+                        quiet=0.12 if goal.scope == "outcome" else 0,
+                        watch_dialog=goal.scope == "outcome" and isinstance(action, (Press, Click)),
                     )
                     work.ui.check_current()
-                    goal.observed(frame, current)
+                    goal.observed(frame, current, work.desktop)
                     if goal.surface and isinstance(action, Click) and not state.get("background"):
                         activated_labels.clear()
                         navigation_progress = "activated_button"

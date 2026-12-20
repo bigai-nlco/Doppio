@@ -5,6 +5,7 @@ import time
 import uuid
 from collections.abc import Callable
 
+from ..core.candidates import workspace_controls
 from ..core.ports import Emit, Metric
 from ..domain.actions import APPROVAL_OPS, Approval
 from ..domain.context import DispatchTiming, Frame
@@ -30,6 +31,13 @@ _REVIEW_FAILURES = {
     "Review foreground changed": ("review_foreground", "The reviewed window lost focus."),
     "Review image changed": ("review_image", "The reviewed view changed before the action."),
 }
+_FOCUS_FAILURES = {
+    "Text editor inactive": "text_focus_inactive",
+    "Text foreground changed": "text_focus_foreground",
+    "Text focus changed": "text_focus_changed",
+    "Text focus other control": "text_focus_control",
+    "Text focus other application": "text_focus_foreign",
+}
 _TEXT_FAILURES = {
     "Text request unavailable": ("text_request", "Name the exact text in your request."),
     "Text focus unavailable": ("text_focus", "Focus the editor containing the text."),
@@ -37,6 +45,10 @@ _TEXT_FAILURES = {
         "text_focus_conflict",
         "The system and application disagree on the active editor.",
     ),
+    **{
+        result: ("text_focus_conflict", "Focus the intended editor and try again.")
+        for result in _FOCUS_FAILURES
+    },
     "Text editor unavailable": ("text_editor", "The focused control isn't an eligible text editor."),
     "Text ownership changed": ("text_owner", "The editor or its document changed."),
     "Style indicator changed": (
@@ -144,6 +156,20 @@ class NativeDesktop:
         self._surface_seq = -1
         self._last_change: tuple[int, int | None] = (-1, None)
         self._changed_at = 0.0
+        self.control_revision = 0
+        self._inventory: tuple | None = None
+        self._dialog_ready = False
+        self.modal_active = False
+
+    @property
+    def image_revision(self) -> int:
+        """Sequence of the most recent distinct paint, excluding heartbeats."""
+        return self._last_change[0]
+
+    def _invalidate_inventory(self) -> None:
+        self.control_revision += 1
+        self._inventory = None
+        self._dialog_ready = False
 
     def revoke(self) -> None:
         self._timing = None
@@ -155,6 +181,8 @@ class NativeDesktop:
         self.pending.clear()
 
     def _clear_controls(self) -> None:
+        self._dialog_ready = False
+        self.modal_active = False
         self.controls = []
         self.shortcut_scope = None
         self.service = None
@@ -164,6 +192,7 @@ class NativeDesktop:
 
     def reset(self) -> None:
         self.revoke()
+        self._invalidate_inventory()
         self.frame = None
         self.windows = ()
         self.image_seq = self._surface_seq = -1
@@ -188,6 +217,8 @@ class NativeDesktop:
             msg.foreground,
             msg.desktop_unavailable,
         )
+        if not same or msg.desktop_unavailable:
+            self._invalidate_inventory()
         if msg.desktop_unavailable:
             # A display filter may be unavailable on an otherwise clear
             # Finder desktop. Never reuse old screen evidence in that state.
@@ -292,6 +323,7 @@ class NativeDesktop:
             and (msg.seq is None or self.image_seq <= msg.seq <= self.frame.seq)
         ):
             modal = any(item.modal for item in msg.items)
+            self.modal_active = modal
             self.controls = [
                 item.model_dump(exclude_none=True)
                 for item in msg.items
@@ -304,6 +336,22 @@ class NativeDesktop:
             )
             self.service = msg.service if self.frame.app == "com.google.Chrome" else None
             self.editor = bool(self.service and self.service != "other" and msg.editor)
+            inventory = (
+                self.service,
+                self.editor,
+                self.shortcut_scope,
+                modal,
+                workspace_controls(self.controls),
+            )
+            if self._inventory != inventory:
+                self._inventory = inventory
+                self.control_revision += 1
+            self._dialog_ready = bool(
+                msg.seq is not None
+                and self.frame.foreground
+                and modal
+                and any(c["role"] == "AXButton" and c.get("enabled") is True for c in self.controls)
+            )
             self._route_ready.set()
             self._controls_changed.set()
             # A repaint can confirm the editor route without yielding any
@@ -401,6 +449,7 @@ class NativeDesktop:
         pace: float = 0,
         response_budget: float = 1.5,
         quiet: float = 0,
+        watch_dialog: bool = False,
         destinations: tuple[str, ...] = (),
         require_change: bool = True,
     ) -> Frame:
@@ -462,8 +511,21 @@ class NativeDesktop:
                         # restart this interval or move the response deadline.
                         remaining = self._changed_at + quiet - time.monotonic()
                         if remaining > 0:
-                            await asyncio.sleep(remaining)
-                            continue
+                            if watch_dialog and self._dialog_ready:
+                                # A fresh modal is an intermediate state. The
+                                # continuation still needs its own visual review.
+                                self.metric("dialog_ready", 1)
+                            else:
+                                if watch_dialog:
+                                    self._controls_changed.clear()
+                                    try:
+                                        async with asyncio.timeout(remaining):
+                                            await self._controls_changed.wait()
+                                    except TimeoutError:
+                                        pass
+                                else:
+                                    await asyncio.sleep(remaining)
+                                continue
                         if current.image != before.image:
                             self.metric("observed_change", 1)
                         return current
@@ -625,6 +687,8 @@ class NativeDesktop:
             if failure := _REVIEW_FAILURES.get(receipt.result) or _TEXT_FAILURES.get(receipt.result):
                 signal, message = failure
                 self.metric(signal, 1)
+                if detail := _FOCUS_FAILURES.get(receipt.result):
+                    self.metric(detail, 1)
                 if receipt.result in _TEXT_FAILURES:
                     self.metric("text_unavailable", 1)
                     self.metric("receipt_failed", 1)

@@ -22,12 +22,14 @@ private final class LocalDocument: RangeEditor {
   var selectionOffset = 0
   var focused = true
   var acknowledge = true
+  var postedReadbacks: [Bool?] = []
   var posts = 0
   func current(_ span: FieldRevision.Span) -> Bool {
     focused && span.matches((content.string as NSString).substring(with: span.range))
   }
   func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool? {
-    style.state(content.attributedSubstring(from: span.range))
+    if posts > 0, !postedReadbacks.isEmpty { return postedReadbacks.removeFirst() }
+    return style.state(content.attributedSubstring(from: span.range))
   }
   func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64 {
     guard valid() else { throw Failure("Revoked") }
@@ -262,26 +264,66 @@ final class ExactTextTests: XCTestCase {
   private var spanZero: NSRange { NSRange(location: 0, length: 5) }
 
   func testFocusNeedsAnUninterruptedForegroundEditorOrItsVerifiedContainer() {
-    func accepts(
-      same: Bool = false, page: Bool = false, panel: Bool = false,
-      active: Bool = true, front: Bool = true
-    ) -> Bool {
-      FocusedEditor.acceptsFocus(
-        sameEditor: same, samePage: page, ownPanel: panel,
-        active: active, front: front)
+    func resolve(_ owner: EditorFocus.SystemOwner, active: Bool = true, front: Bool = true)
+      -> EditorFocus
+    {
+      EditorFocus.resolve(owner, front: front, sameField: true, active: active)
     }
-    XCTAssertTrue(accepts(same: true))
-    XCTAssertTrue(accepts(panel: true))
-    XCTAssertTrue(accepts(page: true))
-    XCTAssertFalse(accepts())
-    XCTAssertFalse(accepts(page: true, active: false))
-    XCTAssertFalse(accepts(panel: true, active: false))
-    XCTAssertFalse(accepts(same: true, front: false))
-    XCTAssertFalse(accepts(panel: true, front: false))
+    XCTAssertEqual(resolve(.editor), .ready)
+    XCTAssertEqual(resolve(.editor, front: false), .frontChanged)
+    for source in [EditorFocus.SystemOwner.document, .window, .companion] {
+      XCTAssertEqual(resolve(source), .ready)
+      XCTAssertEqual(resolve(source, active: false), .inactive)
+      XCTAssertEqual(resolve(source, front: false), .frontChanged)
+      XCTAssertEqual(
+        EditorFocus.resolve(source, front: true, sameField: false, active: true), .editorChanged)
+    }
+    XCTAssertEqual(resolve(.unrelated), .otherControl)
+    XCTAssertEqual(resolve(.foreign), .foreign)
     for role in ["AXLink", "AXButton", "AXTextField", "AXWebArea", "AXSecureTextField"] {
       XCTAssertFalse(DoubleClick.acceptsChild(role, hasAction: false))
     }
     XCTAssertTrue(DoubleClick.acceptsChild("AXStaticText", hasAction: false))
+  }
+
+  func testFocusHandoffKeepsTheOriginalFieldAndStopsAtConflictingEvidence() async throws {
+    var samples: [EditorFocus] = [.inactive, .ready]
+    try await EditorFocus.awaitHandoff { samples.removeFirst() }
+    XCTAssertTrue(samples.isEmpty)
+    for conflict in [EditorFocus.editorChanged, .foreign, .otherControl, .frontChanged] {
+      samples = [.inactive, conflict, .ready]
+      do {
+        try await EditorFocus.awaitHandoff { samples.removeFirst() }
+        XCTFail("A later match cannot rescue a different target")
+      } catch let failure as Failure {
+        XCTAssertEqual(failure.message, conflict.failure?.message)
+      }
+      XCTAssertEqual(samples, [.ready])
+    }
+  }
+
+  func testFocusHandoffIsBoundedAndCancellable() async {
+    var polls = 0
+    do {
+      try await EditorFocus.awaitHandoff {
+        polls += 1
+        return .inactive
+      }
+      XCTFail("Unconfirmed focus")
+    } catch {
+      XCTAssertEqual((error as? Failure)?.message, "Text editor inactive")
+      XCTAssertLessThanOrEqual(polls, 5)
+    }
+    let task = Task {
+      try await EditorFocus.awaitHandoff { .inactive }
+    }
+    task.cancel()
+    do {
+      try await task.value
+      XCTFail("Cancelled focus wait succeeded")
+    } catch {
+      XCTAssertTrue(error is CancellationError)
+    }
   }
 
   func testToolbarEvidenceNeedsAnExactCommandAndBinaryState() {
@@ -461,6 +503,23 @@ final class ExactTextTests: XCTestCase {
     } catch {
       XCTAssertEqual(editor.selections, 1)
       XCTAssertEqual(editor.posts, 0)
+    }
+  }
+
+  @MainActor func testRevertedStyleReadingCannotVerifyOrPostAgain() async throws {
+    let editor = LocalDocument()
+    editor.selection = span.range
+    editor.acknowledge = false
+    editor.postedReadbacks = [true, false, true, true]
+    let style = try ExactText.Style(styleData)
+    do {
+      _ = try await ExactText.apply(
+        editor, span: span, initial: span.range, style: style, prior: false
+      ) { true }
+      XCTFail("One transient style value must not prove completion")
+    } catch is Failure {
+      XCTAssertEqual(editor.posts, 1)
+      XCTAssertEqual(editor.postedReadbacks.count, 2)
     }
   }
 

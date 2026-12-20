@@ -12,8 +12,15 @@ from ..candidates import workspace_controls
 from ..perception import outcome_evidence
 from ..ports import Desktop
 from .context import Work
+from .observation import Observation
 
 _OBSERVABLE = {"press", "click", "key", "wait", "scroll", "drag"}
+
+
+def _modal(desktop: Desktop) -> bool:
+    # A disabled dialog can block the document without offering any enabled
+    # controls. The host inventory filters those controls out of action menus.
+    return desktop.modal_active is True or any(c.get("modal") for c in desktop.controls)
 
 
 def _button_key(control: dict) -> tuple[bool, str]:
@@ -37,6 +44,7 @@ class TurnGoal:
     incomplete: Frame | None = None
     attempted: list[dict] = field(default_factory=list)
     deadline: float | None = None
+    settled: Observation | None = None
 
     def restrict(self, approval: Approval | None) -> None:
         if approval and self.approval and self.approval != approval:
@@ -116,7 +124,7 @@ class TurnGoal:
                 or not frame
                 or not frame.same_view(desktop.frame)
                 or not frame.image
-                or any(c.get("modal") for c in desktop.controls)
+                or _modal(desktop)
             ):
                 raise UnverifiedReaction("Completion evidence changed during review.")
             if self.incomplete and self.incomplete.same_view(frame):
@@ -139,7 +147,7 @@ class TurnGoal:
         elif self.scope == "gesture":
             desktop.metric("gesture_done", 1)
 
-    def observed(self, before: Frame, current: Frame) -> None:
+    def observed(self, before: Frame, current: Frame, desktop: Desktop | None = None) -> None:
         if self.scope != "outcome":
             return
         if not current.continues(before) or before.same_view(current):
@@ -148,6 +156,7 @@ class TurnGoal:
         self.compared = False
         self.incomplete = None
         self.before, self.surface = before, current
+        self.settled = Observation.capture(desktop, current) if desktop else None
         self.deadline = time.monotonic() + 12
 
     async def complete(self, work: Work, state: dict, frame: Frame | None) -> bool:
@@ -163,7 +172,7 @@ class TurnGoal:
             or not state.get("continuous")
             or not self.attempted
             or self.approval
-            or any(c.get("modal") for c in work.desktop.controls)
+            or _modal(work.desktop)
         ):
             return False
         self.compared = True
@@ -188,20 +197,37 @@ class TurnGoal:
         def evidence():
             # The pair has no control indices. AX order alone cannot invalidate
             # it, but every control identity, label, role and workspace must match.
-            return (desktop.service, desktop.shortcut_scope, workspace_controls(desktop.controls))
+            return (
+                desktop.control_revision,
+                desktop.service,
+                desktop.shortcut_scope,
+                workspace_controls(desktop.controls),
+            )
 
         alternate: Frame | None = None
         masked = False
+        last = self.attempted[-1]
+        target = (last["x"], last["y"]) if last["op"] == "click" else None
+        # The scan may already have witnessed two paints of the same result.
+        # Exclude a disjoint transient region on the FIRST comparison. The
+        # reviewer must still establish the effect from the remaining pixels.
+        if (
+            self.settled
+            and self.settled.current(desktop, transition=True)
+            and frame.continues(self.settled.frame)
+            and not frame.same_view(self.settled.frame)
+        ):
+            alternate = self.settled.frame
 
         def unchanged() -> bool:
             work.ui.check_current()
             self.check(desktop.frame)
-            if any(c.get("modal") for c in desktop.controls):
+            if _modal(desktop):
                 raise UnverifiedReaction("A new dialog needs attention.")
-            if not frame.same_view(desktop.frame) and not (
+            if (paint != desktop.image_revision or not frame.same_view(desktop.frame)) and not (
                 masked
                 and alternate
-                and alternate.same_view(desktop.frame)
+                and (alternate.same_view(desktop.frame) or frame.same_view(desktop.frame))
                 and desktop.frame.continues(frame)
             ):
                 desktop.metric("goal_pixels_changed", 1)
@@ -212,8 +238,11 @@ class TurnGoal:
             return True
 
         controls = evidence()
+        paint = desktop.image_revision
         for attempt in range(2):
             if attempt:
+                alternate = None
+                masked = False
                 # A transition can finish while constructing the pair, scanning
                 # controls, or waiting for the reviewer. Retire its verdict.
                 # This path can only verify completion or stop, never act.
@@ -226,19 +255,23 @@ class TurnGoal:
                     self.origin.same_view(current)
                     or (self.incomplete and self.incomplete.same_view(current))
                     or (not frame.same_view(current) and not current.continues(frame))
-                    or any(c.get("modal") for c in desktop.controls)
+                    or _modal(desktop)
                 ):
                     raise UnverifiedReaction("The result no longer matches the reviewed surface.")
-                # Only a fresh, masked second review can cover either of
-                # two known images. Never reuse the first verdict.
+                # Recompute both sides of the comparison and retire the old verdict.
                 if not self.incomplete and controls == evidence() and current.continues(frame):
                     alternate = frame
                 frame = current
                 controls = evidence()
+                paint = desktop.image_revision
             if not unchanged():
                 continue
             pair, masked = await asyncio.to_thread(
-                outcome_evidence, self.origin.image, frame.image, alternate.image if alternate else ""
+                outcome_evidence,
+                self.origin.image,
+                frame.image,
+                alternate.image if alternate else "",
+                target,
             )
             if not unchanged():
                 continue
@@ -248,7 +281,7 @@ class TurnGoal:
                     raise UnverifiedReaction("The result could not be compared.")
                 return False
             if masked:
-                desktop.metric("goal_masked_recheck", 1)
+                desktop.metric("goal_masked_recheck" if attempt else "goal_masked_first", 1)
             verdict = await self._compare(work, state, pair, masked=masked)
             work.ui.check_current()
             if verdict.get("safe") != "allow":

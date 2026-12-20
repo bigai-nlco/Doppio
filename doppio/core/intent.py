@@ -156,6 +156,13 @@ async def classify(
             context["foreground_editor"] = (
                 "One eligible text area in the current view. Focus needs a live check."
             )
+            if clarification:
+                questions["new_edit"] = question(
+                    "Does the latest utterance alone give a complete independent instruction "
+                    "to select or format one exact passage? Exclude answers to earlier questions, "
+                    "retries of uncertain effects and references to previous work.",
+                    {"yes": "New explicit edit", "no": "Follow-up, retry or uncertain"},
+                )
         if direct.table and direct.table.scope:
             context["foreground_workspace"] = direct.table.scope
         if direct.button:
@@ -182,8 +189,17 @@ async def classify(
         # still need independent board verification before any input.
         if result["intent"] in {"left", "right", "up", "down", "stop", "ignore", "cancel"}:
             return result["intent"]
-        if direct and "direct_target" in questions:
+        if (
+            direct
+            and "direct_target" in questions
+            and (
+                not clarification
+                or result.get("new_edit") == "yes"
+                and result.get("direct_target") == "range"
+            )
+        ):
             direct.collect(result)
+            direct.new_edit = bool(clarification and direct.action)
         if windows:
             windows.choice = result["window"]
             windows.visibility = result["visibility"]
@@ -279,6 +295,7 @@ async def interpret(
             state.clarification,
             continuous=continuous,
             windows=windows,
+            direct=direct,
         )
     return await classify(
         models,

@@ -158,7 +158,12 @@ def _outcome_image(encoded: str) -> Image.Image | None:
     return None
 
 
-def _mask_blink(origin: Image.Image, current: Image.Image, previous: Image.Image) -> bool:
+def _mask_blink(
+    origin: Image.Image,
+    current: Image.Image,
+    previous: Image.Image,
+    target: tuple[float, float] | None = None,
+) -> bool:
     """Exclude a small alternating region only outside the observed edit.
 
     The two candidate frames must be byte-identical outside the mask. One
@@ -172,6 +177,13 @@ def _mask_blink(origin: Image.Image, current: Image.Image, previous: Image.Image
         return False
     x, y, right, bottom = box
     w, h = current.size
+    if target:
+        # Never mask a change around the last pointer target. This veto
+        # supplements the global comparison and supplies no authority.
+        px, py = target[0] * (w - 1), target[1] * (h - 1)
+        radius = max(24, round(min(w, h) * 0.05))
+        if x - radius <= px <= right + radius and y - radius <= py <= bottom + radius:
+            return False
     if right - x > w / 8 or bottom - y > h / 8 or (right - x) * (bottom - y) > w * h / 200:
         return False
     margin = (max(0, x - 16), max(0, y - 16), min(w, right + 16), min(h, bottom + 16))
@@ -185,13 +197,15 @@ def _mask_blink(origin: Image.Image, current: Image.Image, previous: Image.Image
     return True
 
 
-def outcome_evidence(before: str, after: str, previous: str = "") -> tuple[str | None, bool]:
+def outcome_evidence(
+    before: str, after: str, previous: str = "", target: tuple[float, float] | None = None
+) -> tuple[str | None, bool]:
     """Build a comparison and say whether it covers both observed variants."""
     origin, current = _outcome_image(before), _outcome_image(after)
     if origin is None or current is None or origin.size != current.size:
         return None, False
     prior = _outcome_image(previous) if previous else None
-    masked = prior is not None and _mask_blink(origin, current, prior)
+    masked = prior is not None and _mask_blink(origin, current, prior, target)
     for view in (origin, current):
         view.thumbnail((1568, 776), Image.Resampling.LANCZOS)
     if not ImageChops.difference(origin, current).getbbox():

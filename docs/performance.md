@@ -2,6 +2,14 @@
 
 A voice request can spend time in speech detection, transcription, model calls, native validation and the target application. Pick an observable start and finish before comparing runs. Use a monotonic clock within each process. Never subtract a Python timestamp from a Mac timestamp.
 
+## Paired controller replay
+
+Run `.venv/bin/python -m benchmark.decision_replay --runs 10 --decision-ms 424 --reason-ms 2453` for a synthetic timing comparison. Use the same fixture, delay values and pace on both source revisions. The harness exercises the session, choice gateway, desktop adapter and receipt handling. It supplies fixed decisions, generated frames and synthetic receipts. No provider calls, microphone, screen capture or OS input are involved. Count failures, first receipt and elapsed time separately. A successful replay establishes control flow only. The fixed delays exclude real changes in request size, model quality and app response time.
+
+- `indexed_buttons`, `dialog_review_combined` and `tool_goal_combined` identify the shared decisions. `dialog_ready` counts early modal observations.
+- `style_review_local` records a local scope check. Verify the final native receipt independently. `style_incomplete` records a failed follow-up and `fresh_edit` identifies a new edit after clarification.
+- `goal_masked_first` counts comparisons using two post-input frames already observed during control discovery. Compare with `goal_masked_recheck` and the actual number of provider calls.
+
 ## What to measure
 
 Use `routing_refreshed` and `window_ambiguous` to distinguish a late control scan from an unresolved window. For exact text, `text_match_failed`, `text_safety_failed` and `text_scope_failed` precede any native input. Native range and style counters apply only if the controller issued the step. `selection_ms` includes failed reviews. `workspace_refreshed` records a new visual decision before any dispatch. `goal_compare` counts read-only comparisons. Check `goal_done`, the final application state and any subsequent questions separately.
@@ -32,6 +40,12 @@ A frame change can be unrelated to the request. Check the actual controls, pixel
 - [OSWorld](osworld.md) measures guest task outcomes. Host boot time, model time, simulated-user steps and evaluator time have different boundaries.
 
 ## Reading the interaction trace
+
+Separate the stopping decision from checking the result. `goal_intent_ms` times a standalone text-only goal decision. It can overlap a visual review inside `selection_ms`. `goal_completion_ms` times the later comparison request, including any escalation. Both timers include cancelled waits. Use the union of overlapping intervals for elapsed time and count individual requests separately for cost. `goal_vote_*` records the chosen scope. `goal_scope_text` and `goal_completion_pending` distinguish reasoner requests for instruction scope and completion.
+
+For text edits, compare `text_plan_nominated` and `text_plan_reasoned` with `text_plan_select_only` and `text_plan_styled`. These describe proposal source and shape. `text_match_fast_yes`, `text_match_fast_no` and `text_match_pending` describe initial review. `text_match_reasoned_yes` and `text_match_reasoned_no` record resolved matches. `text_resolution_skipped` marks an incomplete vote with an already binding refusal. A rejection alone cannot identify whether the proposal or the review was wrong. Use labeled proposals to measure accuracy.
+
+On the Mac, `text_focus_conflict` counts focus failures. Its detail counters distinguish inactive field, lost foreground, changed editor, unrelated control and foreign app. Count each refusal once even if the trace also includes `text_unavailable` and `receipt_failed`. No text or editor identity is needed for these counters.
 
 Use `turn_step`, `request_index` and `dispatch_attempt` to separate step, decision and proposal counts. Compare `intent_prefetch_ms` (preparation before commit) with `intent_ms` (the remaining wait). Check `intent_invalidated`, `table_candidate`, `table_stale` and `table_fallback` alongside the `escalate_*` counters and `scan_wait_ms`. The enclosing `reasoning_resolved_ms` already includes `reasoning_ms` for that resolution.
 

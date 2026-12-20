@@ -58,12 +58,7 @@ class IntentCache:
             route = WindowRoute.snapshot(
                 self.desktop.frame, self.desktop.windows, self.state.task_window
             )
-            if (
-                self.route_applications
-                and not self.state.clarification
-                and not self.state.delegation
-                and not self.state.visible()
-            ):
+            if self.route_applications and not self.state.delegation and not self.state.visible():
                 direct = DirectChoices.snapshot(
                     text,
                     self.desktop.frame,
@@ -72,6 +67,13 @@ class IntentCache:
                     scope=self.desktop.shortcut_scope,
                     edits=self.state.insertion is None,
                 )
+                if self.state.clarification and direct:
+                    # Only optimize a complete new edit with its own live review.
+                    if not direct.table or not direct.table.passages:
+                        direct = None
+                    else:
+                        direct.apps = {}
+                        direct.button = None
         intent = await interpret(
             self.models,
             self.state,
@@ -102,6 +104,8 @@ class IntentCache:
             return ()
         return (
             self.desktop.windows,
+            self.desktop.image_revision,
+            self.desktop.control_revision,
             self.desktop.shortcut_scope,
             self.desktop.service,
             self.desktop.editor,

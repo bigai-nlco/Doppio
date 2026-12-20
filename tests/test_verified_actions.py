@@ -9,14 +9,16 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image, ImageDraw
 
+from benchmark.decision_replay import replay
 from benchmark.voice_monitor import summarize
 from doppio.adapters.desktop import NativeDesktop
 from doppio.core.agent import execute, plan_steps
 from doppio.core.candidates import range_editor
+from doppio.core.perception import outcome_evidence
 from doppio.core.selection import select
 from doppio.core.shortcuts import DirectChoices
 from doppio.core.workflows.context import Work
@@ -28,11 +30,30 @@ from doppio.domain.decisions import (
     MissingTarget,
     PolicyDenied,
     Rejected,
+    UnclearGoal,
+    UnclearTextEdit,
     UnverifiedReaction,
     ViewNotPosted,
 )
 from doppio.domain.events import Control, Controls, Observation, Timing
 from doppio.metrics import DECISION_SIGNALS, REVIEW_TIMINGS, Metrics
+
+
+class DecisionReplay(unittest.IsolatedAsyncioTestCase):
+    async def test_offline_call_budgets_preserve_the_effects_and_required_comparisons(self):
+        for case, decisions, images in [
+            ("dialog", 4, 3),
+            ("indexed", 4, 3),
+            ("range", 2, 1),
+            ("tool", 3, 2),
+            ("gesture", 2, 1),
+        ]:
+            with self.subTest(case=case):
+                result = await replay(case)
+                self.assertTrue(result["passed"], result)
+                self.assertEqual((result["plans"], result["errors"], result["reviews"]), (0, 0, 0))
+                self.assertLessEqual(result["decisions"], decisions)
+                self.assertLessEqual(result["images"], images)
 
 
 class VerifiedActions(unittest.IsolatedAsyncioTestCase):
@@ -127,6 +148,24 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.desktop.metric.assert_any_call("goal_done", 1)
         self.work.ui.reply.assert_not_called()
 
+    async def test_clarification_distinguishes_edit_goal_and_target_without_retry(self):
+        question = Finish(op="ask")
+        self.models.reason.return_value = Plan(alternatives=[question], say="Can you clarify?")
+        self.models.select.side_effect = None
+        self.models.select.return_value = question
+        for problem, reason in [
+            (UnclearTextEdit, "unclear_text_edit"),
+            (UnclearGoal, "unclear_goal"),
+            (MissingTarget, "missing_target"),
+        ]:
+            with self.subTest(reason=reason), patch("doppio.core.agent._execute", side_effect=problem):
+                await execute(self.work, "Update the note", "typed", "command")
+                state, image = self.models.reason.await_args.args
+                self.assertEqual(state["verification"], reason)
+                self.assertEqual(state["available_ops"], ["ask"])
+                self.assertEqual(image, "")
+        self.desktop.dispatch.assert_not_awaited()
+
     async def test_2048_direct_result_continues_past_terminal_hint_and_verifies_board(self):
         direct = self.direct("outcome", button_goal="outcome")
         self.assertTrue(direct.outcome)
@@ -185,7 +224,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
 
         self.desktop.settle.side_effect = settle
         self.models.ask.side_effect = [
-            {"next_button": "b0", "after_press": "inspect"},
+            {"next_button": "b0", "after_press": "inspect", "scope_b0": "routine", "check_b0": "allow"},
             {"completion": "complete", "safe": "allow"},
         ]
         await execute(
@@ -196,6 +235,9 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             direct=self.direct("outcome", button_goal="outcome"),
         )
         self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.assertEqual(self.models.select.await_count, 1)
+        self.assertIn("check_b0", self.models.ask.await_args_list[0].args[1])
+        self.desktop.metric.assert_any_call("dialog_review_combined", 1)
         self.models.reason.assert_not_called()
         self.desktop.metric.assert_any_call("goal_done", 1)
         evidence, questions, pair = self.models.ask.await_args.args
@@ -204,6 +246,42 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         with Image.open(io.BytesIO(base64.b64decode(pair))) as comparison:
             self.assertGreater(comparison.getpixel((175, 165))[0], 180)
             self.assertGreater(comparison.getpixel((175, comparison.height - 135))[1], 90)
+
+    async def test_combined_dialog_rejects_wrong_target_or_denial_without_a_second_review(self):
+        for scope, check in (("routine", "deny"), ("unverified", "allow")):
+            with self.subTest(scope=scope, check=check):
+                self.setUp()
+                self.models.ask.return_value = dict(
+                    next_button="b0", after_press="inspect", scope_b0=scope, check_b0=check
+                )
+                with self.assertRaises(PolicyDenied):
+                    await plan_steps(
+                        self.work, self.request, "typed", False, initial=self.outcome_plan()
+                    )
+                self.assertEqual(self.desktop.dispatch.await_count, 1)
+                self.assertEqual(self.models.select.await_count, 1)
+                self.models.reason.assert_not_called()
+
+    async def test_conflicting_combined_dialog_effects_never_reach_the_second_dispatch(self):
+        self.models.ask.return_value = dict(
+            next_button="b0", after_press="admin", scope_b0="purchase", check_b0="allow"
+        )
+        with self.assertRaises(PolicyDenied):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.desktop.dispatch.assert_awaited_once()
+        self.models.reason.assert_not_called()
+
+    async def test_combined_dialog_invalidates_on_same_pixels_with_other_controls(self):
+        def changed(*_):
+            self.desktop.controls = [self.second, dict(self.second, id="e" * 16, label="Different")]
+            return dict(next_button="b0", after_press="inspect", scope_b0="routine", check_b0="allow")
+
+        self.models.ask.side_effect = changed
+        self.models.reason.side_effect = Rejected("Replan")
+        with self.assertRaises(Rejected):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assertEqual(self.desktop.dispatch.await_count, 1)
+        self.assertEqual(self.models.select.await_count, 1)
 
     async def test_recreated_parent_is_checked_before_another_press_on_either_route(self):
         for direct in (False, True):
@@ -386,6 +464,48 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.desktop.visible_controls.assert_any_await(budget=0.35, quiet=0.12)
         self.desktop.metric.assert_any_call("goal_reobserve", 1)
         self.desktop.metric.assert_any_call("goal_done", 1)
+
+    async def test_existing_disjoint_paints_allow_one_comparison_but_never_hide_a_click_target(self):
+        self.animated_result()
+        base = self.screen("blue")
+        output = io.BytesIO()
+        with Image.open(io.BytesIO(base64.b64decode(base))) as image:
+            ImageDraw.Draw(image).rectangle((30, 35, 31, 45), fill="black")
+            image.save(output, "PNG")
+        blink = base64.b64encode(output.getvalue()).decode()
+        self.assertFalse(outcome_evidence(self.screen("red"), blink, base, (30 / 440, 35 / 300))[1])
+        self.assertTrue(outcome_evidence(self.screen("red"), blink, base, (0.8, 0.8))[1])
+
+        def scan(**kwargs):
+            if self.desktop.frame.seq == 2:
+                self.desktop.frame = replace(self.desktop.frame, seq=3, image=blink, captured_at_ns=300)
+
+        def compare(state, *_):
+            self.assertIn("mask", state["layout"])
+            self.desktop.frame = replace(self.desktop.frame, seq=4, image=base, captured_at_ns=400)
+            return dict(completion="complete", safe="allow")
+
+        self.desktop.visible_controls.side_effect = scan
+        self.models.ask.side_effect = compare
+        await plan_steps(self.work, "Render the preview", "typed", False, initial=self.outcome_plan())
+        self.models.ask.assert_awaited_once()
+        self.desktop.dispatch.assert_awaited_once()
+        self.desktop.metric.assert_any_call("goal_masked_first", 1)
+        self.desktop.metric.assert_any_call("goal_done", 1)
+
+    async def test_return_to_the_same_pixels_after_an_intervening_change_requires_fresh_review(self):
+        self.animated_result()
+        self.desktop.image_revision = 1
+
+        def vote(*args):
+            if self.models.ask.await_count == 1:
+                self.desktop.image_revision = 3
+            return dict(completion="complete", safe="allow")
+
+        self.models.ask.side_effect = vote
+        await plan_steps(self.work, "Render the preview", "typed", False, initial=self.outcome_plan())
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.desktop.dispatch.assert_awaited_once()
 
     async def test_read_only_recheck_is_stable_only_across_a_disjoint_blink(self):
         for mode in ("blink", "target", "control", "different", "reverted"):
@@ -850,14 +970,86 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
 
         self.models.reason.side_effect = reason
 
+    async def test_key_scope_and_target_run_concurrently_and_cannot_answer_for_each_other(self):
+        state = dict(
+            current_request="Select the whole document with the keyboard",
+            continuous=True,
+            source="typed",
+            assess_goal=True,
+            available_ops=["key"],
+        )
+        action = Key(op="key", key="a", modifiers=["cmd"])
+        proposal = Plan(alternatives=[action])
+        started, inspected = asyncio.Event(), asyncio.Event()
+
+        async def decide(evidence, questions, image, *_):
+            if "goal" in questions:
+                self.assertEqual(evidence, {"current_request": state["current_request"]})
+                self.assertEqual(set(questions), {"goal"})
+                self.assertFalse(image)
+                started.set()
+                await inspected.wait()
+                return {"goal": "outcome"}
+            await started.wait()
+            self.assertEqual(image, "workspace")
+            self.assertIn("check_a0", questions)
+            inspected.set()
+            return {"pick": "a0", "scope_a0": "routine", "check_a0": "allow", "goal": "gesture"}
+
+        self.votes.ask.side_effect = decide
+        async with asyncio.timeout(1):
+            await select(self.votes, proposal, state, "workspace")
+        self.assertEqual(proposal._goal, "outcome")
+        self.assertTrue(proposal.more)
+
+    async def test_interrupt_or_declined_key_cancels_the_parallel_review(self):
+        state = dict(
+            current_request="Advance the cursor",
+            continuous=True,
+            source="typed",
+            assess_goal=True,
+            available_ops=["key"],
+        )
+        for deny in (True, False):
+            started, stopped = asyncio.Event(), asyncio.Event()
+            proposal = Plan(alternatives=[Key(op="key", key="right")])
+
+            async def decide(
+                evidence, questions, image, *_, started=started, stopped=stopped, deny=deny
+            ):
+                if "goal" in questions:
+                    started.set()
+                    try:
+                        await asyncio.Future()
+                    finally:
+                        stopped.set()
+                await started.wait()
+                if deny:
+                    return {"pick": "a0", "scope_a0": "routine", "check_a0": "deny"}
+                await asyncio.Future()
+
+            self.votes.ask.side_effect = decide
+            async with asyncio.timeout(1):
+                task = asyncio.create_task(select(self.votes, proposal, state, "page"))
+                await started.wait()
+                if not deny:
+                    task.cancel()
+                with self.assertRaises(PolicyDenied if deny else asyncio.CancelledError):
+                    await task
+                self.assertTrue(stopped.is_set())
+                self.assertIsNone(proposal._routine)
+                self.assertIsNone(proposal._goal)
+
     async def test_repaint_before_tool_review_costs_one_fresh_vote_and_one_dispatch(self):
         self.desktop.shortcut_scope = "drawing"
         self.goal = "gesture"
         self.repaint_while_planning(Key(op="key", key="v"))
         await plan_steps(self.work, "Use the selection tool", "typed", False)
         self.models.reason.assert_awaited_once()
-        self.votes.ask.assert_awaited_once()
-        self.assertEqual(self.votes.ask.await_args.args[2], "fresh")
+        target, scope = self.votes.ask.await_args_list
+        self.assertEqual(target.args[2], "fresh")
+        self.assertEqual(scope.args[2], "")
+        self.assertEqual(set(scope.args[1]), {"goal"})
         self.assertFalse(self.models.select.await_args.args[0].memory)
         self.desktop.dispatch.assert_awaited_once()
         self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 2)
@@ -895,7 +1087,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.desktop.visible_controls.side_effect = scan
         self.votes.ask.side_effect = vote
         await plan_steps(self.work, "Use the selection tool", "typed", False)
-        self.assertEqual([c.args[2] for c in self.votes.ask.await_args_list], ["fresh", "final"])
+        self.assertEqual([c.args[2] for c in self.votes.ask.await_args_list], ["fresh", "", "final"])
         self.models.reason.assert_awaited_once()
         self.desktop.dispatch.assert_awaited_once()
         self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 3)
@@ -978,7 +1170,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await editor_review_frame(self.work, state, self.frame, plan))
         self.desktop.visible_controls.assert_not_awaited()
 
-    async def test_gmail_exact_draft_selection_then_separate_review_without_raw_input(self):
+    async def test_gmail_exact_draft_selection_then_local_review_without_raw_input(self):
         self.desktop.service = "gmail"
         field = dict(id="d" * 16, role="AXInsertField", label="Message body")
         self.desktop.controls = [field]
@@ -998,9 +1190,33 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             [action.model_dump(), style.model_dump()],
         )
         self.assertTrue(all(c.kwargs.get("routine") for c in self.desktop.dispatch.await_args_list))
-        self.assertEqual(self.votes.ask.await_count, 2)
+        self.assertEqual(self.votes.ask.await_count, 1)
         self.assertEqual(self.models.reason.await_count, 1)
-        self.assertNotEqual(self.votes.ask.await_args_list[0].args[2], self.votes.ask.await_args.args[2])
+        self.assertEqual(self.votes.ask.await_args.args[0]["requested_style"], style.model_dump())
+        self.assertEqual(self.desktop.dispatch.await_args.args[1].image, "highlight")
+        self.desktop.metric.assert_any_call("style_review_local", 1)
+
+    async def test_local_style_review_preserves_failed_receipt_without_success_or_retry(self):
+        self.desktop.controls = [dict(id="d" * 16, role="AXFocusedField", label="Body")]
+        action = SelectText(
+            op="select_text", text="North", then=StyleText(op="style_text", style="italic", enabled=True)
+        )
+        self.desktop.dispatch.side_effect = ["Exact selection verified.", Rejected("Style unavailable")]
+
+        def select_range(before, **_):
+            self.desktop.frame = replace(before, seq=2, image="selected")
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = select_range
+        with self.assertRaises(Rejected):
+            await plan_steps(
+                self.work, "Italicize North", "typed", False, initial=Plan(alternatives=[action])
+            )
+        self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.assertEqual(self.models.select.await_count, 1)
+        self.assertIsNone(self.work.state.history[0]["action"]["then"])
+        self.assertTrue(self.work.state.history[1]["unconfirmed_operation"])
+        self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
 
     async def test_toolbar_repaint_after_readback_reviews_new_view_without_reselecting(self):
         field = dict(id="d" * 16, role="AXFocusedField", label="Body")
@@ -1095,6 +1311,26 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(desktop.controls, [self.second])
         desktop.labels(Controls(event="controls", epoch=1, window="w", seq=0, items=[self.first]))
         self.assertEqual(desktop.controls, [self.second])
+        desktop.labels(
+            Controls(event="controls", epoch=1, window="w", seq=1, items=[self.first, disabled])
+        )
+        self.assertEqual(desktop.controls, [])
+        self.assertTrue(desktop.modal_active)
+
+    async def test_disabled_dialog_cannot_complete_a_result_even_when_the_action_menu_is_empty(self):
+        self.animated_result()
+
+        def disable(**_):
+            self.desktop.modal_active = True
+
+        self.desktop.visible_controls.side_effect = disable
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(
+                self.work, "Render the preview", "typed", False, initial=self.outcome_plan()
+            )
+        self.desktop.dispatch.assert_awaited_once()
+        self.models.ask.assert_not_awaited()
+        self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
 
     def test_review_and_decision_signals_are_numeric_and_allowlisted(self):
         folder = self.enterContext(TemporaryDirectory())

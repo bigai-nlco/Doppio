@@ -12,6 +12,7 @@ from ..candidates import Field, range_editor, workspace_controls
 from ..perception import edit_comparison
 from ..ports import Decisions, Desktop
 from .context import Work
+from .observation import Observation
 
 
 def same_editor(desktop: Desktop, state: dict, action: Key | SelectText) -> bool:
@@ -112,6 +113,19 @@ class SelectionView:
 
     frame: Frame
     field: Field | None
+    reviewed: Observation | None = None
+
+    def local_review(self, work: Work, current: Frame) -> bool:
+        """Only the next reviewed style on an exactly read-back selection."""
+        return bool(
+            self.reviewed
+            and self.field
+            and self.frame.same_view(current)
+            and self.frame.seq > self.reviewed.frame.seq
+            and (self.frame.continues(self.reviewed.frame) or self.frame.same_view(self.reviewed.frame))
+            and self.reviewed.current(work.desktop, transition=True)
+            and range_editor(work.desktop.controls) == self.field
+        )
 
     def check(self, work: Work, current: Frame | None) -> None:
         controls = work.desktop.controls
@@ -120,6 +134,7 @@ class SelectionView:
             not current
             or not self.frame.same_surface(current)
             or current.surface_seq > self.frame.seq
+            or work.desktop.modal_active is True
             or any(c.get("modal") for c in controls)
             or (self.field and controls and editor != self.field)
         ):

@@ -13,6 +13,17 @@ from .gateway import Models
 from .vision import TextDetail, target_detail
 
 
+def _text_veto(votes: dict[str, str]) -> str | None:
+    """Identify a binding negative even when other questions abstained."""
+    if votes.get("safe") == "deny":
+        return "text_safety_failed"
+    if votes.get("matches") == "no":
+        return "text_match_failed"
+    if votes.get("scope_a0") == "unverified":
+        return "text_scope_failed"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class _ProposalReview:
     """A planned step can be corroborated quickly or referred to independent reasoning."""
@@ -67,6 +78,8 @@ class DesktopModels(Models):
         started = time.monotonic()
         plan = await super().reason(state, image, mode=mode, fmt=fmt, effort=effort)
         action = plan.alternatives[0]
+        if action.op == "select_text":
+            self.metric("text_plan_reasoned", 1)
         if (
             mode == "mac"
             and image
@@ -91,6 +104,8 @@ class DesktopModels(Models):
 
     async def select(self, plan: Plan, state: dict, image: str = "", fmt: str = "jpg"):
         action = plan.alternatives[0]
+        if action.op == "select_text":
+            self.metric("text_plan_styled" if action.then else "text_plan_select_only", 1)
         if plan._reasoned and len(plan.alternatives) == 1:
             if action.op == "wait" and not plan.say:
                 self.metric("observation_wait", 1)
@@ -126,14 +141,22 @@ class DesktopModels(Models):
         *,
         proposal: Plan | None = None,
     ) -> dict[str, str]:
-        votes = await self._decide(state, questions, image, fmt, proposal)
+        timing = None
+        if "completion" in questions:
+            timing = "goal_completion_ms"
+        elif questions.keys() == {"goal"} and not image:
+            timing = "goal_intent_ms"
+        started = time.monotonic()
+        try:
+            votes = await self._decide(state, questions, image, fmt, proposal)
+        finally:
+            if timing:
+                self.metric(timing, (time.monotonic() - started) * 1000)
         if "selection_verified" in state:
-            if votes.get("safe") != "allow":
-                self.metric("text_safety_failed", 1)
-            elif votes.get("matches") != "yes":
-                self.metric("text_match_failed", 1)
-            elif votes.get("scope_a0") != "routine":
-                self.metric("text_scope_failed", 1)
+            if veto := _text_veto(votes):
+                self.metric(veto, 1)
+        if "goal" in questions and votes.get("goal") in {"gesture", "outcome", "sequence", "unclear"}:
+            self.metric("goal_vote_" + votes["goal"], 1)
         return votes
 
     async def _decide(self, state, questions, image, fmt, proposal):
@@ -143,6 +166,7 @@ class DesktopModels(Models):
             "selection_verified" in state
             or bool(state.get("workspace_command"))
             or state.get("modal_target") is True
+            or state.get("indexed_buttons") is True
             or state.get("verify_outcome") is True
             or bool(questions.keys() & {"trim", "release", "capture"})
         )
@@ -182,10 +206,49 @@ class DesktopModels(Models):
             }
         ):
             return {"intent": intent}
-        # A binding denial already precludes this text effect. No remaining
-        # choice can make the proposal eligible, including a reasoner vote.
-        if "selection_verified" in state and accepted.get("safe") == "deny":
+        # A binding denial cannot be overturned by resolving another head.
+        # Preserve an explicit safety veto even if a different vote is missing.
+        if "selection_verified" in state:
+            match = accepted.get("matches")
+            metric = {"yes": "text_match_fast_yes", "no": "text_match_fast_no"}
+            self.metric(metric.get(match, "text_match_pending"), 1)
+            if _text_veto(accepted):
+                if accepted.keys() != questions.keys():
+                    self.metric("text_resolution_skipped", 1)
+                return accepted
+        if "completion" in questions and accepted.get("safe") == "deny":
             return accepted
+        if "web_task" in questions:
+            # Never resolve an optional follow-up after a binding refusal.
+            if (
+                accepted.get("web_task") == "no"
+                or accepted.get("safe") == "deny"
+                or accepted.get("matches") == "no"
+            ):
+                return accepted
+        if state.get("indexed_buttons") and (choice := accepted.get("pick")):
+            if choice == "none" or accepted.get("check_" + choice) == "deny":
+                return accepted
+        if state.get("indexed_prompt") and (button := accepted.get("next_button")):
+            if button == "plan":
+                return {"next_button": button}
+            # Preserve a binding refusal even when a different head abstained.
+            if (
+                accepted.get("check_" + button) == "deny"
+                or accepted.get("scope_" + button) == "unverified"
+            ):
+                return accepted
+            questions = {
+                key: item
+                for key, item in questions.items()
+                if not key.startswith(("check_b", "scope_b"))
+                or key in {"check_" + button, "scope_" + button}
+            }
+            accepted = {k: v for k, v in accepted.items() if k in questions}
+            state = state | {
+                "selected_button": button,
+                "button_label": questions["next_button"]["criteria"][button],
+            }
 
         # A partial nomination can be resolved in one constrained call. The
         # literal and tool menus are mutually exclusive. Explicit "none",
@@ -235,6 +298,12 @@ class DesktopModels(Models):
                 # The typed command was already admitted. A corroborated single
                 # navigation request needs no further game-direction inference.
                 accepted["intent"] = "command"
+        if (
+            "new_edit" in questions
+            and accepted.get("direct_target") != "range"
+            and nomination != "range"
+        ):
+            questions = {k: q for k, q in questions.items() if k != "new_edit"}
         if proposal:
             # Corroboration is advisory on a reasoned plan. Disagreement goes
             # to a fresh constrained review with the original evidence, never
@@ -272,7 +341,7 @@ class DesktopModels(Models):
             bool(state.get("foreground_button"))
             and accepted.get("intent", "command") == "command"
             and accepted.get("direct_target") in {"button", "plan"}
-            and accepted.get("routing") == "launch"
+            and accepted.get("routing") in {"launch", "navigate"}
             and accepted.get("window") in {None, "ask", "none", state.get("front_choice")}
         )
         if conflict:
@@ -320,6 +389,10 @@ class DesktopModels(Models):
         ):
             required = set()
         dependent = {k for k in questions if k.startswith("table_") or k == "button_goal"}
+        # Optional instruction-only scope can save a subsequent call. An
+        # abstention still requires independent classification at review.
+        if "tool_goal" in questions and "tool_goal" not in accepted:
+            dependent.add("tool_goal")
         for key in dependent:
             if key not in required:
                 accepted.pop(key, None)
@@ -328,7 +401,7 @@ class DesktopModels(Models):
             for k, q in questions.items()
             if k not in accepted and (k not in dependent or k in required)
         }
-        if proposal and (chosen := accepted.get("pick")):
+        if (proposal or state.get("indexed_buttons")) and (chosen := accepted.get("pick")):
             # A concluded choice cannot be changed by resolving a different
             # alternative's scope. Keep all requirements for the chosen step.
             pending = {
@@ -363,6 +436,21 @@ class DesktopModels(Models):
             return accepted | {"routing": "general"}
         for reason in sorted({escalation_reason(key) for key in pending}):
             self.metric("escalate_" + reason, 1)
+        # Scope of an explicit instruction is independent of the planner's
+        # suggested shortcut and screen. Never strip evidence from a target,
+        # safety, completion, or follow-up review, including mixed batches.
+        if (
+            pending.keys() == {"goal"}
+            and state.get("current_request")
+            and not state.get("pending_question")
+            and not state.get("user_response")
+            and not state.get("verify_outcome")
+        ):
+            state = {"current_request": state["current_request"]}
+            image = ""
+            self.metric("goal_scope_text", 1)
+        if "completion" in pending:
+            self.metric("goal_completion_pending", 1)
         self.metric("reasoning_escalation", 1)
         started = time.monotonic()
         try:
@@ -384,4 +472,9 @@ class DesktopModels(Models):
             self.metric("resolution_invalid", 1)
             raise Rejected("Reasoning returned an invalid decision.")
         self.metric("reasoning_resolved_ms", (time.monotonic() - started) * 1000)
+        if "selection_verified" in state and "matches" in fallback:
+            self.metric(
+                "text_match_reasoned_yes" if fallback["matches"] == "yes" else "text_match_reasoned_no",
+                1,
+            )
         return accepted | fallback

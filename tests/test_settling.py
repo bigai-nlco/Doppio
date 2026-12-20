@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import ValidationError
 
 from doppio.adapters.desktop import NativeDesktop
+from doppio.core.workflows.observation import Observation as ReviewedView
 from doppio.domain.decisions import Rejected, UnverifiedReaction
 from doppio.domain.events import MESSAGES, Controls, Observation, Receipt
 from doppio.runtime import Session
@@ -229,6 +230,92 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         self.policy.metric.assert_any_call("style_unavailable", 1)
         self.policy.metric.assert_any_call("text_unavailable", 1)
         self.assertEqual(len(self.output("action")), 1)
+
+    async def test_focus_detail_preserves_aggregate_and_does_not_replay(self):
+        await self.start()
+        self.ack(posted=None, result="Text focus other application")
+        await self.drain()
+        for metric in (
+            "text_focus_foreign",
+            "text_focus_conflict",
+            "text_unavailable",
+            "receipt_failed",
+        ):
+            self.policy.metric.assert_any_call(metric, 1)
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertTrue(self.output("error"))
+
+    async def test_modal_scan_can_wake_settling_only_on_fresh_enabled_controls(self):
+        sent = []
+        desktop = NativeDesktop(lambda _, **data: sent.append(data), Mock(), Mock(), lambda: True)
+        first = Observation(
+            event="frame", epoch=1, seq=1, window="w", app="test", image="a", captured_at_ns=100
+        )
+        desktop.observe(first)
+        before = desktop.frame
+        task = asyncio.create_task(desktop.dispatch({"op": "click", "x": 0.4, "y": 0.5}, before))
+        await self.drain()
+        desktop.receive(
+            Receipt(event="receipt", id=sent[0]["id"], epoch=1, result="ok", posted_at_ns=200)
+        )
+        await task
+        desktop.observe(first.model_copy(update=dict(seq=2, image="prompt", captured_at_ns=220)))
+        waiting = asyncio.create_task(
+            desktop.settle(before, quiet=3, watch_dialog=True, response_budget=1)
+        )
+        await self.drain()
+        for seq, enabled, modal in [
+            (1, True, True),
+            (None, True, True),
+            (2, False, True),
+            (2, True, False),
+            (2, True, True),
+        ]:
+            self.assertFalse(waiting.done())
+            desktop.labels(
+                Controls(
+                    event="controls",
+                    epoch=1,
+                    window="w",
+                    seq=seq,
+                    items=[
+                        dict(role="AXButton", label="Accept", id="e" * 16, enabled=enabled, modal=modal)
+                    ],
+                )
+            )
+            await self.drain()
+        self.assertEqual((await waiting).image, "prompt")
+        desktop.metric.assert_any_call("dialog_ready", 1)
+        self.assertEqual(len(sent), 1)
+
+    async def test_observation_ignores_heartbeat_but_expires_after_reverted_controls_or_pixels(self):
+        desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
+        first = Observation(
+            event="frame", epoch=1, seq=1, window="w", app="test", image="a", captured_at_ns=100
+        )
+        desktop.observe(first)
+        button = dict(role="AXButton", label="Export", id="e" * 16)
+
+        def labels(seq, items):
+            desktop.labels(Controls(event="controls", epoch=1, window="w", seq=seq, items=items))
+
+        labels(1, [button])
+        binding = ReviewedView.capture(desktop, desktop.frame)
+        desktop.observe(first.model_copy(update=dict(seq=2, image="")))
+        labels(2, [button])
+        self.assertTrue(binding.current(desktop))
+        labels(2, [button | {"modal": True}])
+        labels(2, [button])
+        self.assertFalse(binding.current(desktop))
+        latest = ReviewedView.capture(desktop, desktop.frame)
+        for n, image in ((3, "b"), (4, "a")):
+            desktop.observe(first.model_copy(update=dict(seq=n, image=image, captured_at_ns=n * 100)))
+            labels(n, [button])
+        self.assertFalse(latest.current(desktop))
+        self.assertTrue(latest.current(desktop, transition=True))
+        desktop.reset()
+        self.assertFalse(latest.current(desktop, transition=True))
 
     async def test_outcome_wait_tracks_the_last_distinct_paint_and_rechecks_ownership(self):
         for mode in ("stable", "return", "revoked"):

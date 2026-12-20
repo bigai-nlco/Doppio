@@ -67,6 +67,10 @@ class UnclearGoal(MissingTarget):
     """The reviewer could not establish how far the current task extends."""
 
 
+class UnclearTextEdit(MissingTarget):
+    """The proposed literal edit did not match the complete instruction."""
+
+
 class PolicyDenied(Rejected):
     """An independent policy check vetoed a candidate. Never re-propose it."""
 

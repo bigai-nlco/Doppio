@@ -206,7 +206,7 @@ struct ExactText {
   {
     let literal = try literal(data, request: request)
     let intended = try (data["then"] as? Message).map(Style.init)
-    let editor = try FocusedEditor(surface)
+    let editor = try await FocusedEditor.bind(surface)
     guard let selection = editor.selection else { throw Failure("Text selection unavailable") }
     let range: NSRange
     if selection.length > 0 {
@@ -268,6 +268,7 @@ struct ExactText {
       posted = initial == span.range ? nil : try editor.select(span, valid: valid)
     }
     let deadline = ContinuousClock.now.advanced(by: .milliseconds(320))
+    var sawRequestedStyle = false
     for attempt in 0..<12 {
       if attempt > 0 { try await Task.sleep(for: .milliseconds(20)) }
       guard !Task.isCancelled, valid(), editor.current(span), valid(),
@@ -276,15 +277,27 @@ struct ExactText {
       // Some editors briefly omit AXSelectedTextRange while repainting.
       // Poll only with intact ownership and exact bytes. A conflicting
       // selection is terminal, even if the expected range later returns.
-      guard let selected = editor.selection else { continue }
+      guard let selected = editor.selection else {
+        sawRequestedStyle = false
+        continue
+      }
       guard selected == initial || selected == span.range else { break }
       if selected == span.range {
         if let style {
-          if editor.read(style, span: span) == style.enabled,
-            editor.selection == span.range, valid()
-          {
+          // A transient toolbar or attributed-range value can revert on the
+          // next paint. Require two independent reads without reposting a key.
+          guard let state = editor.read(style, span: span) else {
+            sawRequestedStyle = false
+            continue
+          }
+          guard editor.selection == span.range, valid(), !Task.isCancelled,
+            ContinuousClock.now < deadline
+          else { break }
+          if sawRequestedStyle {
+            guard state == style.enabled else { break }
             return ("Style verified.", posted)
           }
+          sawRequestedStyle = state == style.enabled
         } else if valid() {
           return ("Exact selection verified.", posted)
         }
@@ -302,6 +315,53 @@ protocol RangeEditor {
   @MainActor func post(_ style: ExactText.Style) throws -> UInt64
 }
 
+/// An AX handoff can briefly expose the owning container before its field
+/// reports active. Only this specific case can wait, before any input.
+enum EditorFocus {
+  case ready, inactive, frontChanged, editorChanged, otherControl, foreign
+
+  enum SystemOwner {
+    case editor, document, window, companion, unrelated, foreign
+  }
+
+  var failure: Failure? {
+    switch self {
+    case .ready: return nil
+    case .inactive: return Failure("Text editor inactive")
+    case .frontChanged: return Failure("Text foreground changed")
+    case .editorChanged: return Failure("Text focus changed")
+    case .otherControl: return Failure("Text focus other control")
+    case .foreign: return Failure("Text focus other application")
+    }
+  }
+
+  static func resolve(_ owner: SystemOwner, front: Bool, sameField: Bool, active: Bool) -> Self {
+    guard front else { return .frontChanged }
+    guard sameField else { return .editorChanged }
+    switch owner {
+    case .editor: return .ready
+    case .document, .window, .companion: return active ? .ready : .inactive
+    case .unrelated: return .otherControl
+    case .foreign: return .foreign
+    }
+  }
+
+  static func awaitHandoff(_ sample: () throws -> Self) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(120))
+    for attempt in 0...4 {
+      try Task.checkCancellation()
+      let result = try sample()
+      try Task.checkCancellation()
+      guard let failure = result.failure else {
+        if attempt > 0 && ContinuousClock.now >= deadline { throw Failure("Text editor inactive") }
+        return
+      }
+      guard result == .inactive, attempt < 4, ContinuousClock.now < deadline else { throw failure }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+  }
+}
+
 /// Local binding to the focused, non-protected editor and its document.
 struct FocusedEditor: RangeEditor {
   let surface: Surface
@@ -317,16 +377,26 @@ struct FocusedEditor: RangeEditor {
       focus, pid: surface.pid, until: ProcessInfo.processInfo.systemUptime + 0.15)
   }
 
-  /// The system can report a text leaf, its web document, or our own
-  /// nonactivating panel while the application still owns the exact editor.
-  /// A different field, document or foreign panel is never a handoff.
-  static func acceptsFocus(
-    sameEditor: Bool, samePage: Bool, ownPanel: Bool, active: Bool, front: Bool
-  ) -> Bool {
-    front && (sameEditor || (active && (samePage || ownPanel)))
+  /// A system-wide window is only a witness when the field and the app
+  /// independently name that exact standard window on the captured surface.
+  private func ownsWindow(_ focus: AXUIElement) -> Bool {
+    guard Accessibility.attribute(focus, kAXRoleAttribute) as? String == "AXWindow",
+      Accessibility.attribute(focus, kAXSubroleAttribute) as? String == "AXStandardWindow",
+      Accessibility.attribute(focus, kAXModalAttribute) as? Bool == false,
+      let window = Accessibility.attribute(node, kAXWindowAttribute), CFEqual(window, focus),
+      BrowserFields.bounds(of: focus) == surface.bounds
+    else { return false }
+    let app = AXUIElementCreateApplication(surface.pid)
+    AXUIElementSetMessagingTimeout(app, 0.05)
+    guard let current = Accessibility.attribute(app, kAXFocusedWindowAttribute) else {
+      return false
+    }
+    return CFEqual(current, focus)
   }
 
-  private func checkFocus() throws {
+  private func systemOwner() throws -> EditorFocus.SystemOwner {
+    try Task.checkCancellation()
+    guard !IsSecureEventInputEnabled() else { throw Failure("Text editor unavailable") }
     let system = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(system, 0.05)
     guard let value = Accessibility.attribute(system, kAXFocusedUIElementAttribute),
@@ -337,22 +407,34 @@ struct FocusedEditor: RangeEditor {
     guard AXUIElementGetPid(focus, &pid) == .success,
       Accessibility.attribute(focus, kAXSubroleAttribute) as? String != "AXSecureTextField"
     else { throw Failure("Text editor unavailable") }
-    let samePage = surface.app == Chrome.bundle && pid == surface.pid && CFEqual(focus, owner)
-    let sameEditor =
-      CFEqual(focus, node)
-      || DoubleClick.textOwner(
-        focus, pid: surface.pid, until: ProcessInfo.processInfo.systemUptime + 0.15
-      ).map { CFEqual($0, node) } == true
+    if pid == ProcessInfo.processInfo.processIdentifier { return .companion }
+    guard pid == surface.pid else { return .foreign }
+    if CFEqual(focus, node) { return .editor }
+    if surface.app == Chrome.bundle && CFEqual(focus, owner) { return .document }
+    if ownsWindow(focus) { return .window }
     guard
-      Self.acceptsFocus(
-        sameEditor: sameEditor, samePage: samePage,
-        ownPanel: pid == ProcessInfo.processInfo.processIdentifier,
-        active: Accessibility.attribute(node, kAXFocusedAttribute) as? Bool == true,
-        front: Surface.front() == surface), focused
-    else { throw Failure("Text focus conflict") }
+      let field = DoubleClick.textOwner(
+        focus, pid: surface.pid, until: ProcessInfo.processInfo.systemUptime + 0.15
+      ), CFEqual(field, node)
+    else { return .unrelated }
+    return .editor
   }
 
-  init(_ surface: Surface) throws {
+  private func checkFocus() throws -> EditorFocus {
+    let source = try systemOwner()
+    let active =
+      source != .editor && Accessibility.attribute(node, kAXFocusedAttribute) as? Bool == true
+    return EditorFocus.resolve(
+      source, front: Surface.front() == surface, sameField: focused, active: active)
+  }
+
+  static func bind(_ surface: Surface) async throws -> Self {
+    let editor = try Self(surface)
+    try await EditorFocus.awaitHandoff(editor.checkFocus)
+    return editor
+  }
+
+  private init(_ surface: Surface) throws {
     guard !surface.isDesktop, !IsSecureEventInputEnabled(),
       let node = Self.applicationFocus(surface)
     else { throw Failure("Text focus unavailable") }
@@ -384,7 +466,6 @@ struct FocusedEditor: RangeEditor {
       owner = window as! AXUIElement
       document = Accessibility.attribute(owner, kAXDocumentAttribute) as? String
     }
-    try checkFocus()
   }
 
   var focused: Bool {
@@ -505,6 +586,7 @@ struct FocusedEditor: RangeEditor {
 
   func verify(_ span: FieldRevision.Span) throws {
     let live = try FocusedEditor(surface)
+    if let failure = try live.checkFocus().failure { throw failure }
     guard CFEqual(live.node, node),
       CFEqual(live.owner, owner),
       live.document == document, live.label == label, focused
