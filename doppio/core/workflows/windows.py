@@ -118,7 +118,7 @@ class WindowRoute:
             return intent
         work.ui.check_current()
         current = work.desktop.frame
-        if not self.frame.same_surface(current):
+        if not self.frame.same_surface(current) or current.surface_seq > self.frame.seq:
             raise MissingTarget("The task window changed.")
         by_name = {f"w{i}": e for i, e in enumerate(self.entries)}
         if self.choice == "none":

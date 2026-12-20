@@ -74,6 +74,10 @@ A routine candidate carries a private attribute set after validation. The Mac in
 
 ## Latency and cancellation
 
+The [turn goal](../doppio/core/workflows/outcomes.py) separates what would satisfy the user from the method proposed on a particular screen. The controller retains the original view, attempted operations and consumed controls for this turn. A new view can invalidate a decision without erasing the goal. Each proposed input still requires current evidence and the Mac's own checks.
+
+The controller uses native readback for exact selection and style, a change of controls to identify a possible next step, and a read-only comparison for a visual outcome. A transition alone cannot prove success. Doppio can cancel a superseded comparison while the original observation deadline is running. See [paired controller replay](performance.md#paired-controller-replay).
+
 1. ScreenCaptureKit requests up to 20 frames per second. A three-buffer queue feeds a serial encoder. One frame waits for acknowledgement. Newer frames replace pending image data. A repeated image can reference the previous bytes for the same app and window.
 2. Decision, reasoning, recognition and synthesis have independent reusable connection pools. Slow inference does not acquire the desktop gate or stop mic ingestion. Provider operations have their own deadlines.
 3. For request-based recognition, Silero onset cancels active work and speech. While a native question is pending, onset stops playback and reserves the next committed utterance for that question. At a plausible pause ASR and VoxTurn run concurrently. The provisional ASR result can start intent classification immediately. Realtime token deltas use an 85 ms stabilization delay. A matching committed transcript reuses the same decision. Revisions invalidate the candidate. The [desktop gateway](../doppio/providers/desktop.py) asks the configured reasoner to resolve outstanding choices if the decision service abstains, stalls or returns invalid predictions. A resolved choice still needs the usual authorization checks. Cancellation retires both requests.

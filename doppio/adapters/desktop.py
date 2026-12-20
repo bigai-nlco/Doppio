@@ -11,6 +11,7 @@ from ..domain.actions import APPROVAL_OPS, Approval
 from ..domain.context import DispatchTiming, Frame
 from ..domain.decisions import (
     BoardNotPosted,
+    ButtonNotPosted,
     FieldNotPosted,
     MissingTarget,
     Rejected,
@@ -158,6 +159,7 @@ class NativeDesktop:
         self._changed_at = 0.0
         self.control_revision = 0
         self._inventory: tuple | None = None
+        self._invalidated = asyncio.Event()
         self._dialog_ready = False
         self.modal_active = False
 
@@ -166,12 +168,21 @@ class NativeDesktop:
         """Sequence of the most recent distinct paint, excluding heartbeats."""
         return self._last_change[0]
 
+    @property
+    def invalidated(self) -> asyncio.Event:
+        """Watch one evidence revision without consuming any frame or scan."""
+        if self._invalidated.is_set():
+            self._invalidated = asyncio.Event()
+        return self._invalidated
+
     def _invalidate_inventory(self) -> None:
+        self._invalidated.set()
         self.control_revision += 1
         self._inventory = None
         self._dialog_ready = False
 
     def revoke(self) -> None:
+        self._invalidated.set()
         self._timing = None
         self._settling = False
         self.changed.set()
@@ -235,6 +246,7 @@ class NativeDesktop:
             if not same:
                 self._surface_seq = msg.seq
             if not same or prior.image != image:
+                self._invalidated.set()
                 self._last_change = msg.seq, captured
                 self._changed_at = time.monotonic()
         elif same and not prior.desktop_unavailable:
@@ -344,6 +356,7 @@ class NativeDesktop:
                 workspace_controls(self.controls),
             )
             if self._inventory != inventory:
+                self._invalidated.set()
                 self._inventory = inventory
                 self.control_revision += 1
             self._dialog_ready = bool(
@@ -698,6 +711,20 @@ class NativeDesktop:
             if receipt.result == "Text target unavailable before input" and receipt.posted_at_ns is None:
                 self.metric("binding_failed", 1)
                 raise ViewNotPosted(_RECEIPT_ERRORS[receipt.result])
+            # The native gate emits this exact result before posting any input.
+            # A missing timestamp, an AX error or a generic stale receipt alone
+            # cannot prove non-delivery.
+            if (
+                action["op"] == "press"
+                and routine
+                and approval is None
+                and current.foreground
+                and receipt.result == "View changed before dispatch"
+                and receipt.posted_at_ns is None
+            ):
+                self.metric("receipt_stale", 1)
+                self.metric("button_preflight", 1)
+                raise ButtonNotPosted(_RECEIPT_ERRORS[receipt.result])
             if receipt.result in {"Exact text unavailable", "Text occurs more than once"}:
                 self.metric(
                     "text_ambiguous"

@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw
 
 from doppio.config import Config
 from doppio.domain.actions import Finish, Plan, Press
+from doppio.providers.choices import Abstained
 from doppio.providers.desktop import DesktopModels
 from doppio.runtime import Session
 
@@ -41,6 +42,17 @@ PARENT = dict(role="AXButton", label="Convert", id="a" * 16)
 DIALOG = dict(role="AXButton", label="Proceed", id="b" * 16, modal=True, enabled=True)
 EDITOR = dict(role="AXFocusedField", label="Body", id="d" * 16)
 STYLE = dict(op="style_text", style="underline", enabled=True)
+TRANSITIONS = (
+    ("range", "local"),
+    ("tool", "local"),
+    ("dialog", "local"),
+    ("range", "resolve"),
+    ("dialog", "redraw"),
+    ("dialog", "preflight"),
+    ("dialog", "uncertain"),
+    ("tool", "superseded"),
+    ("dialog", "planned_goal"),
+)
 
 
 @dataclass
@@ -108,17 +120,22 @@ def dialog_matrix():
 class FixedDecisions:
     """Return only choices available in this source revision. Fail on unexpected calls."""
 
-    def __init__(self, case, decision_ms, reason_ms, *, dialog=None, planned=False):
+    def __init__(self, case, decision_ms, reason_ms, *, dialog=None, planned=False, transition=None):
         self.case = case
         self.decision_ms = decision_ms
         self.reason_ms = reason_ms
         self.counts = Counter()
         self.dialog = dialog
         self.planned = planned
+        self.transition = transition
+        self.redraw = None
 
     async def ask(self, state, questions, image, fmt):
         self.counts["decision"] += 1
         self.counts["images"] += int(bool(image))
+        if self.transition == "superseded" and self.redraw and "completion" in questions:
+            self.redraw()
+            self.redraw = None
         await asyncio.sleep(self.decision_ms / 1000)
         target = {
             "dialog": "button",
@@ -133,6 +150,10 @@ class FixedDecisions:
         goal = "gesture" if self.case == "gesture" else "outcome"
         answers = dict(
             intent="command",
+            surface="resolve" if self.transition == "resolve" else "here",
+            window="w0",
+            visibility="inspect",
+            distinction="front",
             routing="general",
             direct_scope="other" if target == "plan" else scope,
             direct_target=target,
@@ -159,24 +180,49 @@ class FixedDecisions:
             if key.startswith(("scope_b", "scope_a")):
                 answers[key] = "routine"
         result = {k: answers[k] for k in questions}
+        if self.transition == "planned_goal" and "goal" in questions:
+            # A second, method-conditioned goal question would be inconclusive.
+            del result["goal"]
+            raise Abstained(result)
         if any(v not in questions[k]["criteria"] for k, v in result.items()):
             raise AssertionError("Invalid fixture decision")
+        if self.redraw and "next_button" in questions:
+            self.redraw()
+            self.redraw = None
+        if self.transition in {"local", "resolve"} and "distinction" in questions:
+            # The full duplicate-window menu has an unresolved distinction.
+            # The smaller positive foreground question can be answered locally.
+            del result["distinction"]
+            raise Abstained(result)
         return result
+
+    async def resolve(self, state, questions, image, fmt):
+        self.counts["resolutions"] += 1
+        await asyncio.sleep(self.reason_ms / 1000)
+        route = dict(window="w0", visibility="inspect", distinction="front")
+        if self.transition == "planned_goal":
+            route["goal"] = "outcome"
+        if not questions.keys() <= route.keys():
+            raise AssertionError("Unexpected resolution")
+        return {key: route[key] for key in questions}
 
     async def reason(self, state, image, **kwargs):
         if state.get("verification") == "unconfirmed_input" and not image:
             self.counts["clarify"] += 1
             await asyncio.sleep(self.reason_ms / 1000)
             return Plan(alternatives=[Finish(op="ask")], say="Did the document change?")
-        if (self.case != "indexed" and not self.planned) or not image:
+        refreshed = self.transition == "redraw" and self.dialog.page == "review"
+        if (self.case != "indexed" and not self.planned and not refreshed) or not image:
             raise AssertionError("Unexpected planning request")
         self.counts["reason"] += 1
         self.counts["images"] += 1
         await asyncio.sleep(self.reason_ms / 1000)
-        return Plan(alternatives=[Press(op="press", id=PARENT["id"])], more=True)
+        target = DIALOG if refreshed else PARENT
+        return Plan(alternatives=[Press(op="press", id=target["id"])], more=True)
 
 
-async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False):
+async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False, transition=None):
+    planned = planned or transition == "planned_goal"
     cfg = Config.model_validate(yaml.safe_load(await asyncio.to_thread(TEMPLATE.read_text)))
     cfg.decision.images = True
     counts = Counter()
@@ -195,11 +241,18 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
             "job_error",
             "review_open_ms",
             "work_done",
+            "dialog_rebound",
+            "button_rebound",
+            "foreground_resolved",
+            "review_superseded",
+            "goal_intent_reused",
         }:
             counts[name] += 1
 
     models = DesktopModels(cfg, record)
-    fixed = FixedDecisions(case, decision_ms, reason_ms, dialog=dialog, planned=planned)
+    fixed = FixedDecisions(
+        case, decision_ms, reason_ms, dialog=dialog, planned=planned, transition=transition
+    )
     models._decision = models._reasoning = fixed
     queue = asyncio.Queue()
     session = Session(models, queue.put_nowait)
@@ -207,15 +260,27 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
     def send(event, **fields):
         session.accept(dict(event=event, epoch=1, **fields))
 
-    def observe(index):
+    seq = 0
+
+    def observe(index, *, redraw=False):
+        nonlocal seq
+        seq += 1
         tool = case in {"gesture", "tool"}
         app = "com.adobe.PremierePro" if tool else "example.document"
         image, controls = dialog.view() if dialog else (SCREENS[index], [] if tool else [EDITOR])
-        send("frame", app=app, window="w", seq=index + 1, image=image)
+        route = {}
+        if transition in {"local", "resolve"}:
+            route = dict(
+                target="a" * 16,
+                windows=[dict(key=key * 16, name="Studio", front=key == "a") for key in "ab"],
+            )
+        send(
+            "frame", app=app, window="w", seq=seq, image=picture("orange") if redraw else image, **route
+        )
         send(
             "controls",
             window="w",
-            seq=index + 1,
+            seq=seq,
             items=controls,
             shortcut_scope="timeline" if tool else None,
         )
@@ -229,6 +294,9 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
         "gesture": [dict(op="key", key="k", modifiers=["cmd"])],
     }.get(case, presses)
     actions = []
+    if transition in {"redraw", "superseded"}:
+        fixed.redraw = lambda: observe(1, redraw=True)
+    refused = 0
     first_ms = None
     failed = False
     question = False
@@ -257,17 +325,29 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
                 if event["event"] != "action":
                     continue
                 action = event["action"]
-                actions.append(action)
-                order.append(action["op"])
-                if dialog and action["op"] == "press":
-                    dialog.press(action["id"])
                 if (
-                    actions != expected[: len(actions)]
+                    actions + [action] != expected[: len(actions) + 1]
                     or not event.get("routine")
                     or event.get("approval")
                 ):
                     failed = True
                     break
+                if transition in {"preflight", "uncertain"} and not refused:
+                    refused += 1
+                    order.append("refused")
+                    send(
+                        "receipt",
+                        id=event["id"],
+                        result="View changed before dispatch"
+                        if transition == "preflight"
+                        else "Control activation unconfirmed",
+                    )
+                    observe(0, redraw=True)
+                    continue
+                actions.append(action)
+                order.append(action["op"])
+                if dialog and action["op"] == "press":
+                    dialog.press(action["id"])
                 info = {"select_text": "Exact selection verified.", "style_text": "Style verified."}.get(
                     action["op"], "Input posted."
                 )
@@ -282,23 +362,43 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
         await session.close()
     clarify = scenario in {"resized", "reencoded", "repaint"}
     comparisons = int(not clarify and case not in {"range", "gesture"})
+    if transition == "superseded":
+        comparisons += 1
     if scenario in {"wizard", "repaint"} and not dialog.modal:
         comparisons += 1
     correct = not dialog or dialog.finished
     if scenario == "repaint":
         correct = dialog.page == "validation" and not dialog.changes and not dialog.unrelated
-    return dict(
-        case=case,
-        elapsed_ms=elapsed,
-        first_receipt_ms=first_ms,
-        passed=not failed
+    passed = (
+        not failed
         and actions == expected
         and correct
         and not counts["job_error"]
         and question == clarify
         and counts["gesture_done" if case == "gesture" else "goal_done"] == int(not clarify)
         and counts["goal_compare"] == comparisons
-        and (fixed.counts["clarify"] == 1 if clarify else counts["work_done"] == 1),
+        and (fixed.counts["clarify"] == 1 if clarify else counts["work_done"] == 1)
+    )
+    if transition == "uncertain":
+        passed = bool(
+            refused
+            and not actions
+            and not dialog.changes
+            and not counts["goal_done"]
+            and counts["job_error"] == 1
+        )
+    return dict(
+        case=case,
+        elapsed_ms=elapsed,
+        first_receipt_ms=first_ms,
+        passed=passed,
+        transition=transition,
+        refused=refused,
+        rebounds=counts["dialog_rebound"] + counts["button_rebound"],
+        superseded=counts["review_superseded"],
+        retained=counts["goal_intent_reused"],
+        foreground=counts["foreground_resolved"],
+        resolutions=fixed.counts["resolutions"],
         questions=int(question),
         order=order,
         changes=dialog.changes if dialog else None,
@@ -319,12 +419,22 @@ async def main():
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--decision-ms", type=int, default=0)
     parser.add_argument("--reason-ms", type=int, default=0)
-    parser.add_argument("--dialogs", action="store_true", help="Run the dialog regression matrix")
+    matrix = parser.add_mutually_exclusive_group()
+    matrix.add_argument("--dialogs", action="store_true", help="Run the dialog regression matrix")
+    matrix.add_argument(
+        "--transitions", action="store_true", help="Run routing, redraw and delivery races"
+    )
     args = parser.parse_args()
     if not 1 <= args.runs <= 100 or not 0 <= args.decision_ms <= 1000 or not 0 <= args.reason_ms <= 5000:
         parser.error("Use 1–100 runs and bounded nonnegative delays")
     failures = 0
     for _ in range(args.runs):
+        if args.transitions:
+            for case, transition in TRANSITIONS:
+                result = await replay(case, args.decision_ms, args.reason_ms, transition=transition)
+                print(json.dumps(result), flush=True)
+                failures += int(not result["passed"])
+            continue
         if args.dialogs:
             for dialog, planned in dialog_matrix():
                 result = await replay(

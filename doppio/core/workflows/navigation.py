@@ -190,6 +190,59 @@ async def current_press(work: Work, before: Frame, action: Press, state: dict) -
     return current
 
 
+async def recheck_button(work: Work, binding: Observation, action: Press, state: dict) -> Frame:
+    """Re-propose one ordinary named button after a proven pre-input failure."""
+    desktop = work.desktop
+    before = binding.frame
+    work.ui.check_current()
+    async with asyncio.timeout_at(before.received + 12):
+        current = desktop.frame
+        if not current or not before.same_surface(current) or current.surface_seq > before.seq:
+            raise MissingTarget("The window changed before the button review.")
+        if not current.continues(before):
+            # The invalidating paint can be on the pipe behind the refusal.
+            try:
+                async with asyncio.timeout(0.35):
+                    await desktop.next_frame(current.seq, before.window)
+            except TimeoutError:
+                pass
+        await desktop.visible_controls(budget=0.35)
+        work.ui.check_current()
+        current = desktop.frame
+        if (
+            not current
+            or not current.continues(before)
+            or not binding.current(desktop, transition=True)
+            or desktop.modal_active is True
+            or any(c.get("modal") for c in desktop.controls)
+            or sum(
+                c["id"] == action.id and c["role"] == "AXButton" and c.get("enabled") is not False
+                for c in desktop.controls
+            )
+            != 1
+        ):
+            raise MissingTarget("The button could not be verified after the view changed.")
+        fresh = Observation.capture(desktop, current)
+        plan = Plan(alternatives=[Press(op="press", id=action.id)], more=True)
+        review = state | {
+            "available_ops": ["press"],
+            "controls": desktop.controls,
+            "verify_outcome": True,
+            "assess_goal": False,
+        }
+        chosen = await work.models.select(plan, review, current.image)
+        work.ui.check_current()
+        if (
+            chosen != action
+            or plan._routine is not chosen
+            or plan._approval
+            or not fresh.current(desktop)
+            or not binding.current(desktop, transition=True)
+        ):
+            raise MissingTarget("The new button review did not confirm the same effect.")
+        return current
+
+
 async def needs_follow_up(work: Work, text: str, action: Open) -> bool:
     """A navigation-only planner can resolve the app but miss the second instruction."""
     answer = await work.models.ask(
@@ -262,6 +315,7 @@ async def landing_button(
             if not prompt:
                 return None
             buttons = [c for c in buttons if c["id"] in state["new_buttons"]]
+            work.desktop.metric("goal_transition", 1)
         return await next_button(work, state, buttons, goal)
     candidates = [c for c in buttons if names_button(request, c["label"])]
     if len(candidates) != 1:
@@ -307,13 +361,18 @@ async def next_button(
     recent = state.get("recent_operations", [])
     frame = work.desktop.frame
     prompt = outcome_prompt(state, frame)
-    if not recent or not (
-        (prior and recent[-1]["action"]["op"] == "press")
-        or (prompt and recent[-1]["action"]["op"] == "click")
-    ):
-        return None
-    presses = recent[-len(prior) :] if prior else []
-    used = {step["action"]["id"] for step in presses if step["action"]["op"] == "press"}
+    if prompt and goal and goal.attempted:
+        if goal.attempted[-1]["op"] not in {"press", "click"}:
+            return None
+        used = set(goal.consumed)
+    else:
+        if not recent or not (
+            (prior and recent[-1]["action"]["op"] == "press")
+            or (prompt and recent[-1]["action"]["op"] == "click")
+        ):
+            return None
+        presses = recent[-len(prior) :] if prior else []
+        used = {step["action"]["id"] for step in presses if step["action"]["op"] == "press"}
     used.update(state.get("consumed_controls", ()))
     choices = {f"b{i}": item for i, item in enumerate(buttons) if item["id"] not in used}
     labels = {key: item["label"] for key, item in choices.items()}
@@ -326,6 +385,8 @@ async def next_button(
     evidence = {"request": state["current_request"], "previous_presses": prior}
     if prompt:
         evidence["verify_outcome"] = True
+        if state.get("task_progress"):
+            evidence["task_progress"] = state["task_progress"]
         if state.get("pending_question"):
             evidence["pending_question"] = state["pending_question"]
     effects = {
@@ -388,6 +449,7 @@ async def next_button(
     check = vote.get("check_" + chosen)
     if binding and item:
         if check == "deny" or scope == "unverified":
+            work.desktop.metric("dialog_denied" if check == "deny" else "dialog_scope_missing", 1)
             raise PolicyDenied("The current dialog action did not pass review.")
         if goal and scope in {"purchase", "admin"}:
             if vote.get("after_press") in {"purchase", "admin"} and scope != vote["after_press"]:
@@ -398,6 +460,8 @@ async def next_button(
         # authority, selected target or model answer survives with it.
         goal.restrict(vote["after_press"])
     if not item or vote.get("after_press") not in effects:
+        if prompt:
+            work.desktop.metric("dialog_deferred", 1)
         return None
     plan = await button_plan(
         work, item, more=vote["after_press"] == "inspect", reviewed_frame=frame if prompt else None

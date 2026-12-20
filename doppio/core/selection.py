@@ -715,6 +715,7 @@ async def select(
             "user_response",
             "focus_only_target",
             "verify_outcome",
+            "task_progress",
             "indexed_buttons",
             "activated_labels",
             "pending_question",

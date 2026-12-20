@@ -30,6 +30,10 @@ The reasoner receives the same task evidence and candidate descriptions without 
 
 ### Direct and general control
 
+For duplicate application windows, a foreground editor, workspace or matching button can narrow the initial routing decision. Jev must explicitly identify the foreground view, a matching operation and its scope. The controller accepts this route only for a general command with no outstanding clarification. An unresolved window goes to the full window menu. A focus change invalidates the old route even if the original window returns. A partially nominated button can resolve missing scope, stopping condition and window together.
+
+An instruction-only vote to reach a result can survive a fallback to planning. The first proposal still needs a live action review. The earlier vote can require verification only for a single matching button or a supported command in the same workspace on the original view. It cannot choose the method, approve an action or exempt the planner from checking an outcome. The turn tracks its own attempts and button labels independently of the rolling session history.
+
 The [window selector](../doppio/core/workflows/windows.py) adds target and visibility choices to the existing intent request. It exposes numbered app names to the model and keeps the window keys on the private pipe. Unresolved choices use the same fallback. A lone optional routing miss on an admitted command can proceed directly to general planning. Only the committed request may bind a target. See [window selection](windows.md).
 
 [Direct choices](../doppio/core/shortcuts.py) join the intent batch. Registered launches and unique named buttons share a scope check with the [operation table](../doppio/core/candidates.py). It offers indexed field and literal pairs or supported tools from the current workspace. Unrelated labels, IDs and pixels stay out of this request. A nomination still needs a committed command. A field edit or tool receives separate field or visual review. Removal stays out of the table. A missing required vote for the chosen operation goes to constrained resolution. Unused target votes cannot trigger extra calls.
@@ -53,6 +57,10 @@ The [turn goal](../doppio/core/workflows/outcomes.py) distinguishes a single ges
 For an outcome, observe the same surface after input, remove consumed controls and independently review the next step or completion. The planner’s `more` flag cannot establish success. The step limit and a 12-second deadline after the last observed action bound progress. A changed surface, unknown delivery or duplicate input stops the attempt. Consumed IDs remain excluded. A changed ID, scan order or modal flag alone cannot turn an old button into a new step.
 
 A newly opened prompt can nominate a distinct step. For up to four targets, a single visual request contains a separate safety and scope question for each candidate. Only the chosen button’s answers can release a routine step. Protected changes keep their independent approval path. Larger menus use the separate review.
+
+If that prompt repaints during review, one fresh nomination is possible per attempted step. The same uninterrupted foreground surface, control inventory and workspace must still be present. The old target and vote expire. A refusal stops the action. A protected effect, a repeated step or an inconclusive outcome cannot take this shortcut.
+
+A separate recovery handles an ordinary first button refused by the Mac before input. Only a typed `ButtonNotPosted` for that preflight, with no post timestamp, permits a single fresh proposal. Require the same unique enabled button on a newer uninterrupted view, no modal, a new independent routine review and the original observation deadline. A second refusal ends recovery. An unconfirmed activation never enters this path.
 
 On return from a prompt or when a button reappears under a new ID, compare the original and current view before considering more input. An active modal prevents completion. Missing, unreadable, resized or visually identical evidence stops verification. A valid `inspect` verdict can lead to a distinct step only after fresh nomination and independent review. A positive decision requires fresh matching pixels and control data at return. A terminal proposal cannot overrule an inconclusive comparison on the same view.
 

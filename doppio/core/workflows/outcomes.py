@@ -13,7 +13,7 @@ from ..candidates import workspace_controls
 from ..perception import outcome_evidence
 from ..ports import Desktop
 from .context import Work
-from .observation import Observation
+from .observation import Observation, read_current
 
 _OBSERVABLE = {"press", "click", "key", "wait", "scroll", "drag"}
 
@@ -33,6 +33,8 @@ def _label(control: dict) -> str:
 
 @dataclass(slots=True, repr=False)
 class TurnGoal:
+    """One committed task across observations. Holds no reusable input authority."""
+
     scope: str | None = None
     surface: Frame | None = None
     consumed: set[str] = field(default_factory=set)
@@ -48,6 +50,51 @@ class TurnGoal:
     attempted: list[dict] = field(default_factory=list)
     deadline: float | None = None
     settled: Observation | None = None
+    presses: list[str] = field(default_factory=list)
+    refreshed_at: int = -1
+
+    def resume(self, state: dict, desktop: Desktop) -> None:
+        """Keep the task distinct from prior turns and the next proposed method."""
+        self.check(desktop.frame)
+        state["verify_outcome"] = True
+        state["task_progress"] = {
+            "goal": self.scope,
+            "attempted": [a["op"] for a in self.attempted],
+            "completion": "Verify the requested result on this surface. Inputs alone prove no effect.",
+        }
+        # A session history can contain older requests, or lose the start of
+        # this one. Never derive the active button chain from that history.
+        if self.presses:
+            state["activated_labels"] = list(self.presses)
+        desktop.metric("goal_context_reused", 1)
+
+    async def refresh_prompt(self, work: Work, reviewed: Observation) -> bool:
+        """Allow one new decision after a repaint, retaining no vote or proposal."""
+        desk = work.desktop
+        if (
+            not self.surface
+            or not self.attempted
+            or self.approval
+            or self.distinct
+            or self.incomplete
+            or self.refreshed_at == len(self.attempted)
+            or not desk.frame
+            or not desk.frame.continues(reviewed.frame)
+            or reviewed.frame.same_view(desk.frame)
+        ):
+            return False
+        self.check(desk.frame)
+        if not desk.controls:
+            await desk.visible_controls(budget=0.35)
+            work.ui.check_current()
+            self.check(desk.frame)
+        if not reviewed.current(desk, transition=True) or not any(
+            self._new_button(c) for c in desk.controls
+        ):
+            return False
+        self.refreshed_at = len(self.attempted)
+        desk.metric("dialog_rebound", 1)
+        return True
 
     def restrict(self, approval: Approval | None) -> None:
         if approval and self.approval and self.approval != approval:
@@ -226,9 +273,9 @@ class TurnGoal:
         protected = self.approval
         self.approval = None
         if self.scope == "outcome":
-            buttons = {c["id"]: _label(c) for c in controls if c["role"] == "AXButton"}
+            buttons = {c["id"]: c for c in controls if c["role"] == "AXButton"}
             self.previous_buttons.update(buttons)
-            self.previous_labels.update(buttons.values())
+            self.previous_labels.update(map(_label, buttons.values()))
             self.last_button = None
             self.distinct = None
             desktop.metric("goal_act", 1)
@@ -236,9 +283,13 @@ class TurnGoal:
             if isinstance(action, Press):
                 self.consumed.add(action.id)
                 if action.id in buttons:
-                    self.pressed.add(buttons[action.id])
+                    button = buttons[action.id]
+                    self.presses.append(button["label"])
+                    self.pressed.add(_label(button))
                     if not protected:
-                        self.last_button = buttons[action.id]
+                        self.last_button = _label(button)
+            else:
+                self.presses.clear()
         elif self.scope == "gesture":
             desktop.metric("gesture_done", 1)
 
@@ -380,8 +431,15 @@ class TurnGoal:
                 raise UnverifiedReaction("The result could not be compared.")
             if masked:
                 desktop.metric("goal_masked_recheck" if attempt else "goal_masked_first", 1)
-            verdict = await self._compare(work, state, pair, masked=masked)
+            review = self._compare(work, state, pair, masked=masked)
+            # A masked pair already permits two specific paints. Never cancel
+            # that comparison for an allowed transition between those paints.
+            verdict = await review if masked else await read_current(desktop, review)
             work.ui.check_current()
+            if verdict is None:
+                if unchanged():
+                    raise UnverifiedReaction("The result observation was revoked.")
+                continue
             if verdict.get("safe") != "allow":
                 raise PolicyDenied("Cannot establish a local result from the comparison.")
             if verdict.get("completion") not in {"complete", "inspect"}:

@@ -12,7 +12,8 @@ from pydantic import ValidationError
 
 from doppio.adapters.desktop import NativeDesktop
 from doppio.core.workflows.observation import Observation as ReviewedView
-from doppio.domain.decisions import Rejected, UnverifiedReaction
+from doppio.core.workflows.observation import read_current
+from doppio.domain.decisions import ButtonNotPosted, Rejected, UnverifiedReaction
 from doppio.domain.events import MESSAGES, Controls, Observation, Receipt
 from doppio.runtime import Session
 from tests.test_backend import config, plan
@@ -58,6 +59,83 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
     async def drain(self):
         for _ in range(8):
             await asyncio.sleep(0)
+
+    async def test_obsolete_reads_cancel_only_on_new_evidence(self):
+        desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
+        frame = Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="a")
+        desktop.observe(frame)
+        controls = [dict(id=letter * 16, label=letter, role="AXButton") for letter in "ab"]
+
+        def scan(seq, items):
+            desktop.labels(Controls(event="controls", epoch=1, window="w", seq=seq, items=items))
+
+        scan(1, controls)
+        changed = desktop.invalidated
+        desktop.observe(frame.model_copy(update={"seq": 2, "image": ""}))
+        scan(2, controls[::-1])
+        self.assertFalse(changed.is_set())
+        desktop.observe(frame.model_copy(update={"seq": 3}))
+        scan(3, controls)
+        self.assertFalse(changed.is_set())
+        stopped = asyncio.Event()
+
+        async def read():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        pending = asyncio.create_task(read_current(desktop, read()))
+        await self.drain()
+        scan(3, [controls[0], dict(controls[1], enabled=False)])
+        self.assertIsNone(await asyncio.wait_for(pending, 1))
+        self.assertTrue(stopped.is_set())
+        self.assertTrue(changed.is_set())
+        desktop.metric.assert_any_call("review_superseded", 1)
+        changed = desktop.invalidated
+        desktop.observe(frame.model_copy(update={"seq": 4, "image": "b"}))
+        self.assertTrue(changed.is_set())
+        changed = desktop.invalidated
+        desktop.revoke()
+        self.assertTrue(changed.is_set())
+
+    async def test_concurrent_completed_denial_survives_invalidation(self):
+        desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
+
+        async def deny():
+            desktop.revoke()
+            return {"safe": "deny"}
+
+        self.assertEqual(await read_current(desktop, deny()), {"safe": "deny"})
+        desktop.metric.assert_not_called()
+
+    async def test_only_explicit_native_negative_button_preflight_is_recoverable(self):
+        for result, posted, routine in [
+            ("View changed before dispatch", None, True),
+            ("View changed before dispatch", 10, True),
+            ("View changed before dispatch", None, False),
+            ("Text target unavailable before input", None, True),
+            ("Control activation unconfirmed", None, True),
+        ]:
+            sent = []
+            desktop = NativeDesktop(
+                lambda _, sent=sent, **data: sent.append(data), Mock(), Mock(), lambda: True
+            )
+            desktop.observe(
+                Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="a")
+            )
+            action = {"op": "press", "id": "a" * 16}
+            task = asyncio.create_task(desktop.dispatch(action, desktop.frame, routine=routine))
+            await self.drain()
+            desktop.receive(
+                Receipt(event="receipt", epoch=1, id=sent[0]["id"], result=result, posted_at_ns=posted)
+            )
+            with self.assertRaises(Rejected) as err:
+                await task
+            self.assertEqual(
+                isinstance(err.exception, ButtonNotPosted),
+                result == "View changed before dispatch" and posted is None and routine,
+            )
 
     async def test_result_recheck_shares_one_budget_with_the_latest_scan(self):
         metric = Mock()

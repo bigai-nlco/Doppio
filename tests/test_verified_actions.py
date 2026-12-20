@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image, ImageDraw
 
-from benchmark.decision_replay import DialogFixture, dialog_matrix, replay
+from benchmark.decision_replay import TRANSITIONS, DialogFixture, dialog_matrix, replay
 from benchmark.voice_monitor import summarize
 from doppio.adapters.desktop import NativeDesktop
 from doppio.core.agent import execute, plan_steps
@@ -27,6 +27,7 @@ from doppio.core.workflows.outcomes import TurnGoal
 from doppio.domain.actions import Click, Finish, Key, Plan, Press, SelectText, StyleText, Wait
 from doppio.domain.context import Conversation, Frame, Settings
 from doppio.domain.decisions import (
+    ButtonNotPosted,
     MissingTarget,
     PolicyDenied,
     Rejected,
@@ -40,6 +41,23 @@ from doppio.metrics import DECISION_SIGNALS, REVIEW_TIMINGS, Metrics
 
 
 class DecisionReplay(unittest.IsolatedAsyncioTestCase):
+    async def test_transition_matrix_preserves_post_count_and_user_review(self):
+        for case, transition in TRANSITIONS:
+            with self.subTest(case=case, transition=transition):
+                result = await replay(case, transition=transition, decision_ms=5)
+                self.assertTrue(result["passed"], result)
+                self.assertEqual(result["plans"], int(transition == "planned_goal"))
+                self.assertEqual(result["retained"], int(transition == "planned_goal"))
+                self.assertEqual(result["reviews"], 0)
+                self.assertEqual(result["foreground"], int(transition == "local"))
+                self.assertEqual(result["resolutions"], int(transition == "resolve"))
+                self.assertEqual(result["rebounds"], int(transition in {"redraw", "preflight"}))
+                self.assertEqual(result["superseded"], int(transition == "superseded"))
+                if case == "dialog":
+                    self.assertEqual(result["inputs"], 0 if transition == "uncertain" else 2)
+                    self.assertEqual(result["changes"], int(transition != "uncertain"))
+                    self.assertEqual(result["unrelated"], 0)
+
     async def test_rebuilt_document_and_same_label_wizard_on_both_routes(self):
         for document, planned in dialog_matrix():
             with self.subTest(planned=planned, document=document):
@@ -230,6 +248,53 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.direct("outcome").action)
         self.assertIsNone(self.direct("outcome", button_goal="gesture").action)
 
+    async def test_planner_inherits_only_an_obligation_for_the_original_control(self):
+        action = Press(op="press", id=self.first["id"])
+        direct = self.direct("other", button_goal="outcome")
+        self.assertIsNone(direct.action)
+        self.assertTrue(direct.requires_result(self.desktop, action))
+        self.assertFalse(direct.requires_result(self.desktop, Press(op="press", id=self.second["id"])))
+        for verdict in ("plan", "gesture"):
+            self.assertFalse(
+                self.direct("other", button_goal=verdict).requires_result(self.desktop, action)
+            )
+        self.desktop.frame = replace(self.frame, seq=3, surface_seq=3)
+        self.assertFalse(direct.requires_result(self.desktop, action))
+        self.desktop.frame = self.frame
+        self.desktop.controls = [dict(self.first, label="Other")]
+        self.assertFalse(direct.requires_result(self.desktop, action))
+        self.desktop.controls = [self.first]
+        planned = Plan(alternatives=[action])
+        planned._reasoned = True
+        self.models.reason.return_value = planned
+        self.models.select.side_effect = PolicyDenied("Denied")
+        with self.assertRaises(PolicyDenied):
+            await execute(self.work, self.request, "typed", "command", direct=direct)
+        self.models.select.assert_awaited_once()
+        self.desktop.dispatch.assert_not_awaited()
+
+    def test_tool_goal_requires_same_workspace_and_supported_method(self):
+        self.desktop.shortcut_scope = "timeline"
+        self.desktop.controls = []
+        direct = DirectChoices.snapshot(
+            "Split at the playhead", self.frame, {"preview"}, [], scope="timeline"
+        )
+        direct.collect(
+            dict(
+                routing="general",
+                intent="command",
+                direct_target="plan",
+                direct_scope="other",
+                tool_goal="outcome",
+            )
+        )
+        command = Key(op="key", key="k", modifiers=["cmd"])
+        self.assertIsNone(direct.action)
+        self.assertTrue(direct.requires_result(self.desktop, command))
+        self.assertFalse(direct.requires_result(self.desktop, Key(op="key", key="enter")))
+        self.desktop.shortcut_scope = None
+        self.assertFalse(direct.requires_result(self.desktop, command))
+
     @staticmethod
     def screen(color):
         output = io.BytesIO()
@@ -304,6 +369,118 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.desktop.dispatch.assert_awaited_once()
         self.models.reason.assert_not_called()
+
+    async def test_preflight_refusal_requires_new_review_and_one_post(self):
+        self.desktop.modal_active = False
+        self.first.update(label="Render")
+        self.models.ask.side_effect = [self.completion]
+
+        def send(action, frame, **kwargs):
+            if frame.seq == 1:
+                self.desktop.frame = replace(frame, seq=2, image=self.screen("purple"))
+                raise ButtonNotPosted("No input")
+            self.assertEqual(frame.seq, 2)
+            self.assertTrue(kwargs["routine"])
+            return "Activation posted"
+
+        self.desktop.dispatch.side_effect = send
+        await plan_steps(self.work, "Render the document", "typed", False, initial=self.outcome_plan())
+        self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.assertEqual(
+            [c.args[2] for c in self.models.select.await_args_list],
+            [self.frame.image, self.screen("purple")],
+        )
+        self.assertEqual(len(self.work.state.history), 1)
+        self.desktop.metric.assert_any_call("button_rebound", 1)
+        self.models.reason.assert_not_called()
+
+    async def test_preflight_refusal_is_bounded_and_cannot_change_effect_or_owner(self):
+        for failure in ("unknown", "other_preflight", "lost", "renamed", "modal", "veto", "second"):
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.desktop.modal_active = False
+
+                def send(action, frame, failure=failure, **kwargs):
+                    self.desktop.frame = replace(
+                        frame,
+                        seq=frame.seq + 1,
+                        image=self.screen("purple"),
+                        surface_seq=2 if failure == "lost" else 0,
+                    )
+                    if failure == "unknown":
+                        raise Rejected("Delivery uncertain")
+                    if failure == "other_preflight":
+                        raise ViewNotPosted("Unrelated refusal")
+                    if failure == "renamed":
+                        self.desktop.controls = [dict(self.first, label="Another effect")]
+                    if failure == "modal":
+                        self.desktop.modal_active = True
+                    if failure == "veto":
+                        self.models.select.side_effect = PolicyDenied("Denied")
+                    raise ButtonNotPosted("No input")
+
+                self.desktop.dispatch.side_effect = send
+                with self.assertRaises(Rejected):
+                    await plan_steps(
+                        self.work, self.request, "typed", False, initial=self.outcome_plan()
+                    )
+                self.assertEqual(self.desktop.dispatch.await_count, 2 if failure == "second" else 1)
+                self.assertEqual(
+                    self.models.select.await_count, 2 if failure in {"veto", "second"} else 1
+                )
+                self.assertFalse(self.work.state.history)
+
+    async def test_repaint_retires_prompt_vote_and_preserves_only_task_context(self):
+        self.first["label"] = "Render"
+        self.second.update(label="Proceed", enabled=True)
+        screens = []
+
+        def decide(state, questions, image):
+            if "completion" in questions:
+                return self.completion
+            self.assertEqual(state["previous_presses"], ["Render"])
+            self.assertEqual(state["task_progress"]["attempted"], ["press"])
+            screens.append(image)
+            if len(screens) == 1:
+                self.desktop.frame = replace(self.desktop.frame, seq=3, image=self.screen("orange"))
+            return self.nomination | dict(check_b0="allow", scope_b0="routine")
+
+        self.models.ask.side_effect = decide
+        await plan_steps(self.work, "Render the document", "typed", False, initial=self.outcome_plan())
+        self.assertEqual(screens, [self.screen("blue"), self.screen("orange")])
+        self.models.reason.assert_not_called()
+        self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 3)
+        self.desktop.metric.assert_any_call("dialog_rebound", 1)
+
+    async def test_prompt_refresh_cannot_reuse_allow_after_denial_or_identity_change(self):
+        for changed in ("veto", "control", "surface", "owner"):
+            with self.subTest(changed=changed):
+                self.setUp()
+
+                def decide(*_, changed=changed):
+                    self.desktop.frame = replace(
+                        self.desktop.frame,
+                        seq=3,
+                        image=self.screen("orange"),
+                        surface_seq=3 if changed == "surface" else 0,
+                    )
+                    if changed == "control":
+                        self.desktop.controls = [dict(self.second, id="e" * 16)]
+                    if changed == "owner":
+                        self.desktop.service = "other-owner"
+                    return self.nomination | dict(
+                        check_b0="deny" if changed == "veto" else "allow", scope_b0="routine"
+                    )
+
+                self.models.ask.side_effect = decide
+                self.models.reason.side_effect = Rejected("No new plan")
+                with self.assertRaises(Rejected):
+                    await plan_steps(
+                        self.work, self.request, "typed", False, initial=self.outcome_plan()
+                    )
+                self.desktop.dispatch.assert_awaited_once()
+                self.models.ask.assert_awaited_once()
 
     async def test_combined_dialog_invalidates_on_same_pixels_with_other_controls(self):
         def changed(*_):

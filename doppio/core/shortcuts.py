@@ -3,8 +3,8 @@
 import time
 from dataclasses import dataclass, replace
 
-from ..domain.actions import Fill, Insert, Key, Open, Press, SelectText
-from ..domain.capabilities import DESTINATIONS
+from ..domain.actions import Action, Fill, Insert, Key, Open, Press, SelectText
+from ..domain.capabilities import DESTINATIONS, editor_command
 from ..domain.context import Frame
 from ..domain.decisions import question
 from .candidates import OperationTable, range_editor, workspace_controls
@@ -33,6 +33,7 @@ class DirectChoices:
     tool_goal: str | None = None
     menu: tuple = ()
     inspect_buttons: bool = False
+    outcome_hint: str | None = None
 
     @classmethod
     def snapshot(cls, text, frame, applications, controls, *, scope=None, edits=True):
@@ -214,12 +215,56 @@ class DirectChoices:
             for field in self.table.fields
         )
 
+    def requires_result(self, desktop: Desktop, action: Action) -> bool:
+        """Carry only the obligation to verify an independently planned step."""
+        current = desktop.frame
+        if (
+            not self.outcome_hint
+            or not current
+            or not current.foreground
+            or current.surface_seq > self.frame.seq
+            or not self.frame.same_view(current)
+            or time.monotonic() - self.frame.received >= 12
+        ):
+            return False
+        if self.outcome_hint == "button":
+            return bool(
+                self.button
+                and isinstance(action, Press)
+                and action.id == self.button["id"]
+                and [c for c in desktop.controls if c["id"] == action.id] == [self.button]
+            )
+        return bool(
+            self.table
+            and desktop.shortcut_scope == self.table.scope
+            and self.table.workspace == workspace_controls(desktop.controls)
+            and editor_command(self.table.scope, action)
+        )
+
     def collect(self, votes: dict):
         self.attempted = "direct_target" in votes or "direct_scope" in votes
         scope = votes.get("direct_scope")
-        if votes.get("intent") != "command" or scope not in {"single", "outcome"}:
+        if votes.get("intent") != "command":
             return
         target = votes.get("direct_target")
+        if votes.get("routing") == "general":
+            if (
+                self.button
+                and target in {"plan", "button"}
+                and votes.get("button_goal") == "outcome"
+                and "tool_goal" not in votes
+            ):
+                self.outcome_hint = "button"
+            elif (
+                self.table
+                and self.table.scope
+                and target in {"plan", "tool"}
+                and votes.get("tool_goal") == "outcome"
+                and not self.button
+            ):
+                self.outcome_hint = "tool"
+        if scope not in {"single", "outcome"}:
+            return
         # Routing is a coarse planning hint. A positive single-operation
         # determination plus a specific destination resolves a general route.
         if scope == "single" and votes.get("routing") in {"launch", "general"} and target in self.apps:

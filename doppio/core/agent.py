@@ -32,6 +32,7 @@ from ..domain.annotations import resolve_overlay
 from ..domain.capabilities import EDITOR_KEYS, PARENT_SERVICE, available, editor_command
 from ..domain.context import Frame
 from ..domain.decisions import (
+    ButtonNotPosted,
     FieldNotPosted,
     InvalidPlan,
     MissingTarget,
@@ -76,6 +77,7 @@ from .workflows.navigation import (
     needs_follow_up,
     open_editor,
     open_result,
+    recheck_button,
     result_page,
 )
 from .workflows.observation import Observation
@@ -469,7 +471,13 @@ async def _execute(
     if not guide and source in {"typed", "speech"} and await direct_press(work, text, source):
         return
     await plan_steps(
-        work, text, source, guide, intent=intent, table=direct if direct and direct.table else None
+        work,
+        text,
+        source,
+        guide,
+        intent=intent,
+        table=direct if direct and direct.table else None,
+        instruction=direct if intent == "command" else None,
     )
 
 
@@ -482,6 +490,7 @@ async def plan_steps(
     intent="command",
     initial: Plan | None = None,
     table: DirectChoices | None = None,
+    instruction: DirectChoices | None = None,
 ) -> None:
     proactive = source == "proactive"
     progress = Progress()
@@ -576,7 +585,7 @@ async def plan_steps(
         if selected:
             state.update(verified_literal=selected.text, requested_style=selected.then.model_dump())
         elif goal.surface:
-            state["verify_outcome"] = True
+            goal.resume(state, work.desktop)
             if navigation_progress == "activated_button" and goal.inspect_first(work.desktop.controls):
                 if await goal.complete(work, state, frame):
                     work.state.memory = ""
@@ -598,7 +607,7 @@ async def plan_steps(
             state["reinspected"] = True
         if navigation_progress:
             state["navigation_progress"] = navigation_progress
-            if navigation_progress == "activated_button" and activated_labels:
+            if navigation_progress == "activated_button" and activated_labels and not goal.surface:
                 state["activated_labels"] = list(activated_labels)
             if navigation_progress == "opened_result":
                 # The click already happened. Neither loading nor absent AX
@@ -663,17 +672,26 @@ async def plan_steps(
         continuation = None
         phase = state.get("navigation_progress")
         if phase and not state.get("reinspected"):
+            prompt = (
+                Observation.capture(work.desktop, frame)
+                if phase == "activated_button" and goal.surface and frame and state.get("new_buttons")
+                else None
+            )
             try:
                 continuation = await landing_button(work, state, goal)
             except MissingTarget:
                 # The choice had no effect. A disappearing control is a reason
-                # to inspect the latest image with Terra, not a user ambiguity.
+                # to inspect the latest evidence before involving the user.
                 work.ui.check_current()
                 if not frame or not frame.same_surface(work.desktop.frame) or step + 1 >= work.max_steps:
                     raise
                 navigation_progress = phase
-                reinspected = True
                 work.desktop.metric("evidence_refreshed", 1)
+                if prompt:
+                    work.desktop.metric("dialog_invalidated", 1)
+                    if await goal.refresh_prompt(work, prompt):
+                        continue
+                reinspected = True
                 continue
         if continuation == "stop":
             work.state.memory = ""
@@ -797,6 +815,22 @@ async def plan_steps(
         )
         edit_binding = None
         proposed = plan.alternatives[0]
+        button_binding = None
+        if (
+            isinstance(proposed, Press)
+            and not step
+            and not plan.say
+            and not answered
+            and not phase
+            and frame
+            and frame.foreground
+            and frame.same_view(work.desktop.frame)
+            and work.visual_decisions
+            and len(plan.alternatives) == 1
+            and work.desktop.modal_active is not True
+            and not any(c.get("modal") for c in work.desktop.controls)
+        ):
+            button_binding = Observation.capture(work.desktop, frame)
         if (
             isinstance(proposed, SelectText)
             and proposed.then
@@ -818,7 +852,21 @@ async def plan_steps(
             and not state.get("background")
             and not phase
         ):
-            state["assess_goal"] = True
+            if (
+                not step
+                and instruction
+                and not answered
+                and work.settings.continuous
+                and plan._reasoned
+                and len(plan.alternatives) == 1
+                and instruction.requires_result(work.desktop, proposed)
+            ):
+                # The goal is independent of the proposed method. Still
+                # require the full live review, scope and native preflight.
+                goal.scope = "outcome"
+                work.desktop.metric("goal_intent_reused", 1)
+            else:
+                state["assess_goal"] = True
         try:
             if preselected:
                 action = plan.alternatives[0]
@@ -1152,6 +1200,14 @@ async def plan_steps(
                     routine and action is proposed and edit_binding.current(work.desktop)
                 ):
                     edit_binding = None
+                if button_binding and not (
+                    routine
+                    and action is proposed
+                    and goal.scope == "outcome"
+                    and not goal.attempted
+                    and button_binding.current(work.desktop)
+                ):
+                    button_binding = None
                 progress.check(frame.image if frame else "", data)
                 work.state.insertion = None
                 try:
@@ -1165,6 +1221,21 @@ async def plan_steps(
                     except ViewNotPosted as refused:
                         work.ui.check_current()
                         if (
+                            button_binding
+                            and isinstance(action, Press)
+                            and isinstance(refused, ButtonNotPosted)
+                        ):
+                            try:
+                                frame = await recheck_button(work, button_binding, action, state)
+                            except TimeoutError:
+                                work.desktop.metric("button_rejected", 1)
+                                raise MissingTarget("The button review expired.") from None
+                            except Rejected:
+                                work.desktop.metric("button_rejected", 1)
+                                raise
+                            work.desktop.metric("button_rebound", 1)
+                            info = await work.desktop.dispatch(data, frame, routine=True)
+                        elif (
                             isinstance(action, Click)
                             and action.button == "double"
                             or (
@@ -1186,7 +1257,7 @@ async def plan_steps(
                             work.desktop.metric("evidence_refreshed", 1)
                             await work.desktop.visible_controls(budget=0.35)
                             continue
-                        if (
+                        elif (
                             not routine
                             or not frame
                             or plan.say
@@ -1194,13 +1265,14 @@ async def plan_steps(
                             or not isinstance(action, (Fill, Insert))
                         ):
                             raise
-                        if isinstance(refused, FieldNotPosted) and isinstance(action, Fill):
+                        elif isinstance(refused, FieldNotPosted) and isinstance(action, Fill):
                             if plan.more or step + 2 >= work.max_steps:
                                 raise
                             await focus_empty_field(work, state, action, frame)
                             return
-                        frame = await refresh_named_entry(work, state, action, frame, more=plan.more)
-                        info = await work.desktop.dispatch(data, frame, routine=True)
+                        else:
+                            frame = await refresh_named_entry(work, state, action, frame, more=plan.more)
+                            info = await work.desktop.dispatch(data, frame, routine=True)
                 except UnconfirmedInsertion as pending:
                     # The writer has already posted all input. This branch is
                     # terminal, even if the proposed plan had additional steps.
@@ -1247,6 +1319,7 @@ async def plan_steps(
                     # a nested effect as part of the completed operation.
                     record["action"] = data | {"then": None}
                     if not action.then:
+                        work.desktop.metric("goal_native_readback", 1)
                         return
                     selected = action.model_copy(deep=True)
                     after = await work.desktop.settle(frame, require_change=False)
@@ -1260,6 +1333,7 @@ async def plan_steps(
                 if isinstance(action, StyleText):
                     if info not in {"Style verified.", "Style already set."}:
                         raise UnverifiedReaction("Check the formatting before continuing.")
+                    work.desktop.metric("goal_native_readback", 1)
                     work.desktop.metric("goal_done", 1)
                     return
                 if action.op in {"send", "send_visible"}:
@@ -1306,10 +1380,13 @@ async def plan_steps(
                         activated_labels.clear()
                         navigation_progress = "activated_button"
                     if (
-                        (routine or goal.surface)
+                        goal.surface
+                        and goal.presses
                         and isinstance(action, Press)
                         and not state.get("background")
                     ):
+                        navigation_progress = "activated_button"
+                    elif routine and isinstance(action, Press) and not state.get("background"):
                         for c in state.get("controls", ()):
                             if c["id"] == action.id and c["role"] == "AXButton":
                                 if stage != "activated_button":
