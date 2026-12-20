@@ -6,18 +6,18 @@ enum EditorText {
   /// Poll a missing preflight observation only. A conflict is an error and
   /// cannot be rescued by a later matching sample. Never post input here.
   static func awaitEvidence<T>(
-    _ failure: String, sample: () throws -> T?
+    _ failure: String, clock: some Clock<Duration> = ContinuousClock(), sample: () throws -> T?
   ) async throws -> T {
-    let deadline = ContinuousClock.now.advanced(by: .milliseconds(150))
+    let deadline = clock.now.advanced(by: .milliseconds(150))
     for attempt in 0..<4 {
       if attempt > 0 {
-        try await Task.sleep(for: .milliseconds(30))
-        guard ContinuousClock.now < deadline else { break }
+        try await clock.sleep(for: .milliseconds(30))
+        guard clock.now < deadline else { break }
       }
       try Task.checkCancellation()
       let result = try sample()
       try Task.checkCancellation()
-      if let result, attempt == 0 || ContinuousClock.now < deadline { return result }
+      if let result, attempt == 0 || clock.now < deadline { return result }
     }
     throw Failure(failure)
   }

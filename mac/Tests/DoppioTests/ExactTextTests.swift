@@ -1,7 +1,26 @@
 import AppKit
 import XCTest
+import os
 
 @testable import Doppio
+
+/// Each wait advances local time without depending on runner scheduling.
+/// A late wake can be reproduced at an exact deadline.
+private struct EditorTestClock: Clock {
+  private let time = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+  let wakeDelay: Duration
+  let minimumResolution = Duration.nanoseconds(1)
+  var now: ContinuousClock.Instant { time.withLock { $0 } }
+
+  init(wakeDelay: Duration = .zero) {
+    self.wakeDelay = wakeDelay
+  }
+
+  func sleep(until deadline: ContinuousClock.Instant, tolerance: Duration?) async throws {
+    try Task.checkCancellation()
+    time.withLock { $0 = max($0, deadline.advanced(by: wakeDelay)) }
+  }
+}
 
 /// A disposable rich-text document. No windows, event posting or pasteboard.
 private final class LocalDocument: RangeEditor {
@@ -76,6 +95,7 @@ private final class LocalDocument: RangeEditor {
 }
 
 final class ExactTextTests: XCTestCase {
+  private let clock = EditorTestClock()
   let styleData: Message = ["op": "style_text", "style": "underline", "enabled": true]
   let span = FieldRevision.Span(start: 3, text: "Orbit")!
 
@@ -288,12 +308,12 @@ final class ExactTextTests: XCTestCase {
 
   func testFocusHandoffKeepsTheOriginalFieldAndStopsAtConflictingEvidence() async throws {
     var samples: [EditorFocus] = [.inactive, .ready]
-    try await EditorFocus.awaitHandoff { samples.removeFirst() }
+    try await EditorFocus.awaitHandoff(clock: clock) { samples.removeFirst() }
     XCTAssertTrue(samples.isEmpty)
     for conflict in [EditorFocus.editorChanged, .foreign, .otherControl, .frontChanged] {
       samples = [.inactive, conflict, .ready]
       do {
-        try await EditorFocus.awaitHandoff { samples.removeFirst() }
+        try await EditorFocus.awaitHandoff(clock: clock) { samples.removeFirst() }
         XCTFail("A later match cannot rescue a different target")
       } catch let failure as Failure {
         XCTAssertEqual(failure.message, conflict.failure?.message)
@@ -305,14 +325,14 @@ final class ExactTextTests: XCTestCase {
   func testFocusHandoffIsBoundedAndCancellable() async {
     var polls = 0
     do {
-      try await EditorFocus.awaitHandoff {
+      try await EditorFocus.awaitHandoff(clock: clock) {
         polls += 1
         return .inactive
       }
       XCTFail("Unconfirmed focus")
     } catch {
       XCTAssertEqual((error as? Failure)?.message, "Text editor inactive")
-      XCTAssertLessThanOrEqual(polls, 5)
+      XCTAssertEqual(polls, 5)
     }
     let task = Task {
       try await EditorFocus.awaitHandoff { .inactive }
@@ -326,20 +346,46 @@ final class ExactTextTests: XCTestCase {
     }
   }
 
+  func testLateFocusCannotConfirmTheEditor() async {
+    let delayed = EditorTestClock(wakeDelay: .milliseconds(100))
+    var samples: [EditorFocus] = [.inactive, .ready]
+    do {
+      try await EditorFocus.awaitHandoff(clock: delayed) { samples.removeFirst() }
+      XCTFail("Focus at the 120 ms deadline must be rejected")
+    } catch {
+      XCTAssertEqual((error as? Failure)?.message, "Text editor inactive")
+    }
+  }
+
+  func testLatePreflightCannotReadAnotherSample() async {
+    let delayed = EditorTestClock(wakeDelay: .milliseconds(120))
+    var reads = 0
+    do {
+      let _: Bool = try await EditorText.awaitEvidence("Missing", clock: delayed) {
+        reads += 1
+        return reads == 1 ? nil : true
+      }
+      XCTFail("Evidence at the 150 ms deadline must be rejected")
+    } catch {
+      XCTAssertEqual((error as? Failure)?.message, "Missing")
+      XCTAssertEqual(reads, 1)
+    }
+  }
+
   func testPreflightWaitsForMissingEvidenceButNeverRetriesAConflict() async throws {
     let style = try ExactText.Style(styleData)
     var samples: [NSAttributedString?] = [
       nil, NSAttributedString(string: "Orbit"),
       NSAttributedString(string: "Orbit", attributes: [.underlineStyle: 0]),
     ]
-    let state = try await EditorText.awaitEvidence("Missing") {
+    let state = try await EditorText.awaitEvidence("Missing", clock: clock) {
       try style.preflight(span, text: samples.removeFirst()) { nil }
     }
     XCTAssertFalse(state)
     XCTAssertTrue(samples.isEmpty)
     var attempts = 0
     do {
-      _ = try await EditorText.awaitEvidence("Missing") {
+      _ = try await EditorText.awaitEvidence("Missing", clock: clock) {
         attempts += 1
         return try style.preflight(span, text: NSAttributedString(string: "Other")) { nil }
       }
@@ -395,7 +441,7 @@ final class ExactTextTests: XCTestCase {
         window: window, direct: direct, bounds: { _ in part }, owns: { _ in owner })
     }
     var samples: [CGRect?] = [nil, glyph]
-    let found = try await EditorText.awaitEvidence("Missing") {
+    let found = try await EditorText.awaitEvidence("Missing", clock: clock) {
       try ready(samples.removeFirst()) ? true : nil
     }
     XCTAssertTrue(found)
@@ -412,14 +458,14 @@ final class ExactTextTests: XCTestCase {
   func testMissingLayoutWaitIsBoundedAndCancellable() async {
     var reads = 0
     do {
-      let _: Bool = try await EditorText.awaitEvidence("Missing") {
+      let _: Bool = try await EditorText.awaitEvidence("Missing", clock: clock) {
         reads += 1
         return nil
       }
       XCTFail("Missing layout succeeded")
     } catch {
       XCTAssertEqual((error as? Failure)?.message, "Missing")
-      XCTAssertTrue((1...4).contains(reads))
+      XCTAssertEqual(reads, 4)
     }
     let task = Task {
       let _: Bool = try await EditorText.awaitEvidence("Missing") { nil }
@@ -530,13 +576,13 @@ final class ExactTextTests: XCTestCase {
           let initial = preselected ? range : NSRange(location: 0, length: 0)
           field.setSelectedRange(initial)
           _ = try await ExactText.apply(
-            editor, span: span, initial: initial, style: nil, prior: nil
+            editor, span: span, initial: initial, style: nil, prior: nil, clock: clock
           ) { true }
           XCTAssertEqual(field.selectedRange(), range)
           XCTAssertEqual(editor.selections, preselected ? 0 : 1)
           for prior in [false, true] {
             _ = try await ExactText.apply(
-              editor, span: span, initial: range, style: style, prior: prior
+              editor, span: span, initial: range, style: style, prior: prior, clock: clock
             ) { true }
             XCTAssertEqual(field.selectedRange(), range)
             XCTAssertEqual(editor.posts, 1)
@@ -562,19 +608,19 @@ final class ExactTextTests: XCTestCase {
     let before = editor.content.string
     let style = try ExactText.Style(styleData)
     let selected = try await ExactText.apply(
-      editor, span: span, initial: editor.selection!, style: nil, prior: nil
+      editor, span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
     ) { true }
     XCTAssertEqual(selected.0, "Exact selection verified.")
     XCTAssertEqual(editor.selection, span.range)
     XCTAssertNotNil(selected.1)
     let same = try await ExactText.apply(
-      editor, span: span, initial: span.range, style: nil, prior: nil
+      editor, span: span, initial: span.range, style: nil, prior: nil, clock: clock
     ) { true }
     XCTAssertEqual(same.0, "Exact selection verified.")
     XCTAssertNil(same.1)
     for prior in [false, true] {
       let result = try await ExactText.apply(
-        editor, span: span, initial: span.range, style: style, prior: prior
+        editor, span: span, initial: span.range, style: style, prior: prior, clock: clock
       ) { true }
       XCTAssertEqual(result.0, prior ? "Style already set." : "Style verified.")
     }
@@ -591,7 +637,7 @@ final class ExactTextTests: XCTestCase {
     let editor = LocalDocument()
     editor.lag = 2
     let result = try await ExactText.apply(
-      editor, span: span, initial: editor.selection!, style: nil, prior: nil
+      editor, span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
     ) { true }
     XCTAssertEqual(result.0, "Exact selection verified.")
     XCTAssertEqual(editor.selections, 1)
@@ -604,12 +650,28 @@ final class ExactTextTests: XCTestCase {
     editor.lag = 2
     do {
       _ = try await ExactText.apply(
-        editor, span: span, initial: editor.selection!, style: nil, prior: nil
+        editor, span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
       ) { editor.lag == 2 }
       XCTFail("Readback after revocation")
     } catch {
       XCTAssertEqual(editor.selections, 1)
       XCTAssertEqual(editor.posts, 0)
+    }
+  }
+
+  @MainActor func testLateStyleReadbackCannotVerifyOrPostAgain() async throws {
+    let delayed = EditorTestClock(wakeDelay: .milliseconds(300))
+    let editor = LocalDocument()
+    editor.selection = span.range
+    let style = try ExactText.Style(styleData)
+    do {
+      _ = try await ExactText.apply(
+        editor, span: span, initial: span.range, style: style, prior: false, clock: delayed
+      ) { true }
+      XCTFail("A second reading at the 320 ms deadline must not confirm the style")
+    } catch let failure as Failure {
+      XCTAssertEqual(failure.message, "Text effect unconfirmed")
+      XCTAssertEqual(editor.posts, 1)
     }
   }
 
@@ -621,7 +683,7 @@ final class ExactTextTests: XCTestCase {
     let style = try ExactText.Style(styleData)
     do {
       _ = try await ExactText.apply(
-        editor, span: span, initial: span.range, style: style, prior: false
+        editor, span: span, initial: span.range, style: style, prior: false, clock: clock
       ) { true }
       XCTFail("One transient style value must not prove completion")
     } catch is Failure {
@@ -637,13 +699,14 @@ final class ExactTextTests: XCTestCase {
       editor.selectionOffset = mode == "neighbor" ? 1 : 0
       do {
         _ = try await ExactText.apply(
-          editor, span: span, initial: editor.selection!, style: nil, prior: nil
+          editor, span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
         ) { true }
         editor.focused = mode != "blur"
         if mode == "changed" { editor.content.replaceCharacters(in: span.range, with: "Other") }
         editor.acknowledge = mode != "unknown"
         _ = try await ExactText.apply(
-          editor, span: span, initial: span.range, style: style, prior: mode == "staleStyle"
+          editor, span: span, initial: span.range, style: style, prior: mode == "staleStyle",
+          clock: clock
         ) { mode != "revoked" }
         XCTFail(mode)
       } catch { XCTAssertEqual(editor.posts, mode == "unknown" ? 1 : 0, mode) }

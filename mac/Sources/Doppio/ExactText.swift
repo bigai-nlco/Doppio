@@ -268,7 +268,8 @@ struct ExactText {
   /// Exactly one possible mutation. Poll only readbacks, including on AX lag.
   @MainActor static func apply(
     _ editor: some RangeEditor, span: FieldRevision.Span,
-    initial: NSRange, style: Style?, prior: Bool?, valid: () -> Bool
+    initial: NSRange, style: Style?, prior: Bool?,
+    clock: some Clock<Duration> = ContinuousClock(), valid: () -> Bool
   ) async throws -> (String, UInt64?) {
     guard !Task.isCancelled, valid(), editor.current(span), editor.selection == initial, valid()
     else { throw Failure("Exact text unavailable") }
@@ -282,12 +283,12 @@ struct ExactText {
     } else {
       posted = initial == span.range ? nil : try editor.select(span, valid: valid)
     }
-    let deadline = ContinuousClock.now.advanced(by: .milliseconds(320))
+    let deadline = clock.now.advanced(by: .milliseconds(320))
     var sawRequestedStyle = false
     for attempt in 0..<12 {
-      if attempt > 0 { try await Task.sleep(for: .milliseconds(20)) }
+      if attempt > 0 { try await clock.sleep(for: .milliseconds(20)) }
       guard !Task.isCancelled, valid(), editor.current(span), valid(),
-        ContinuousClock.now < deadline
+        clock.now < deadline
       else { break }
       // Some editors briefly omit AXSelectedTextRange while repainting.
       // Poll only with intact ownership and exact bytes. A conflicting
@@ -306,7 +307,7 @@ struct ExactText {
             continue
           }
           guard editor.selection == span.range, valid(), !Task.isCancelled,
-            ContinuousClock.now < deadline
+            clock.now < deadline
           else { break }
           if sawRequestedStyle {
             guard state == style.enabled else { break }
@@ -361,18 +362,20 @@ enum EditorFocus {
     }
   }
 
-  static func awaitHandoff(_ sample: () throws -> Self) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .milliseconds(120))
+  static func awaitHandoff(
+    clock: some Clock<Duration> = ContinuousClock(), _ sample: () throws -> Self
+  ) async throws {
+    let deadline = clock.now.advanced(by: .milliseconds(120))
     for attempt in 0...4 {
       try Task.checkCancellation()
       let result = try sample()
       try Task.checkCancellation()
       guard let failure = result.failure else {
-        if attempt > 0 && ContinuousClock.now >= deadline { throw Failure("Text editor inactive") }
+        if attempt > 0 && clock.now >= deadline { throw Failure("Text editor inactive") }
         return
       }
-      guard result == .inactive, attempt < 4, ContinuousClock.now < deadline else { throw failure }
-      try await Task.sleep(for: .milliseconds(20))
+      guard result == .inactive, attempt < 4, clock.now < deadline else { throw failure }
+      try await clock.sleep(for: .milliseconds(20))
     }
   }
 }
