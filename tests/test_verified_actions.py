@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image, ImageDraw
 
-from benchmark.decision_replay import replay
+from benchmark.decision_replay import DialogFixture, dialog_matrix, replay
 from benchmark.voice_monitor import summarize
 from doppio.adapters.desktop import NativeDesktop
 from doppio.core.agent import execute, plan_steps
@@ -40,6 +40,35 @@ from doppio.metrics import DECISION_SIGNALS, REVIEW_TIMINGS, Metrics
 
 
 class DecisionReplay(unittest.IsolatedAsyncioTestCase):
+    async def test_rebuilt_document_and_same_label_wizard_on_both_routes(self):
+        for document, planned in dialog_matrix():
+            with self.subTest(planned=planned, document=document):
+                scenario = document.scenario
+                result = await replay("dialog", dialog=document, planned=planned)
+                expected = ["press", "press"]
+                if scenario in {"wizard", "repaint"}:
+                    if not document.modal:
+                        expected.append("goal_compare")
+                    expected.append("goal_step_compare")
+                    if scenario == "wizard":
+                        expected.append("press")
+                if scenario in {"resized", "reencoded"}:
+                    expected.append("goal_pair_unavailable")
+                elif scenario != "repaint":
+                    expected += ["goal_compare", "goal_done"]
+                self.assertEqual(result["order"], expected, result)
+                self.assertTrue(result["passed"], result)
+                self.assertEqual(result["plans"], int(planned))
+                self.assertEqual(document.unrelated, 0)
+                self.assertEqual(document.changes, int(scenario != "repaint"))
+                self.assertEqual(document.page, "validation" if scenario == "repaint" else "document")
+
+    def test_replay_model_cannot_substitute_a_press_for_the_requested_effect(self):
+        document = DialogFixture(reverse=True)
+        document.press(document.view()[1][1]["id"])
+        self.assertEqual((document.changes, document.unrelated), (0, 1))
+        self.assertFalse(document.finished)
+
     async def test_offline_call_budgets_preserve_the_effects_and_required_comparisons(self):
         for case, decisions, images in [
             ("dialog", 4, 3),
@@ -60,7 +89,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.first = {"id": "a" * 16, "role": "AXButton", "label": "New Game"}
         self.second = {"id": "b" * 16, "role": "AXButton", "label": "Start New Game", "modal": True}
-        self.frame = Frame(1, "window", "com.google.Chrome", "initial", time.monotonic())
+        self.frame = Frame(1, "window", "com.google.Chrome", self.screen("red"), time.monotonic())
         self.desktop = Mock(
             frame=self.frame,
             service="other",
@@ -73,7 +102,9 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         )
         self.models = AsyncMock()
         self.models.select.side_effect = self.review
-        self.models.ask.return_value = {"next_button": "b0", "after_press": "inspect"}
+        self.nomination = {"next_button": "b0", "after_press": "inspect"}
+        self.completion = {"completion": "complete", "safe": "allow"}
+        self.models.ask.side_effect = [self.nomination, self.completion]
         self.models.reason.return_value = Plan(alternatives=[Finish(op="done")])
         self.votes = AsyncMock()
         self.votes.ask.side_effect = self.vote
@@ -117,7 +148,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
 
     def land(self, before, **kw):
         self.desktop.frame = replace(
-            before, seq=before.seq + 1, image="dialog" if before.seq == 1 else "result"
+            before, seq=before.seq + 1, image=self.screen("blue" if before.seq == 1 else "green")
         )
         self.desktop.controls = [self.second] if before.seq == 1 else []
         return self.desktop.frame
@@ -142,8 +173,9 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             [call.args[2] for call in self.models.select.await_args_list],
-            ["initial", "dialog", "result"],
+            [self.frame.image, self.screen("blue")],
         )
+        self.assertIn("completion", self.models.ask.await_args.args[1])
         self.assertEqual(self.desktop.settle.await_count, 2)
         self.desktop.metric.assert_any_call("goal_done", 1)
         self.work.ui.reply.assert_not_called()
@@ -171,7 +203,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(direct.outcome)
         await execute(self.work, self.request, "speech", "command", direct=direct)
         self.assert_outcome()
-        self.assertEqual(self.models.reason.await_count, 1)
+        self.models.reason.assert_not_awaited()
 
     async def test_single_named_button_can_still_be_a_multi_step_outcome(self):
         self.desktop.frame = self.frame = replace(self.frame, app="example.exporter")
@@ -251,6 +283,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         for scope, check in (("routine", "deny"), ("unverified", "allow")):
             with self.subTest(scope=scope, check=check):
                 self.setUp()
+                self.models.ask.side_effect = None
                 self.models.ask.return_value = dict(
                     next_button="b0", after_press="inspect", scope_b0=scope, check_b0=check
                 )
@@ -263,6 +296,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
                 self.models.reason.assert_not_called()
 
     async def test_conflicting_combined_dialog_effects_never_reach_the_second_dispatch(self):
+        self.models.ask.side_effect = None
         self.models.ask.return_value = dict(
             next_button="b0", after_press="admin", scope_b0="purchase", check_b0="allow"
         )
@@ -404,12 +438,145 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             return self.desktop.frame
 
         self.desktop.settle.side_effect = settle
-        self.models.ask.return_value = {"completion": "inspect", "safe": "allow"}
+        self.models.ask.side_effect = [
+            {"completion": "inspect", "safe": "allow"},
+            {"matches": "no", "safe": "allow"},
+        ]
         self.models.reason.return_value = Plan(alternatives=[Press(op="press", id=replacement["id"])])
         with self.assertRaises(UnverifiedReaction):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.desktop.dispatch.assert_awaited_once()
         self.assertIn("completion", self.models.ask.await_args_list[0].args[1])
+        self.assertIn("matches", self.models.ask.await_args_list[1].args[1])
+
+    async def test_retagged_parent_is_not_a_new_dialog_step(self):
+        parent = dict(self.first, label="  NEW  GAME  ", id="c" * 16, modal=True)
+
+        def settle(before, **kwargs):
+            self.land(before)
+            if before.seq == 2:
+                self.desktop.controls = [parent]
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = settle
+        self.models.reason.return_value = Plan(alternatives=[Press(op="press", id=parent["id"])])
+        with self.assertRaises(UnverifiedReaction):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.models.ask.assert_awaited_once()
+        self.assertEqual(self.models.reason.await_args.args[0]["controls"], [])
+
+    async def test_only_recreated_unpressed_buttons_do_not_skip_a_result_check(self):
+        other = dict(self.first, label="Options", id="d" * 16)
+        self.desktop.controls.append(other)
+
+        def settle(before, **kwargs):
+            self.land(before)
+            self.desktop.controls = [dict(other, id="e" * 16), self.first]
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = settle
+        self.models.ask.side_effect = [self.completion]
+        await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assertIn("completion", self.models.ask.await_args.args[1])
+        self.desktop.dispatch.assert_awaited_once()
+
+    async def test_rebuilt_parent_does_not_hide_a_distinct_unmarked_prompt(self):
+        self.second.pop("modal")
+
+        def settle(before, **kwargs):
+            self.land(before)
+            if before.seq == 1:
+                self.desktop.controls = [dict(self.first, id="c" * 16), self.second]
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = settle
+        self.models.ask.side_effect = [
+            {"completion": "inspect", "safe": "allow"},
+            {"matches": "no", "safe": "allow"},
+            self.nomination,
+            self.completion,
+        ]
+        await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assert_outcome()
+        choices = self.models.ask.await_args_list[2].args[1]["next_button"]["criteria"]
+        self.assertEqual(set(choices), {"b0", "plan"})
+        self.assertEqual(choices["b0"], self.second["label"])
+
+    async def test_inconclusive_view_cannot_skip_a_result_check_after_waiting(self):
+        def settle(before, **kwargs):
+            self.land(before)
+            if before.seq == 2:
+                self.desktop.controls = [self.first]
+            return self.desktop.frame
+
+        def update(*args, **kwargs):
+            if self.models.reason.await_count and self.desktop.frame.seq == 3:
+                self.desktop.frame = replace(self.desktop.frame, seq=4, image=self.screen("yellow"))
+                self.desktop.controls = [dict(self.first, id="c" * 16, label="Options")]
+
+        self.desktop.settle.side_effect = settle
+        self.desktop.visible_controls.side_effect = update
+        self.models.reason.return_value = Plan(alternatives=[Wait(op="wait", ms=100)])
+        self.models.ask.side_effect = [
+            self.nomination,
+            {"completion": "inspect", "safe": "allow"},
+            self.completion,
+        ]
+        await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.assertIn("completion", self.models.ask.await_args.args[1])
+        self.desktop.metric.assert_any_call("goal_reobserve", 1)
+
+    async def test_same_label_stage_proof_cannot_authorize_a_press_or_survive_changes(self):
+        for mode in ("missing", "denied", "control", "owner", "scope", "review"):
+            with self.subTest(mode=mode):
+                await self._check_stage_proof(mode)
+
+    async def _check_stage_proof(self, mode):
+        self.setUp()
+        self.second.update(label="Suivant")
+        third = dict(self.second, id="c" * 16, label=" SUIVANT ")
+
+        def settle(before, **kwargs):
+            self.land(before)
+            if before.seq == 2:
+                self.desktop.controls = [third]
+            return self.desktop.frame
+
+        def decide(state, questions, image):
+            if "matches" in questions:
+                # The two adjacent stages are blue and green. The
+                # original document is red and cannot prove this step.
+                with Image.open(io.BytesIO(base64.b64decode(image))) as pair:
+                    self.assertGreater(pair.getpixel((175, 165))[2], 180)
+                    self.assertGreater(pair.getpixel((175, pair.height - 135))[1], 90)
+                if mode == "control":
+                    self.desktop.control_revision = 7
+                elif mode == "owner":
+                    self.desktop.frame = replace(self.desktop.frame, window="another")
+                elif mode == "missing":
+                    return {"safe": "allow"}
+                return {"matches": "yes", "safe": "deny" if mode == "denied" else "allow"}
+            self.assertIn("next_button", questions)
+            if self.desktop.frame.seq == 3 and mode == "scope":
+                return dict(self.nomination, scope_b0="unverified", check_b0="allow")
+            return self.nomination
+
+        def review(state, questions, *args):
+            if self.desktop.frame.seq == 3 and mode == "review":
+                self.desktop.control_revision = 8
+            return self.vote(state, questions, *args)
+
+        self.desktop.settle.side_effect = settle
+        self.models.ask.side_effect = decide
+        self.votes.ask.side_effect = review
+        error = PolicyDenied if mode in {"denied", "scope"} else UnverifiedReaction
+        with self.assertRaises(error):
+            await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+        self.assertEqual(self.desktop.dispatch.await_count, 2)
+        self.assertEqual(self.models.ask.await_count, 3 if mode in {"scope", "review"} else 2)
+        self.models.reason.assert_not_called()
 
     async def test_positive_comparison_is_discarded_on_late_dialog_or_surface_change(self):
         self.desktop.frame = replace(self.frame, image=self.screen("red"))
@@ -706,7 +873,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             return self.desktop.frame
 
         self.desktop.settle.side_effect = land
-        self.models.ask.return_value = {"completion": "inspect", "safe": "allow"}
+        self.models.ask.side_effect = [{"completion": "inspect", "safe": "allow"}]
         with self.assertRaises(UnverifiedReaction):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.desktop.dispatch.assert_awaited_once()
@@ -731,7 +898,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             "command",
             direct=self.direct("single", button_goal="gesture"),
         )
-        self.assertEqual(self.votes.ask.await_args.args[2], "initial")
+        self.assertEqual(self.votes.ask.await_args.args[2], self.frame.image)
         self.assertEqual(self.desktop.dispatch.await_args.kwargs, {"approval": "purchase"})
         self.assertEqual(self.desktop.dispatch.await_count, 1)
 
@@ -757,12 +924,11 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             return current
 
         self.desktop.settle.side_effect = land
-        self.models.ask.return_value = {"next_button": "b0", "after_press": "inspect"}
         await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.assert_outcome()
         evidence, questions, image = self.models.ask.await_args_list[0].args
         self.assertTrue(evidence["verify_outcome"])
-        self.assertEqual(image, "dialog")
+        self.assertEqual(image, self.screen("blue"))
         choices = questions["next_button"]["criteria"]
         self.assertEqual([choices["b0"], choices["b1"]], ["Start New Game", "Cancel"])
         self.assertNotIn("Settings", choices.values())
@@ -776,7 +942,8 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.work.state.clarification = {"request": "Créer un aperçu", "question": "Où ?"}
         await plan_steps(self.work, "Dans cette fenêtre", "typed", False, initial=self.outcome_plan())
         self.assert_outcome()
-        self.assertIn("pending_question", self.models.ask.await_args.args[0])
+        for call in self.models.ask.await_args_list:
+            self.assertIn("pending_question", call.args[0])
 
     async def test_transition_waits_for_new_controls_even_after_a_parent_only_scan(self):
         desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
@@ -819,7 +986,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.desktop.dispatch.await_args.kwargs, {"approval": "admin"})
 
     async def test_conflicting_protected_effects_cannot_reuse_the_same_review(self):
-        self.models.ask.return_value = {"next_button": "b0", "after_press": "admin"}
+        self.models.ask.side_effect = [{"next_button": "b0", "after_press": "admin"}]
 
         def decide(state, questions, *args):
             result = self.vote(state, questions, *args)
@@ -856,7 +1023,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         return plan
 
     async def test_wait_then_replayed_control_is_blocked(self):
-        self.models.ask.return_value = {"next_button": "plan"}
+        self.models.ask.side_effect = [{"next_button": "plan"}] * 2
         self.models.reason.side_effect = [
             Plan(alternatives=[Wait(op="wait", ms=100)]),
             self.outcome_plan(),
@@ -879,10 +1046,11 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.models.ask.side_effect = [
             {"next_button": "b0", "after_press": "purchase"},
             {"next_button": "b0", "after_press": "inspect"},
+            self.completion,
         ]
 
         def repaint(state, questions, *args):
-            if self.desktop.frame.image == "dialog":
+            if self.desktop.frame.image == self.screen("blue"):
                 self.desktop.frame = replace(self.desktop.frame, image="settled", seq=3)
             return self.vote(state, questions, *args)
 
@@ -890,7 +1058,7 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.assertEqual(
             [c.args[2] for c in self.models.select.await_args_list],
-            ["initial", "dialog", "settled", "result"],
+            [self.frame.image, self.screen("blue"), "settled"],
         )
         self.assertEqual(self.desktop.dispatch.await_count, 2)
         self.assertEqual(self.desktop.dispatch.await_args.kwargs, {"approval": "purchase"})
@@ -947,6 +1115,8 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
 
     async def test_stale_completion_is_never_reported_as_done(self):
+        self.models.ask.side_effect = [self.nomination, {"completion": "inspect", "safe": "allow"}]
+
         def vote(*args):
             if "useful" in args[1]:
                 self.desktop.frame = replace(self.desktop.frame, image="unexpected")
@@ -1239,7 +1409,9 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         await plan_steps(
             self.work, "Remove italics from Résumé", "typed", False, initial=Plan(alternatives=[action])
         )
-        self.assertEqual([c.args[2] for c in self.votes.ask.await_args_list], ["initial", "toolbar"])
+        self.assertEqual(
+            [c.args[2] for c in self.votes.ask.await_args_list], [self.frame.image, "toolbar"]
+        )
         self.assertEqual(
             [c.args[0] for c in self.desktop.dispatch.await_args_list],
             [action.model_dump(), style.model_dump()],

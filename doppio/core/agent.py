@@ -571,9 +571,17 @@ async def plan_steps(
             selected_view.check(work, frame)
             allowed = {"style_text"}
         state = snapshot(work, text, source, frame, allowed)
+        if answered:
+            state["pending_question"] = answered
         if selected:
             state.update(verified_literal=selected.text, requested_style=selected.then.model_dump())
-        else:
+        elif goal.surface:
+            state["verify_outcome"] = True
+            if navigation_progress == "activated_button" and goal.inspect_first(work.desktop.controls):
+                if await goal.complete(work, state, frame):
+                    work.state.memory = ""
+                    return
+                await goal.distinguish_step(work, state, frame)
             goal.constrain(state, allowed)
         if (
             consecutive_waits >= 2
@@ -602,8 +610,6 @@ async def plan_steps(
             navigation_progress = ""
         if "revise" in allowed:
             state["revisable"] = revision_for(work, frame)
-        if answered:
-            state["pending_question"] = answered
         if not step and intent == "clarify":
             allowed = {"ask"}
             state = {
@@ -656,13 +662,6 @@ async def plan_steps(
             work.ui.check_current()
         continuation = None
         phase = state.get("navigation_progress")
-        if (
-            phase == "activated_button"
-            and goal.inspect_first(work.desktop.controls)
-            and await goal.complete(work, state, frame)
-        ):
-            work.state.memory = ""
-            return
         if phase and not state.get("reinspected"):
             try:
                 continuation = await landing_button(work, state, goal)
