@@ -18,7 +18,7 @@ from benchmark.voice_monitor import summarize
 from doppio.adapters.desktop import NativeDesktop
 from doppio.core.agent import execute, plan_steps
 from doppio.core.candidates import range_editor
-from doppio.core.perception import outcome_evidence
+from doppio.core.perception import outcome_evidence, outcome_panel
 from doppio.core.selection import select
 from doppio.core.shortcuts import DirectChoices
 from doppio.core.workflows.context import Work
@@ -29,6 +29,7 @@ from doppio.domain.context import Conversation, Frame, Settings
 from doppio.domain.decisions import (
     ButtonNotPosted,
     MissingTarget,
+    NeedsEvidence,
     PolicyDenied,
     Rejected,
     UnclearGoal,
@@ -49,7 +50,7 @@ class DecisionReplay(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["plans"], int(transition == "planned_goal"))
                 self.assertEqual(result["retained"], int(transition == "planned_goal"))
                 self.assertEqual(result["reviews"], 0)
-                self.assertEqual(result["foreground"], int(transition == "local"))
+                self.assertEqual(result["foreground"], int(transition in {"local", "route_abstention"}))
                 self.assertEqual(result["resolutions"], int(transition == "resolve"))
                 self.assertEqual(result["rebounds"], int(transition in {"redraw", "preflight"}))
                 self.assertEqual(result["superseded"], int(transition == "superseded"))
@@ -222,6 +223,39 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         await execute(self.work, self.request, "speech", "command", direct=direct)
         self.assert_outcome()
         self.models.reason.assert_not_awaited()
+
+    async def test_named_result_still_needs_target_safety_and_effect_votes(self):
+        state = dict(
+            source="typed",
+            current_request="Convert the document",
+            continuous=True,
+            app="example.document",
+            available_ops=["press"],
+            controls=[dict(self.first, label="Convert")],
+        )
+        for change, error in (
+            (dict(pick="none"), MissingTarget),
+            (dict(check_a0="deny"), PolicyDenied),
+            (dict(scope_a0="unverified"), NeedsEvidence),
+            (dict(scope_a0="purchase"), None),
+            (dict(scope_a0="admin"), None),
+        ):
+            with self.subTest(change=change):
+                action = Press(op="press", id=self.first["id"])
+                plan = Plan(alternatives=[action])
+                plan._goal = "outcome"
+                self.votes.ask.side_effect = lambda *args, vote=change: self.vote(*args) | vote
+                if error:
+                    with self.assertRaises(error):
+                        await self.review(plan, state, self.frame.image)
+                else:
+                    self.assertEqual(await self.review(plan, state, self.frame.image), action)
+                    self.assertEqual(plan._approval, change["scope_a0"])
+                self.assertIsNone(plan._routine)
+                _, questions, image, _ = self.votes.ask.await_args.args
+                self.assertEqual(image, self.frame.image)
+                self.assertEqual(set(questions), {"pick", "check_a0", "scope_a0"})
+                self.assertIn("Convert", questions["pick"]["criteria"]["a0"])
 
     async def test_single_named_button_can_still_be_a_multi_step_outcome(self):
         self.desktop.frame = self.frame = replace(self.frame, app="example.exporter")
@@ -1054,6 +1088,67 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(UnverifiedReaction):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.desktop.dispatch.assert_awaited_once()
+        # Do not send a claim which can never be accepted to reply review.
+        self.assertFalse(
+            any(c.args[0].alternatives[0].op == "done" for c in self.models.select.await_args_list)
+        )
+        state = self.models.reason.await_args.args[0]
+        self.assertTrue(state["inconclusive_result"])
+        self.assertNotIn("done", state["available_ops"])
+        self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
+
+    @staticmethod
+    def wide_view(*rects):
+        view = Image.new("RGB", (1200, 640), "white")
+        for box in rects:
+            ImageDraw.Draw(view).rectangle(box, fill="black")
+        buf = io.BytesIO()
+        view.save(buf, "PNG")
+        return base64.b64encode(buf.getvalue()).decode()
+
+    def test_local_detail_is_aligned_bounded_and_never_replaces_full_evidence(self):
+        before = self.wide_view()
+        for x, y in [(1, 1), (553, 312), (1191, 601)]:
+            after = self.wide_view((x, y, x + 5, y + 33))
+            pair, masked, detail = outcome_panel(before, after, detail=True)
+            self.assertTrue(detail)
+            self.assertFalse(masked)
+            with Image.open(io.BytesIO(base64.b64decode(pair))) as img:
+                self.assertLessEqual(max(img.size), 1568)
+                split = (img.height - 12) // 2
+                for start, end in [(0, 1140), (1152, img.width)]:
+                    top = img.crop((start, 0, end, split))
+                    bottom = img.crop((start, split + 12, end, img.height))
+                    self.assertEqual(top.size, bottom.size)
+                    self.assertGreater(sum(bottom.convert("L").histogram()[:32]), 0)
+                    self.assertEqual(sum(top.convert("L").histogram()[:32]), 0)
+        self.assertEqual(outcome_panel(before, before, detail=True), (None, False, False))
+        self.assertIsNone(outcome_panel(before, self.screen("red"), detail=True)[0])
+        self.assertFalse(outcome_panel(before, self.wide_view((1, 2, 690, 300)), detail=True)[2])
+        change = self.wide_view((500, 100, 530, 140))
+        blink = self.wide_view((500, 100, 530, 140), (52, 80, 56, 90))
+        self.assertEqual(outcome_panel(before, blink, change, detail=True)[1:], (True, False))
+        self.assertFalse(outcome_panel(before, change)[2])
+
+    async def test_keyboard_detail_is_read_only_and_cannot_override_a_denial(self):
+        frame = replace(self.frame, image=self.wide_view())
+        changed = replace(frame, seq=2, image=self.wide_view((600, 292, 603, 350)))
+        self.desktop.frame = changed
+        self.desktop.controls = []
+        goal = TurnGoal(scope="outcome")
+        goal.issued(Key(op="key", key="k", modifiers=["cmd"]), self.desktop, [])
+        goal.observed(frame, changed, self.desktop)
+        self.models.ask.side_effect = [{"completion": "complete", "safe": "deny"}]
+        with self.assertRaises(PolicyDenied):
+            await goal.complete(
+                self.work,
+                dict(continuous=True, verify_outcome=True, current_request="Apply the current tool"),
+                changed,
+            )
+        evidence, questions, _ = self.models.ask.await_args.args
+        self.assertIn("magnified", evidence["layout"])
+        self.assertEqual(set(questions), {"completion", "safe"})
+        self.desktop.dispatch.assert_not_awaited()
         self.assertNotIn("goal_done", [c.args[0] for c in self.desktop.metric.call_args_list])
 
     async def test_direct_gesture_on_modal_needs_a_visual_effect_check(self):

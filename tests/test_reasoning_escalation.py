@@ -73,6 +73,68 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.gateway._decision.ask.await_args.args[1], questions)
 
+    async def test_route_hint_alone_can_abstain_only_with_positive_result_and_window(self):
+        entries = tuple(WindowEntry(key=c * 16, name="Studio", front=c == "a") for c in "ab")
+        frame = Frame(1, "w", "studio", "private pixels", 1, target=entries[0].key)
+        button = {"id": "c" * 16, "role": "AXButton", "label": "Refresh"}
+        text = "Refresh the current preview"
+        positive = dict(
+            surface="here", direct_target="button", button_goal="outcome", direct_scope="outcome"
+        )
+        for changes in (
+            {},
+            {"surface": "resolve"},
+            {"surface": None},
+            {"direct_scope": None},
+            {"direct_scope": "other"},
+            {"button_goal": None},
+            {"button_goal": "gesture"},
+            {"direct_target": None},
+            {"direct_target": "plan"},
+            {"routing": "navigate"},
+        ):
+            with self.subTest(changes=changes):
+                self.gateway._reasoning.resolve.reset_mock()
+
+                async def resolve(state, pending, image, fmt):
+                    self.assertIn("window", pending)
+                    self.assertFalse(image)
+                    choices = dict(
+                        routing="general",
+                        window="ask",
+                        visibility="inspect",
+                        distinction="unclear",
+                        button_goal="plan",
+                        direct_scope="other",
+                        direct_target="plan",
+                    )
+                    return {key: choices[key] for key in pending}
+
+                self.gateway._reasoning.resolve.side_effect = resolve
+                votes = {k: v for k, v in (positive | changes).items() if v}
+                self.gateway._decision.ask.side_effect = Abstained(votes)
+                route = WindowRoute.snapshot(frame, entries, None)
+                direct = DirectChoices.snapshot(text, frame, {"chrome"}, [button])
+                await classify(
+                    self.gateway,
+                    text,
+                    "typed",
+                    "",
+                    False,
+                    [],
+                    continuous=True,
+                    windows=route,
+                    direct=direct,
+                )
+                if changes:
+                    self.gateway._reasoning.resolve.assert_awaited_once()
+                    self.assertEqual(route.choice, "ask")
+                else:
+                    self.gateway._reasoning.resolve.assert_not_awaited()
+                    self.assertEqual(route.choice, "w0")
+                    self.assertTrue(direct.outcome)
+                    self.assertEqual(direct.action.id, button["id"])
+
     async def test_partial_button_and_unresolved_window_share_one_resolution(self):
         q = {
             k: question(k, {v: v})

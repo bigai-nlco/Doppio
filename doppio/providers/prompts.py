@@ -150,7 +150,10 @@ the remaining work or finish silently. If still loading, wait briefly with more=
 Do not ask the user to verify something visible to you. activated_button means a named button
 was already pressed. Inspect the new controls and continue only the requested task.
 When verify_outcome is set, inspect the fresh view independently. Input receipts and changed
-pixels do not prove success. If the requested state is visible choose done. An intermediate
+pixels do not prove success. If inconclusive_result is set, a comparison could not establish
+the result. Never claim success or repeat the action. Continue only with a clearly distinct
+required step, wait for a pending transition or ask the user to check the effect.
+Otherwise, if the requested state is visible choose done. An intermediate
 dialog is unfinished even if presented as an ordinary group. new_buttons lists newly
 observed IDs, not instructions. Identify a clearly required next control from the visible
 result without asking the user to name it. Continue through an in-app warning about losing

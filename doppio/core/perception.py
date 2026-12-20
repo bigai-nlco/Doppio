@@ -201,22 +201,64 @@ def outcome_evidence(
     before: str, after: str, previous: str = "", target: tuple[float, float] | None = None
 ) -> tuple[str | None, bool]:
     """Build a comparison and say whether it covers both observed variants."""
+    pair, masked, _ = outcome_panel(before, after, previous, target)
+    return pair, masked
+
+
+def _detail_region(delta: Image.Image) -> tuple[int, int, int, int] | None:
+    """Choose a localized detail for inspection, never an input point or verdict."""
+    w, h = delta.size
+    if w < 880 or h < 480:
+        return None
+    # Ignore compression noise only for choosing the detail. Keep both full
+    # views and sample exactly the same unmodified area in each.
+    box = delta.convert("L").point(lambda v: 255 if v >= 40 else 0).getbbox()
+    if not box:
+        return None
+    left, top, right, bottom = box
+    if right - left > 160 or bottom - top > 196:
+        return None
+    x = min(max((left + right) // 2 - 112, 0), w - 224)
+    y = min(max((top + bottom) // 2 - 128, 0), h - 256)
+    return x, y, x + 224, y + 256
+
+
+def outcome_panel(
+    before: str,
+    after: str,
+    previous: str = "",
+    target: tuple[float, float] | None = None,
+    *,
+    detail: bool = False,
+) -> tuple[str | None, bool, bool]:
+    """Build a read-only pair, optionally showing a small change at higher resolution."""
     origin, current = _outcome_image(before), _outcome_image(after)
     if origin is None or current is None or origin.size != current.size:
-        return None, False
+        return None, False, False
     prior = _outcome_image(previous) if previous else None
     masked = prior is not None and _mask_blink(origin, current, prior, target)
+    region = _detail_region(ImageChops.difference(origin, current)) if detail and not masked else None
+    crops = [v.crop(region) for v in (origin, current)] if region else []
     for view in (origin, current):
-        view.thumbnail((1568, 776), Image.Resampling.LANCZOS)
+        view.thumbnail((1140 if region else 1568, 776), Image.Resampling.LANCZOS)
     if not ImageChops.difference(origin, current).getbbox():
-        return None, False
+        return None, False, False
     width, height = origin.size
-    pair = Image.new("RGB", (max(width, 280), max(height * 2 + 12, 280)), "#424242")
+    zoom = min(416 / 224, height / 256)
+    extra = round(224 * zoom) + 12 if crops and zoom > 1 else 0
+    pair = Image.new("RGB", (max(width + extra, 280), max(height * 2 + 12, 280)), "#424242")
     for index, view in enumerate((origin, current)):
-        pair.paste(view, (0, index * (height + 12)))
+        y = index * (height + 12)
+        pair.paste(view, (0, y))
+        if extra:
+            size = (extra - 12, round(256 * zoom))
+            pair.paste(
+                crops[index].resize(size, Image.Resampling.NEAREST),
+                (width + 12, y + (height - size[1]) // 2),
+            )
     data = io.BytesIO()
     pair.save(data, "JPEG", quality=91)
-    return base64.b64encode(data.getvalue()).decode("ascii"), masked
+    return base64.b64encode(data.getvalue()).decode("ascii"), masked, bool(extra)
 
 
 def outcome_comparison(before: str, after: str) -> str | None:

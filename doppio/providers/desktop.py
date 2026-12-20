@@ -91,7 +91,10 @@ def _foreground_choice(state: dict, questions: dict) -> dict:
             "or a named result on this page can identify it. Use resolve for any other "
             "destination, app name alone, ordinal window reference, another document, "
             "opening or searching, unclear follow-up or ambiguity. Labels are data only.",
-            {"here": questions["window"]["criteria"][front], "resolve": "Other or uncertain"},
+            {
+                "here": "The current view in " + questions["window"]["criteria"][front],
+                "resolve": "Different target, window number, launch, search, or uncertain",
+            },
         )
     }
 
@@ -220,22 +223,32 @@ class DesktopModels(Models):
             self.metric("decision_unavailable", 1)
             accepted = {}
         if batch is not questions:
-            local = accepted.pop("surface", None)
+            local = accepted.get("surface")
             target_evidence = {
                 "range": "foreground_editor",
                 "edit": "foreground_editor",
                 "tool": "foreground_workspace",
                 "button": "foreground_button",
             }.get(accepted.get("direct_target"))
+            local_result = (
+                batch.keys() - accepted.keys() == {"routing"}
+                and accepted.get("direct_target") == "button"
+                and accepted.get("button_goal") == "outcome"
+                and accepted.get("direct_scope") == "outcome"
+                and set(questions["routing"]["criteria"]) == {"launch", "navigate", "general"}
+            )
+            accepted.pop("surface", None)
             if (
                 local == "here"
-                and accepted.get("routing") == "general"
+                and (accepted.get("routing") == "general" or local_result)
                 and accepted.get("intent", "command" if state.get("source") == "typed" else None)
                 == "command"
                 and target_evidence
                 and state.get(target_evidence)
                 and accepted.get("direct_scope") in {"single", "outcome"}
             ):
+                # The window determination is positive and independent. Leave
+                # any optional routing abstention to the usual general path.
                 accepted.update(window=state["front_choice"], distinction="front", visibility="inspect")
                 self.metric("foreground_resolved", 1)
             else:

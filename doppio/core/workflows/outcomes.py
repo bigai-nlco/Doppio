@@ -10,7 +10,7 @@ from ...domain.actions import Action, Approval, Click, Plan, Press, Wait
 from ...domain.context import Frame
 from ...domain.decisions import MissingTarget, PolicyDenied, UnverifiedReaction, question
 from ..candidates import workspace_controls
-from ..perception import outcome_evidence
+from ..perception import outcome_evidence, outcome_panel
 from ..ports import Desktop
 from .context import Work
 from .observation import Observation, read_current
@@ -417,12 +417,13 @@ class TurnGoal:
                 paint = desktop.image_revision
             if not unchanged():
                 continue
-            pair, masked = await asyncio.to_thread(
-                outcome_evidence,
+            pair, masked, detail = await asyncio.to_thread(
+                outcome_panel,
                 self.origin.image,
                 frame.image,
                 alternate.image if alternate else "",
                 target,
+                detail=self.attempted[-1]["op"] == "key",
             )
             if not unchanged():
                 continue
@@ -431,7 +432,7 @@ class TurnGoal:
                 raise UnverifiedReaction("The result could not be compared.")
             if masked:
                 desktop.metric("goal_masked_recheck" if attempt else "goal_masked_first", 1)
-            review = self._compare(work, state, pair, masked=masked)
+            review = self._compare(work, state, pair, masked=masked, detail=detail)
             # A masked pair already permits two specific paints. Never cancel
             # that comparison for an allowed transition between those paints.
             verdict = await review if masked else await read_current(desktop, review)
@@ -462,7 +463,7 @@ class TurnGoal:
         raise UnverifiedReaction("The result changed during outcome verification.")
 
     async def _compare(
-        self, work: Work, state: dict, pair: str, *, masked: bool = False
+        self, work: Work, state: dict, pair: str, *, masked: bool = False, detail: bool = False
     ) -> dict[str, str]:
         evidence = {
             "verify_outcome": True,
@@ -477,6 +478,13 @@ class TurnGoal:
             )
         if state.get("pending_question"):
             evidence["pending_question"] = state["pending_question"]
+        if detail:
+            work.desktop.metric("goal_detail", 1)
+            evidence["layout"] += (
+                " The left column contains both full views. On the right is the same "
+                "magnified region in each view. Check it in context. A local difference "
+                "alone does not establish completion."
+            )
         work.desktop.metric("goal_compare", 1)
         return await work.models.ask(
             evidence,

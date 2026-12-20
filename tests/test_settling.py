@@ -149,6 +149,44 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         metric.assert_any_call("goal_unsettled", 1)
         desktop.emit.assert_not_called()
 
+    async def test_new_prompt_waits_for_a_stable_scan_and_ignores_heartbeats(self):
+        desk = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
+        frame = Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="opening")
+
+        def scan(n, label):
+            desk.labels(
+                Controls(
+                    event="controls",
+                    epoch=1,
+                    window="w",
+                    seq=n,
+                    items=[dict(role="AXButton", id="d" * 16, label=label, enabled=True, modal=True)],
+                )
+            )
+
+        desk.observe(frame)
+        scan(1, "Initial")
+        wait = asyncio.create_task(
+            desk.visible_controls(after_buttons={"a" * 16}, quiet=0.04, budget=0.4)
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(wait.done())
+        desk.observe(frame.model_copy(update=dict(seq=2, image="ready")))
+        await asyncio.sleep(0.06)
+        self.assertFalse(wait.done())
+        scan(2, "Confirm")
+        desk.observe(frame.model_copy(update=dict(seq=3, image="")))
+        await wait
+        self.assertEqual([c["label"] for c in desk.controls], ["Confirm"])
+        desk.metric.assert_not_called()
+        desk.emit.assert_not_called()
+        desk.observe(frame.model_copy(update=dict(seq=4, image="repainting")))
+        scan(4, "Confirm")
+        with self.assertRaises(UnverifiedReaction):
+            await desk.visible_controls(after_buttons=set(), quiet=1, budget=0.01)
+        desk.metric.assert_any_call("goal_unsettled", 1)
+        desk.emit.assert_not_called()
+
     async def test_result_recheck_follows_a_repaint_and_ignores_heartbeats(self):
         desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
         frame = Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="changed")

@@ -59,6 +59,7 @@ DECISION_SIGNALS = {
     "editor_plan_refreshed",
     "goal_act",
     "goal_compare",
+    "goal_detail",
     "goal_step_compare",
     "dialog_review_combined",
     "dialog_ready",

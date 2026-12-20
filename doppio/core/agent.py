@@ -528,7 +528,7 @@ async def plan_steps(
                     await work.desktop.visible_controls(budget=0.35)
                 else:
                     await work.desktop.visible_controls(
-                        budget=0.45, after_buttons=goal.previous_buttons | goal.consumed
+                        budget=0.45, after_buttons=goal.previous_buttons | goal.consumed, quiet=0.12
                     )
             elif navigation_progress in {"opened_result", "activated_button"} or (
                 frame.foreground and not work.desktop.controls and work.desktop.editor
@@ -704,6 +704,11 @@ async def plan_steps(
         ):
             work.state.memory = ""
             return
+        if goal.incomplete and goal.incomplete.same_view(frame):
+            # The comparison may have happened after the menu was built.
+            allowed.discard("done")
+            state["available_ops"] = [op for op in state["available_ops"] if op != "done"]
+            state["inconclusive_result"] = True
         link = None
         if frame and not guide and state.get("navigation_progress") == "searched":
             link = await visual_result(work, state, frame)
@@ -755,6 +760,15 @@ async def plan_steps(
                     plan = Plan(alternatives=plan.alternatives, more=plan.more)
                     work.desktop.metric("editor_plan_refreshed", 1)
         work.ui.check_current()
+        if (
+            goal.incomplete
+            and len(plan.alternatives) == 1
+            and plan.alternatives[0].op == "done"
+            and goal.incomplete.same_view(frame)
+        ):
+            # Completion on this exact view already failed independent
+            # verification. Do not review an impossible claim as a reply.
+            raise UnverifiedReaction("The requested result is still unverified.")
         if state.get("resolve_launch") and (
             len(plan.alternatives) != 1
             or plan.alternatives[0].op not in allowed

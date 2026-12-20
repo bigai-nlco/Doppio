@@ -46,6 +46,8 @@ TRANSITIONS = (
     ("range", "local"),
     ("tool", "local"),
     ("dialog", "local"),
+    ("dialog", "route_abstention"),
+    ("dialog", "opening"),
     ("range", "resolve"),
     ("dialog", "redraw"),
     ("dialog", "preflight"),
@@ -180,6 +182,9 @@ class FixedDecisions:
             if key.startswith(("scope_b", "scope_a")):
                 answers[key] = "routine"
         result = {k: answers[k] for k in questions}
+        if self.transition == "route_abstention" and "routing" in questions:
+            del result["routing"]
+            raise Abstained(result)
         if self.transition == "planned_goal" and "goal" in questions:
             # A second, method-conditioned goal question would be inconclusive.
             del result["goal"]
@@ -200,6 +205,8 @@ class FixedDecisions:
         self.counts["resolutions"] += 1
         await asyncio.sleep(self.reason_ms / 1000)
         route = dict(window="w0", visibility="inspect", distinction="front")
+        if self.transition == "route_abstention":
+            route["routing"] = "general"
         if self.transition == "planned_goal":
             route["goal"] = "outcome"
         if not questions.keys() <= route.keys():
@@ -269,7 +276,7 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
         app = "com.adobe.PremierePro" if tool else "example.document"
         image, controls = dialog.view() if dialog else (SCREENS[index], [] if tool else [EDITOR])
         route = {}
-        if transition in {"local", "resolve"}:
+        if transition in {"local", "resolve", "route_abstention"}:
             route = dict(
                 target="a" * 16,
                 windows=[dict(key=key * 16, name="Studio", front=key == "a") for key in "ab"],
@@ -297,6 +304,13 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
     if transition in {"redraw", "superseded"}:
         fixed.redraw = lambda: observe(1, redraw=True)
     refused = 0
+    opening = None
+
+    def finish_opening():
+        nonlocal opening
+        opening = None
+        observe(1)
+
     first_ms = None
     failed = False
     question = False
@@ -326,7 +340,8 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
                     continue
                 action = event["action"]
                 if (
-                    actions + [action] != expected[: len(actions) + 1]
+                    opening is not None
+                    or actions + [action] != expected[: len(actions) + 1]
                     or not event.get("routine")
                     or event.get("approval")
                 ):
@@ -354,10 +369,18 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
                 send("receipt", id=event["id"], result="ok", info=info)
                 if first_ms is None:
                     first_ms = round((time.monotonic() - start) * 1000, 2)
-                observe(len(actions))
+                if transition == "opening" and len(actions) == 1:
+                    # The AX prompt arrives ahead of its last animation frame.
+                    # Publish the final view only while this step remains active.
+                    observe(1, redraw=True)
+                    opening = asyncio.get_running_loop().call_later(0.10, finish_opening)
+                else:
+                    observe(len(actions))
     except TimeoutError:
         failed = True
     finally:
+        if opening:
+            opening.cancel()
         elapsed = round((time.monotonic() - start) * 1000, 2)
         await session.close()
     clarify = scenario in {"resized", "reencoded", "repaint"}

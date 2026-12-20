@@ -91,6 +91,21 @@ struct ExactText {
       return indicator
     }
 
+    /// Only missing evidence is eligible for a later sample. Use at most
+    /// one lazy RTF read so two different revisions cannot form one sample.
+    func preflight(
+      _ span: FieldRevision.Span, text: NSAttributedString?, richText: () -> Data?
+    ) throws -> Bool? {
+      lazy var rich = richText()
+      if let value = readback(span, text: text, richText: { rich }, indicator: nil) {
+        return value
+      }
+      guard text.map({ span.matches($0.string) && missing(in: $0) }) ?? true,
+        rich == nil
+      else { throw Failure("Style state unavailable") }
+      return nil
+    }
+
     func state(_ text: NSAttributedString, richText: () -> Data? = { nil }) -> Bool? {
       var offset = 0
       var verifiedPlain = false
@@ -222,7 +237,7 @@ struct ExactText {
     guard let span = FieldRevision.Span(start: range.location, text: literal),
       editor.selection == selection
     else { throw Failure("Text selection unavailable") }
-    try editor.verify(span)
+    try await editor.awaitLayout(span, selected: selection)
     return Self(
       span: span, intended: intended, initial: selection, editor: editor,
       expires: ProcessInfo.processInfo.systemUptime + 45)
@@ -233,7 +248,7 @@ struct ExactText {
     guard !styling, desired == intended, surface == editor.surface,
       editor.selection == span.range
     else { throw Failure("Text selection unavailable") }
-    try editor.verify(span)
+    try await editor.awaitLayout(span, selected: span.range)
     var copy = self
     let state = try await copy.editor.prepare(desired, span: span)
     copy.styling = true
@@ -584,7 +599,20 @@ struct FocusedEditor: RangeEditor {
     return flag.boolValue
   }
 
+  func awaitLayout(_ span: FieldRevision.Span, selected: NSRange) async throws {
+    let _: Void = try await EditorText.awaitEvidence("Text bounds unavailable") {
+      guard selection == selected else { throw Failure("Text selection unavailable") }
+      let ready = try checkLayout(span)
+      guard selection == selected else { throw Failure("Text selection unavailable") }
+      return ready ? () : nil
+    }
+  }
+
   func verify(_ span: FieldRevision.Span) throws {
+    guard try checkLayout(span) else { throw Failure("Text bounds unavailable") }
+  }
+
+  private func checkLayout(_ span: FieldRevision.Span) throws -> Bool {
     let live = try FocusedEditor(surface)
     if let failure = try live.checkFocus().failure { throw failure }
     guard CFEqual(live.node, node),
@@ -602,33 +630,28 @@ struct FocusedEditor: RangeEditor {
         selectedText: selected == span.range
           ? Accessibility.attribute(node, kAXSelectedTextAttribute) as? String : nil)
     else { throw Failure("Text readback unavailable") }
-    let box = bounds(span.range)
-    guard let field = BrowserFields.bounds(of: node) else {
-      throw Failure("Text bounds unavailable")
-    }
-    let direct = selected == span.range || writable == true
-    func owns(_ point: CGPoint) -> Bool {
-      (try? DoubleClick.resolve(point, on: surface))?.belongs(to: node) == true
-    }
-    if !EditorText.visible(
-      span.range, in: visible, glyph: box, field: field, window: surface.bounds,
-      direct: direct, owns: owns)
-    {
-      guard direct, visible == nil, box?.isEmpty != false, let literal,
-        EditorText.visibleFragments(
-          span.range, text: literal, field: field, window: surface.bounds, bounds: bounds,
-          owns: owns)
-      else { throw Failure("Text bounds unavailable") }
-    }
+    let ready = try EditorText.layoutReady(
+      span.range, text: literal, visible: visible, glyph: bounds(span.range),
+      field: BrowserFields.bounds(of: node), window: surface.bounds,
+      direct: selected == span.range || writable == true, bounds: bounds,
+      owns: { (try? DoubleClick.resolve($0, on: surface))?.belongs(to: node) == true })
     guard focused else { throw Failure("Text focus unavailable") }
+    return ready
   }
 
   func current(_ span: FieldRevision.Span) -> Bool { (try? verify(span)) != nil }
 
   mutating func prepare(_ style: ExactText.Style, span: FieldRevision.Span) async throws -> Bool {
-    if let state = read(style, span: span) { return state }
-    guard let indicator = try await StyleToggle.find(style.kind, on: surface, editor: node)
-    else { throw Failure("Style state unavailable") }
+    if let state = try nativeStyle(style, span: span) { return state }
+    guard let indicator = try await StyleToggle.find(style.kind, on: surface, editor: node) else {
+      // A selection can reach AX before its attributed range. If the toolbar
+      // is absent, wait only for an independent native value. No blind toggle.
+      return try await EditorText.awaitEvidence("Style state unavailable") {
+        try verify(span)
+        guard selection == span.range else { throw Failure("Text selection unavailable") }
+        return try nativeStyle(style, span: span)
+      }
+    }
     toggle = indicator
     // The toolbar can lag the selection. Require two consistent readings
     // and carry that exact state to dispatch. No input is posted here.
@@ -643,6 +666,17 @@ struct FocusedEditor: RangeEditor {
       prior = state
     }
     throw Failure("Style indicator changed")
+  }
+
+  /// Absence can be transient. A mismatched literal, conflicting rich text,
+  /// interactive run or mixed style is terminal even during a repaint.
+  private func nativeStyle(_ style: ExactText.Style, span: FieldRevision.Span) throws -> Bool? {
+    let text =
+      parameter(kAXAttributedStringForRangeParameterizedAttribute, range: span.range)
+      as? NSAttributedString
+    return try style.preflight(span, text: text) {
+      parameter(kAXRTFForRangeParameterizedAttribute, range: span.range) as? Data
+    }
   }
 
   func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool? {

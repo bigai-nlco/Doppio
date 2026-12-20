@@ -326,6 +326,113 @@ final class ExactTextTests: XCTestCase {
     }
   }
 
+  func testPreflightWaitsForMissingEvidenceButNeverRetriesAConflict() async throws {
+    let style = try ExactText.Style(styleData)
+    var samples: [NSAttributedString?] = [
+      nil, NSAttributedString(string: "Orbit"),
+      NSAttributedString(string: "Orbit", attributes: [.underlineStyle: 0]),
+    ]
+    let state = try await EditorText.awaitEvidence("Missing") {
+      try style.preflight(span, text: samples.removeFirst()) { nil }
+    }
+    XCTAssertFalse(state)
+    XCTAssertTrue(samples.isEmpty)
+    var attempts = 0
+    do {
+      _ = try await EditorText.awaitEvidence("Missing") {
+        attempts += 1
+        return try style.preflight(span, text: NSAttributedString(string: "Other")) { nil }
+      }
+      XCTFail("Changed selection was accepted")
+    } catch let failure as Failure {
+      XCTAssertEqual(failure.message, "Style state unavailable")
+    }
+    XCTAssertEqual(attempts, 1)
+  }
+
+  func testPreflightRejectsMixedInteractiveOrConflictingEvidenceInOneSample() throws {
+    let style = try ExactText.Style(styleData)
+    let mixed = NSMutableAttributedString(string: "Orbit")
+    mixed.addAttribute(.underlineStyle, value: 1, range: NSRange(location: 1, length: 2))
+    let linked = NSAttributedString(string: "Orbit", attributes: [.link: "example"])
+    for value in [mixed, linked] {
+      XCTAssertThrowsError(try style.preflight(span, text: value) { nil })
+    }
+    let font = [
+      kAXFontNameKey.takeUnretainedValue() as String: "Helvetica" as Any,
+      kAXFontSizeKey.takeUnretainedValue() as String: 12,
+    ]
+    let plain = NSAttributedString(
+      string: "Orbit",
+      attributes: [
+        .init(kAXFontTextAttribute.takeUnretainedValue() as String): font
+      ])
+    var reads = 0
+    XCTAssertThrowsError(
+      try style.preflight(span, text: plain) {
+        reads += 1
+        return reads == 1 ? Data([0]) : nil
+      })
+    XCTAssertEqual(reads, 1)
+    let known = NSAttributedString(string: "Orbit", attributes: [.underlineStyle: 1])
+    XCTAssertEqual(
+      try style.preflight(span, text: known) {
+        XCTFail("Explicit native state should not need RTF")
+        return nil
+      }, true)
+  }
+
+  func testLayoutPreflightWaitsForGeometryAndRejectsConflictingOwnership() async throws {
+    let window = CGRect(x: 0, y: 0, width: 800, height: 500)
+    let field = CGRect(x: 30, y: 20, width: 500, height: 80)
+    let glyph = CGRect(x: 90, y: 40, width: 45, height: 18)
+    func ready(
+      _ box: CGRect?, direct: Bool = false, visible: NSRange? = nil,
+      owner: Bool = true, part: CGRect? = nil
+    ) throws -> Bool {
+      try EditorText.layoutReady(
+        span.range, text: "Orbit", visible: visible, glyph: box, field: field,
+        window: window, direct: direct, bounds: { _ in part }, owns: { _ in owner })
+    }
+    var samples: [CGRect?] = [nil, glyph]
+    let found = try await EditorText.awaitEvidence("Missing") {
+      try ready(samples.removeFirst()) ? true : nil
+    }
+    XCTAssertTrue(found)
+    XCTAssertTrue(samples.isEmpty)
+    XCTAssertFalse(try ready(nil, part: glyph))
+    XCTAssertFalse(try ready(nil, direct: true))
+    XCTAssertTrue(try ready(nil, direct: true, part: glyph))
+    XCTAssertThrowsError(try ready(glyph.offsetBy(dx: 0, dy: 120), direct: true, part: glyph))
+    XCTAssertThrowsError(try ready(nil, direct: true, visible: NSRange(location: 4, length: 3)))
+    XCTAssertThrowsError(try ready(glyph, direct: true, owner: false, part: glyph))
+    XCTAssertThrowsError(try ready(nil, direct: true, owner: false, part: glyph))
+  }
+
+  func testMissingLayoutWaitIsBoundedAndCancellable() async {
+    var reads = 0
+    do {
+      let _: Bool = try await EditorText.awaitEvidence("Missing") {
+        reads += 1
+        return nil
+      }
+      XCTFail("Missing layout succeeded")
+    } catch {
+      XCTAssertEqual((error as? Failure)?.message, "Missing")
+      XCTAssertTrue((1...4).contains(reads))
+    }
+    let task = Task {
+      let _: Bool = try await EditorText.awaitEvidence("Missing") { nil }
+    }
+    task.cancel()
+    do {
+      try await task.value
+      XCTFail("Cancelled layout wait succeeded")
+    } catch {
+      XCTAssertTrue(error is CancellationError)
+    }
+  }
+
   func testToolbarEvidenceNeedsAnExactCommandAndBinaryState() {
     XCTAssertTrue(StyleToggle.advertises(.underline, labels: ["下划线（⌘U）"]))
     XCTAssertTrue(StyleToggle.advertises(.italic, labels: ["Kursiv (⌘+i)"]))

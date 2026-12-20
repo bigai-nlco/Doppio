@@ -385,18 +385,30 @@ class NativeDesktop:
         """Give parallel AX discovery a chance to catch up with a changed image."""
         if after_buttons is not None and self.frame:
             origin = self.frame
-            # A first scan can describe the parent before the prompt appears.
-            # Do not clear the ordinary readiness flag for other consumers.
+            # A modal AX scan can precede the end of an opening animation.
+            # Spend only the remaining quiet interval within the scan budget.
+            # A heartbeat or another identical scan never restarts that clock.
             try:
                 async with asyncio.timeout(budget):
-                    while origin.same_surface(self.frame) and not any(
-                        c["role"] == "AXButton" and c["id"] not in after_buttons for c in self.controls
-                    ):
+                    while origin.same_surface(self.frame):
                         self.ensure_current()
+                        if any(
+                            c["role"] == "AXButton" and c["id"] not in after_buttons
+                            for c in self.controls
+                        ):
+                            remaining = self._changed_at + quiet - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            await asyncio.sleep(remaining)
+                            continue
                         self._controls_changed.clear()
                         await self._controls_changed.wait()
             except TimeoutError:
                 self.metric("goal_scan_timeout", 1)
+                if quiet and time.monotonic() < self._changed_at + quiet:
+                    self.ensure_current()
+                    self.metric("goal_unsettled", 1)
+                    raise UnverifiedReaction("The result is still changing.") from None
             self.ensure_current()
             return
         ready = self._route_ready if route_only else self._labels_ready
