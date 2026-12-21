@@ -6,11 +6,13 @@ import uuid
 from collections.abc import Callable
 from dataclasses import replace
 
+from ..core.candidates import workspace_controls
 from ..core.ports import Emit, Metric
 from ..domain.actions import APPROVAL_OPS, Approval
 from ..domain.context import DispatchTiming, Frame
 from ..domain.decisions import (
     BoardNotPosted,
+    ButtonNotPosted,
     FieldNotPosted,
     MissingTarget,
     Rejected,
@@ -31,6 +33,13 @@ _REVIEW_FAILURES = {
     "Review foreground changed": ("review_foreground", "The reviewed window lost focus."),
     "Review image changed": ("review_image", "The reviewed view changed before the action."),
 }
+_FOCUS_FAILURES = {
+    "Text editor inactive": "text_focus_inactive",
+    "Text foreground changed": "text_focus_foreground",
+    "Text focus changed": "text_focus_changed",
+    "Text focus other control": "text_focus_control",
+    "Text focus other application": "text_focus_foreign",
+}
 _TEXT_FAILURES = {
     "Text request unavailable": ("text_request", "Name the exact text in your request."),
     "Text focus unavailable": ("text_focus", "Focus the editor containing the text."),
@@ -38,6 +47,10 @@ _TEXT_FAILURES = {
         "text_focus_conflict",
         "The system and application disagree on the active editor.",
     ),
+    **{
+        result: ("text_focus_conflict", "Focus the intended editor and try again.")
+        for result in _FOCUS_FAILURES
+    },
     "Text editor unavailable": ("text_editor", "The focused control isn't an eligible text editor."),
     "Text ownership changed": ("text_owner", "The editor or its document changed."),
     "Style indicator changed": (
@@ -146,8 +159,32 @@ class NativeDesktop:
         self._surface_seq = -1
         self._last_change: tuple[int, int | None] = (-1, None)
         self._changed_at = 0.0
+        self.control_revision = 0
+        self._inventory: tuple | None = None
+        self._invalidated = asyncio.Event()
+        self._dialog_ready = False
+        self.modal_active = False
+
+    @property
+    def image_revision(self) -> int:
+        """Sequence of the most recent distinct paint, excluding heartbeats."""
+        return self._last_change[0]
+
+    @property
+    def invalidated(self) -> asyncio.Event:
+        """Watch one evidence revision without consuming any frame or scan."""
+        if self._invalidated.is_set():
+            self._invalidated = asyncio.Event()
+        return self._invalidated
+
+    def _invalidate_inventory(self) -> None:
+        self._invalidated.set()
+        self.control_revision += 1
+        self._inventory = None
+        self._dialog_ready = False
 
     def revoke(self) -> None:
+        self._invalidated.set()
         self._timing = None
         self._settling = False
         self.changed.set()
@@ -158,6 +195,8 @@ class NativeDesktop:
 
     def _clear_controls(self) -> None:
         self._labels_seq = -1
+        self._dialog_ready = False
+        self.modal_active = False
         self.controls = []
         self.shortcut_scope = None
         self.service = None
@@ -167,6 +206,7 @@ class NativeDesktop:
 
     def reset(self) -> None:
         self.revoke()
+        self._invalidate_inventory()
         self.frame = None
         self.windows = ()
         self.image_seq = self._surface_seq = -1
@@ -191,6 +231,8 @@ class NativeDesktop:
             msg.foreground,
             msg.desktop_unavailable,
         )
+        if not same or msg.desktop_unavailable:
+            self._invalidate_inventory()
         if msg.desktop_unavailable:
             # A display filter may be unavailable on an otherwise clear
             # Finder desktop. Never reuse old screen evidence in that state.
@@ -207,6 +249,7 @@ class NativeDesktop:
             if not same:
                 self._surface_seq = msg.seq
             if not same or prior.image != image:
+                self._invalidated.set()
                 self._last_change = msg.seq, captured
                 self._changed_at = time.monotonic()
         elif same and not prior.desktop_unavailable:
@@ -298,6 +341,9 @@ class NativeDesktop:
         elif not max(self.image_seq, self._labels_seq) <= msg.seq <= frame.seq:
             return
         elif msg.incomplete:
+            # Retire pending reviews even if the next scan rediscovers
+            # exactly the same controls on unchanged pixels.
+            self._invalidate_inventory()
             self._clear_controls()
             self._labels_seq = msg.seq
             self.frame = replace(frame, controls_incomplete=True)
@@ -311,6 +357,7 @@ class NativeDesktop:
                 self.frame = replace(frame, controls_incomplete=False)
             self._labels_seq = msg.seq
         modal = any(item.modal for item in msg.items)
+        self.modal_active = modal
         self.controls = [
             item.model_dump(exclude_none=True)
             for item in msg.items
@@ -321,6 +368,23 @@ class NativeDesktop:
         )
         self.service = msg.service if frame.app == "com.google.Chrome" else None
         self.editor = bool(self.service and self.service != "other" and msg.editor)
+        inventory = (
+            self.service,
+            self.editor,
+            self.shortcut_scope,
+            modal,
+            workspace_controls(self.controls),
+        )
+        if self._inventory != inventory:
+            self._invalidated.set()
+            self._inventory = inventory
+            self.control_revision += 1
+        self._dialog_ready = bool(
+            msg.seq is not None
+            and frame.foreground
+            and modal
+            and any(c["role"] == "AXButton" and c.get("enabled") is True for c in self.controls)
+        )
         self._route_ready.set()
         self._controls_changed.set()
         # A repaint can confirm the editor route without yielding any
@@ -341,18 +405,30 @@ class NativeDesktop:
         """Give parallel AX discovery a chance to catch up with a changed image."""
         if after_buttons is not None and self.frame:
             origin = self.frame
-            # A first scan can describe the parent before the prompt appears.
-            # Do not clear the ordinary readiness flag for other consumers.
+            # A modal AX scan can precede the end of an opening animation.
+            # Spend only the remaining quiet interval within the scan budget.
+            # A heartbeat or another identical scan never restarts that clock.
             try:
                 async with asyncio.timeout(budget):
-                    while origin.same_surface(self.frame) and not any(
-                        c["role"] == "AXButton" and c["id"] not in after_buttons for c in self.controls
-                    ):
+                    while origin.same_surface(self.frame):
                         self.ensure_current()
+                        if any(
+                            c["role"] == "AXButton" and c["id"] not in after_buttons
+                            for c in self.controls
+                        ):
+                            remaining = self._changed_at + quiet - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            await asyncio.sleep(remaining)
+                            continue
                         self._controls_changed.clear()
                         await self._controls_changed.wait()
             except TimeoutError:
                 self.metric("goal_scan_timeout", 1)
+                if quiet and time.monotonic() < self._changed_at + quiet:
+                    self.ensure_current()
+                    self.metric("goal_unsettled", 1)
+                    raise UnverifiedReaction("The result is still changing.") from None
             self.ensure_current()
             return
         ready = self._route_ready if route_only else self._labels_ready
@@ -418,6 +494,7 @@ class NativeDesktop:
         pace: float = 0,
         response_budget: float = 1.5,
         quiet: float = 0,
+        watch_dialog: bool = False,
         destinations: tuple[str, ...] = (),
         require_change: bool = True,
     ) -> Frame:
@@ -479,8 +556,21 @@ class NativeDesktop:
                         # restart this interval or move the response deadline.
                         remaining = self._changed_at + quiet - time.monotonic()
                         if remaining > 0:
-                            await asyncio.sleep(remaining)
-                            continue
+                            if watch_dialog and self._dialog_ready:
+                                # A fresh modal is an intermediate state. The
+                                # continuation still needs its own visual review.
+                                self.metric("dialog_ready", 1)
+                            else:
+                                if watch_dialog:
+                                    self._controls_changed.clear()
+                                    try:
+                                        async with asyncio.timeout(remaining):
+                                            await self._controls_changed.wait()
+                                    except TimeoutError:
+                                        pass
+                                else:
+                                    await asyncio.sleep(remaining)
+                                continue
                         if current.image != before.image:
                             self.metric("observed_change", 1)
                         return current
@@ -644,6 +734,8 @@ class NativeDesktop:
             if failure := _REVIEW_FAILURES.get(receipt.result) or _TEXT_FAILURES.get(receipt.result):
                 signal, message = failure
                 self.metric(signal, 1)
+                if detail := _FOCUS_FAILURES.get(receipt.result):
+                    self.metric(detail, 1)
                 if receipt.result in _TEXT_FAILURES:
                     self.metric("text_unavailable", 1)
                     self.metric("receipt_failed", 1)
@@ -653,6 +745,20 @@ class NativeDesktop:
             if receipt.result == "Text target unavailable before input" and receipt.posted_at_ns is None:
                 self.metric("binding_failed", 1)
                 raise ViewNotPosted(_RECEIPT_ERRORS[receipt.result])
+            # The native gate emits this exact result before posting any input.
+            # A missing timestamp, an AX error or a generic stale receipt alone
+            # cannot prove non-delivery.
+            if (
+                action["op"] == "press"
+                and routine
+                and approval is None
+                and current.foreground
+                and receipt.result == "View changed before dispatch"
+                and receipt.posted_at_ns is None
+            ):
+                self.metric("receipt_stale", 1)
+                self.metric("button_preflight", 1)
+                raise ButtonNotPosted(_RECEIPT_ERRORS[receipt.result])
             if receipt.result in {"Exact text unavailable", "Text occurs more than once"}:
                 self.metric(
                     "text_ambiguous"

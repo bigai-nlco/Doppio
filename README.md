@@ -8,6 +8,7 @@
   English · <a href="README.zh-CN.md">简体中文</a>
 </p>
 <p align="center">
+  <a href="#news">News</a> ·
   <a href="#usage-gallery">Usage gallery</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#configure-the-apis">API setup</a> ·
@@ -25,6 +26,10 @@
 </p>
 
 Doppio listens while it speaks and works in your apps. Ask it to find a control, annotate a window or edit a document. Halfway through a reply, say **Wait, keep the title. Change only the second paragraph.** Doppio stops speaking, keeps your correction and checks the current window before continuing.
+
+## News
+
+**December 21, 2026** · With batch speech recognition, Doppio now uses [DoppioTurn v1 mini](https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini) on your Mac to tell when you’ve finished speaking. The [model download](docs/turns.md#install-and-configure) is about 114 MB, including Silero VAD.
 
 ## Usage gallery
 
@@ -180,7 +185,7 @@ If window capture starts but no frame arrives within four seconds, Doppio pauses
 
 ## Voice
 
-Doppio follows the Mac’s input and output devices. The template uses [streaming speech APIs](docs/models.md#alternative-streaming-apis). With request-based Qwen services, local Silero VAD detects when you start talking, and VoxTurn checks whether you’ve finished while Qwen transcribes. Doppio requests speech one phrase at a time so you can interrupt playback.
+Doppio follows the Mac’s input and output devices. The template uses [streaming speech APIs](docs/models.md#alternative-streaming-apis). With request-based Qwen services, Silero VAD detects speech onset and [DoppioTurn v1 mini](https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini) checks whether you’ve finished while Qwen transcribes. Both detectors run locally. Doppio requests speech one phrase at a time so you can interrupt playback.
 
 <details>
 <summary><strong>Configure Qwen3-ASR and Qwen3-TTS over HTTP</strong></summary>
@@ -193,8 +198,9 @@ asr:
   base_url: http://127.0.0.1:8000/v1
   wire: batch
   detector_root: turn
+  turn_detector: doppioturn
   language: auto
-  silence_ms: 128
+  silence_ms: 200
   prewarm: true
 
 tts:
@@ -206,7 +212,7 @@ tts:
   language: auto
 ```
 
-The server must provide the named speakers. Change them to match your deployment or use [authorized reference audio](docs/voice.md). Review the [detector setup and VoxTurn’s noncommercial terms](docs/turns.md#voice-reference-and-deployment-boundaries) before installing the local worker.
+The server must provide the named speakers. Change them to match your deployment or use [authorized reference audio](docs/voice.md). The [worker setup](docs/turns.md) downloads and verifies about 114 MB of model files in addition to the Python dependencies. No Hugging Face account is needed.
 
 ```sh
 make turns
@@ -245,4 +251,4 @@ Start with the [developer guide](AGENTS.md). Run `make test-core` for Python and
 
 ## License
 
-Doppio is available under the [MIT License](LICENSE). See the [Freefall notice](mac/Resources/Freefall-LICENSE.txt) for the adapted code. The optional [VoxTurn model](docs/turns.md#voice-reference-and-deployment-boundaries) has separate noncommercial terms.
+Doppio is available under the [MIT License](LICENSE). See the [Freefall notice](mac/Resources/Freefall-LICENSE.txt) for the adapted code. The pinned [DoppioTurn checkpoint and inference code](docs/turns.md#voice-reference-and-deployment-boundaries) are licensed under Apache 2.0.

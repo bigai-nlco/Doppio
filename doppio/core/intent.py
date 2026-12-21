@@ -68,17 +68,11 @@ async def classify(
             "Never move for a question, quote, negation, multi-step command or discussion. "
         )
         routes.update({d: f"Exactly one manual {d} arrow move" for d in ("left", "right", "up", "down")})
-    if (
-        "left" in routes
-        and not marks
-        and not clarification
-        and (play or (brief and windows and windows.frame.foreground))
-    ):
+    if "left" in routes and not marks and not clarification and play:
         # A manual command addresses the active surface. The first press
         # still needs visual confirmation and a native page binding.
         manual = await models.ask(
-            {"input": text, "source": source, "task": context["arrow_control"]}
-            | ({"context": memory[-300:]} if memory and not play else {}),
+            {"input": text, "source": source, "task": context["arrow_control"]},
             {
                 "intent": question(
                     "Which arrow key does this one game command name? A standalone direction "
@@ -162,6 +156,13 @@ async def classify(
             context["foreground_editor"] = (
                 "One eligible text area in the current view. Focus needs a live check."
             )
+            if clarification:
+                questions["new_edit"] = question(
+                    "Does the latest utterance alone give a complete independent instruction "
+                    "to select or format one exact passage? Exclude answers to earlier questions, "
+                    "retries of uncertain effects and references to previous work.",
+                    {"yes": "New explicit edit", "no": "Follow-up, retry or uncertain"},
+                )
         if direct.table and direct.table.scope:
             context["foreground_workspace"] = direct.table.scope
         if direct.button:
@@ -183,8 +184,22 @@ async def classify(
             result = {"intent": "command", **await models.ask(context, questions)}
         else:
             result = await models.ask(context, questions)
-        if direct and "direct_target" in questions:
+        # Outside an active game lease, a brief command shares the usual
+        # intent batch. Directions are local to the current surface and
+        # still need independent board verification before any input.
+        if result["intent"] in {"left", "right", "up", "down", "stop", "ignore", "cancel"}:
+            return result["intent"]
+        if (
+            direct
+            and "direct_target" in questions
+            and (
+                not clarification
+                or result.get("new_edit") == "yes"
+                and result.get("direct_target") == "range"
+            )
+        ):
             direct.collect(result)
+            direct.new_edit = bool(clarification and direct.action)
         if windows:
             windows.choice = result["window"]
             windows.visibility = result["visibility"]
@@ -280,6 +295,7 @@ async def interpret(
             state.clarification,
             continuous=continuous,
             windows=windows,
+            direct=direct,
         )
     return await classify(
         models,

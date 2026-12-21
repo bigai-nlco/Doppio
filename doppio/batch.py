@@ -53,6 +53,8 @@ async def transcribe(http, cfg, raw):
 
 
 async def listen(http, cfg, queue, emit, detector, metric=lambda name, ms: None, *, short_turn=None):
+    # Keep the public keyword for existing callers. DoppioTurn has no independent
+    # validity score, so a short-turn hint cannot bypass the ordinary pause policy.
     await segments.listen(
         cfg,
         queue,
@@ -60,7 +62,6 @@ async def listen(http, cfg, queue, emit, detector, metric=lambda name, ms: None,
         detector,
         lambda raw: transcribe(http, cfg, raw),
         metric,
-        short_turn=short_turn,
     )
 
 

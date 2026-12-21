@@ -81,7 +81,7 @@ The [Mac control scan](../mac/Sources/Doppio/ControlScan.swift) checks document 
 
 An inbox without an open editor can report the registered service during a repaint only with locally revalidated mailbox navigation buttons. The same 500 ms limit applies. A changed document or URL drops the scan. This path excludes fields, contact suggestions, send controls and draft contents.
 
-After a named press, the fast decision may nominate one of up to twelve fresh, distinct button choices. Prior IDs are excluded. Duplicate labels, larger choice sets and unclear continuations go to the reasoning planner. Each effect requires its own scope decision and live control check.
+After a named press, the fast decision may nominate one of up to twelve fresh, distinct button choices. Prior IDs are excluded. Duplicate labels, larger choice sets and unclear continuations go to the reasoning planner. Each effect requires its own scope decision and live control check. For an outcome prompt with up to four candidates, selection, safety and effect scope can share one visual request. Each check names its button. A fresh, enabled modal button can end the quiet wait after the configured pacing and capture fences. A modal with no enabled buttons still blocks completion.
 
 ## Editing a Premiere timeline
 
@@ -93,7 +93,7 @@ Each split, selection and ripple trim requires a separate model decision. A ripp
 
 An editor hint can nominate an exact passage from a request. No editor value or range offset enters the choice menu. The first review checks which passage and style the user requested. An existing highlight is optional. If the editor omits its visible character range, the Mac can use a bounded whole range when its glyph bounds fit the field and window and an independent hit belongs to that editor. The requested range still needs its own readback and ownership check.
 
-Use `select_text` for a requested literal from the committed utterance. The wire object includes `text` and `then`. A null `then` requests selection only. A nested `style_text` specifies `style` (bold, italic or underline) and a Boolean `enabled`. Each effect is a separate silent proposal, with its own review and receipt. The second proposal must match the nested style request exactly.
+Use `select_text` for a requested literal from the committed utterance. The wire object includes `text` and `then`. A null `then` requests selection only. A nested `style_text` specifies `style` (bold, italic or underline) and a Boolean `enabled`. Each effect is a separate silent proposal, with its own review and receipt. The second proposal must match the nested style request exactly. The first visual decision covers both effects. After the exact native selection receipt, the second review can run locally if the editor, control inventory and surface still match and the latest selection view is current. A later toolbar repaint requires a new visual review. The native writer still requires its one-use selection proof and separate style readback.
 
 The [Mac resolver](../mac/Sources/Doppio/ExactText.swift) checks the focused text area and an unambiguous visible range at grapheme boundaries. It can distinguish repeated text when the exact occurrence is already selected. An editor with a verified writable range needs no pointer localization. If the editor lacks a usable visible range, a local [Vision crop](../mac/Sources/Doppio/VisibleText.swift) can propose a point for an independent Accessibility range check. The Mac selects the range if writable, or tries one verified double-click if it is read-only. Only exact readback allows a style proposal. A selection already in place posts no input. A live heartbeat on identical pixels can establish liveness in that case. A new selection requires a fresh image after input. A synchronous Accessibility setter can repaint before returning, so the Mac timestamps the call at entry and also requires a successful return and exact range readback.
 
@@ -125,7 +125,7 @@ If the Mac posts every chunk of a routine `insert` and reports only an unconfirm
 
 The first manual arrow on a verified board requests `play` with one direction and `autonomous=false`. A successful receipt binds the game without sending a key. After another frame, one `move` carries the selected direction. The controller may reuse that binding for up to 60 seconds. Each subsequent command still needs a fresh model choice and native checks. An arrow alone never starts autoplay.
 
-`manual_input_ms` runs from submission to the key receipt, including initial binding if needed. `first_output_ms` may end earlier at the `play` proposal. The batch recognizer can use a [short-turn hint](backend.md#voice-and-interruption) during a valid binding. `short_turn_ready` counts eligible commits.
+`manual_input_ms` runs from submission to the key receipt, including initial binding if needed. `first_output_ms` may end earlier at the `play` proposal. Spoken directions follow the same [batch pause rules](turns.md#timing-and-interruption) as other requests. A provisional transcript cannot trigger a keypress.
 
 A native preflight refusal for a changed board with no posting timestamp can trigger a bounded frame refresh before the key is sent. Timeouts, unclear outcomes and delivered keys never trigger a second keypress.
 

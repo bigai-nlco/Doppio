@@ -46,6 +46,10 @@ class ViewNotPosted(Rejected):
     """The screen preflight expired before any desktop event was posted."""
 
 
+class ButtonNotPosted(ViewNotPosted):
+    """The native foreground button preflight expired before activation."""
+
+
 class FieldNotPosted(ViewNotPosted):
     """The native resolver rejected an empty field before focusing or typing."""
 
@@ -65,6 +69,10 @@ class MissingTarget(Rejected):
 
 class UnclearGoal(MissingTarget):
     """The reviewer could not establish how far the current task extends."""
+
+
+class UnclearTextEdit(MissingTarget):
+    """The proposed literal edit did not match the complete instruction."""
 
 
 class PolicyDenied(Rejected):

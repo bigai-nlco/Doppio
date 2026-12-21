@@ -108,7 +108,7 @@ measure-next-start:
 .PHONY: turns check-turns listen speech-fixture
 turns:
 	uv sync --frozen --project turn --python 3.13
-	turn/.venv/bin/python turn/install.py
+	turn/.venv/bin/python -I -B turn/install.py
 
 speech-fixture:
 	$(PY) -m benchmark.prepare_voice

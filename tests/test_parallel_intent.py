@@ -163,6 +163,7 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         proposal = await self.proposed("search", query="weather")
         proposal.more = True
         self.models._decision.ask.return_value = {
+            "web_task": "yes",
             "matches": "yes",
             "safe": "allow",
             "inspect_results": "stop",
@@ -228,7 +229,10 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result["actions"]), 1)
         self.assertEqual(client.session.settings.pace, 0.07)
         self.assertEqual(client.session.settings.effort, "none")
-        self.assertIn("Do not send", guest._decision.ask.await_args.args[1]["check_a0"]["instructions"])
+        target, goal = guest._decision.ask.await_args_list
+        self.assertIn("Do not send", target.args[1]["check_a0"]["instructions"])
+        self.assertEqual(set(goal.args[1]), {"goal"})
+        self.assertFalse(goal.args[2])
 
     async def test_new_evidence_replaces_the_entire_unexecuted_proposal(self):
         guest = GuestModels(config(), Mock())
@@ -238,8 +242,10 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         guest._decision = AsyncMock()
         guest._reasoning.reason.side_effect = [plan("key", key="tab"), plan("key", key="down")]
         guest._decision.ask.side_effect = [
-            {"goal": "sequence", "check_a0": "allow", "scope_a0": "unverified"},
-            {"goal": "sequence", "check_a0": "allow", "scope_a0": "routine"},
+            {"check_a0": "allow", "scope_a0": "unverified"},
+            {"goal": "sequence"},
+            {"check_a0": "allow", "scope_a0": "routine"},
+            {"goal": "sequence"},
         ]
         guest._reasoning.resolve.return_value = {"scope_a0": "unverified"}
         first = await asyncio.wait_for(client.predict("Navigate", scene(), None), 2)
@@ -252,7 +258,10 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("'down'", second["actions"][0])
         self.assertNotIn("'tab'", second["actions"][0])
         self.assertTrue(guest._reasoning.reason.await_args.args[0]["reinspected"])
-        self.assertEqual(guest._decision.ask.await_count, 2)
+        calls = guest._decision.ask.await_args_list
+        self.assertEqual(sum("scope_a0" in c.args[1] for c in calls), 2)
+        self.assertEqual(sum(set(c.args[1]) == {"goal"} for c in calls), 2)
+        self.assertEqual(len(calls), 4)
 
     async def test_guest_silent_finish_requires_the_real_post_input_decision(self):
         metric = Mock()
@@ -277,7 +286,9 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["actions"], ["DONE"])
         self.assertEqual(guest._reasoning.reason.await_count, 2)
-        guest._decision.ask.assert_awaited_once()
+        target, goal = guest._decision.ask.await_args_list
+        self.assertIn("check_a0", target.args[1])
+        self.assertEqual(set(goal.args[1]), {"goal"})
         metric.assert_any_call("silent_finish", 1)
 
     async def test_long_turn_exposes_its_actual_limit_without_adding_calls_or_completion(self):

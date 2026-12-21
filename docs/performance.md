@@ -2,6 +2,29 @@
 
 A voice request can spend time in speech detection, transcription, model calls, native validation and the target application. Pick an observable start and finish before comparing runs. Use a monotonic clock within each process. Never subtract a Python timestamp from a Mac timestamp.
 
+## Paired controller replay
+
+Run `.venv/bin/python -m benchmark.decision_replay --transitions --runs 2 --decision-ms 376 --reason-ms 1870` to exercise duplicate-window routing, a planned outcome, prompt redraw, explicit preflight refusal, uncertain delivery and superseded result comparisons. Use the same harness with each controller revision. The fixture deliberately makes the full duplicate-window question uncertain and the local question answerable. The result measures the cost of those paths. It cannot predict how often a real model will take either path.
+
+Compare `route_abstention` with `local` and `resolve` to separate the cost of the optional routing hint from a real window decision. The `opening` case publishes a final frame 100 ms after the first modal scan. Check the number of decisions, rebounds, accepted inputs and final document changes alongside elapsed time. Compare a stable dialog separately to expose the cost of waiting for the last paint.
+
+Count failed turns and questions before comparing elapsed time. For a refused proposal, `inputs` counts accepted fixture inputs and `refused` counts discarded proposals. A safe stop after an uncertain receipt is a passing safety test. Compare first receipt and verified completion only on trials that reached the same milestone.
+
+- `foreground_resolved` and `foreground_deferred` distinguish positive local decisions from escalation. `goal_intent_reused` records a result requirement that survived planning. `goal_context_reused` counts subsequent observations in the same turn.
+- `dialog_invalidated`, `dialog_rebound` and `dialog_deferred` separate a changed view, a new nomination and fallback to planning. `dialog_denied` and `dialog_scope_missing` identify binding refusals. `button_preflight`, `button_rebound` and `button_rejected` distinguish non-delivery from a new proposal or a failed recheck.
+- `goal_native_readback` records a native proof. `goal_transition` records an opportunity to nominate a step. `review_superseded` counts cancelled read-only comparisons. None of these alone establishes end-to-end success.
+- `goal_detail` counts read-only comparisons with a magnified local change. Check both correct results and visually similar wrong or partial edits. Report false completions separately from inconclusive results.
+- `escalation_route_ms`, `escalation_review_ms` and `escalation_outcome_ms` time constrained resolutions, including interrupted calls. These overlap provider timings. Count the corresponding events without the `_ms` suffix to include failed attempts.
+
+Run `.venv/bin/python -m benchmark.decision_replay --runs 10 --decision-ms 424 --reason-ms 2453` for a synthetic timing comparison. Use the same fixture, delay values and pace on both source revisions. The harness exercises the session, choice gateway, desktop adapter and receipt handling. It supplies fixed decisions, generated frames and synthetic receipts. No provider calls, microphone, screen capture or OS input are involved. Count failures, first receipt and elapsed time separately. A successful replay establishes control flow only. The fixed delays exclude real changes in request size, model quality and app response time.
+
+Run `.venv/bin/python -m benchmark.decision_replay --dialogs` for direct and planned dialog regressions. A disposable document routes each ID to a specific handler. Check the ordered actions and comparisons, the number of changes and any unrelated activations. The matrix varies modal status, rebuilt controls and scan order. Resized or re-encoded results and validation errors should stop with a question. Consecutive wizard pages with the same label should finish with one change. These are scripted controller tests. Verify actual button delivery and final state separately in a browser and a native app.
+
+- `goal_pair_unavailable` records an unusable comparison. `goal_step_compare` counts additional read-only checks of adjacent steps with matching button labels. Count these separately from `goal_compare`, which compares the original view with the result.
+- `indexed_buttons`, `dialog_review_combined` and `tool_goal_combined` identify the shared decisions. `dialog_ready` counts early modal observations.
+- `style_review_local` records a local scope check. Verify the final native receipt independently. `style_incomplete` records a failed follow-up and `fresh_edit` identifies a new edit after clarification.
+- `goal_masked_first` counts comparisons using two post-input frames already observed during control discovery. Compare with `goal_masked_recheck` and the actual number of provider calls.
+
 ## What to measure
 
 Use `routing_refreshed` and `window_ambiguous` to distinguish a late control scan from an unresolved window. For exact text, `text_match_failed`, `text_safety_failed` and `text_scope_failed` precede any native input. Native range and style counters apply only if the controller issued the step. `selection_ms` includes failed reviews. `workspace_refreshed` records a new visual decision before any dispatch. `goal_compare` counts read-only comparisons. Check `goal_done`, the final application state and any subsequent questions separately.
@@ -9,6 +32,8 @@ Use `routing_refreshed` and `window_ambiguous` to distinguish a late control sca
 - `text_focus` indicates missing focus. `text_focus_conflict`, `text_editor` and `text_owner` distinguish conflicting focus, an ineligible control and changed ownership. `style_unavailable` and `style_changed` distinguish missing uniform evidence from an unstable indicator. These refusals still count toward `text_unavailable`.
 - `text_view_refreshed` marks new pixels for the style decision after verified selection. `goal_reobserve` marks a second read-only inspection and `goal_unstable` counts comparisons that exhaust recovery. Check that `dispatch_attempt` does not increase during comparison.
 - `table_refreshed` retains a nominated operation for fresh review. Check `table_surface_changed`, `table_scope_changed` and `table_controls_changed` for invalidated nominations. Compare general planning calls, constrained resolutions and visual reviews separately. A saved planning call alone cannot establish a measured speedup.
+- `text_view_restored` records an exact return to reviewed pixels before range dispatch. `goal_masked_recheck` counts a second comparison that excludes an isolated repaint. Both are attempts. Check the native receipt and independent result separately.
+- Compare matched requests on the same route with the same stopping rule. Count initial intent, nomination, visual checks, constrained resolutions and final comparisons separately. Preserve failed turns and report receipt and verified completion times independently. A clarification after a successful change is still a verification failure.
 
 | Interval | Start | Finish |
 |---|---|---|
@@ -30,6 +55,12 @@ A frame change can be unrelated to the request. Check the actual controls, pixel
 - [OSWorld](osworld.md) measures guest task outcomes. Host boot time, model time, simulated-user steps and evaluator time have different boundaries.
 
 ## Reading the interaction trace
+
+Separate the stopping decision from checking the result. `goal_intent_ms` times a standalone text-only goal decision. It can overlap a visual review inside `selection_ms`. `goal_completion_ms` times the later comparison request, including any escalation. Both timers include cancelled waits. Use the union of overlapping intervals for elapsed time and count individual requests separately for cost. `goal_vote_*` records the chosen scope. `goal_scope_text` and `goal_completion_pending` distinguish reasoner requests for instruction scope and completion.
+
+For text edits, compare `text_plan_nominated` and `text_plan_reasoned` with `text_plan_select_only` and `text_plan_styled`. These describe proposal source and shape. `text_match_fast_yes`, `text_match_fast_no` and `text_match_pending` describe initial review. `text_match_reasoned_yes` and `text_match_reasoned_no` record resolved matches. `text_resolution_skipped` marks an incomplete vote with an already binding refusal. A rejection alone cannot identify whether the proposal or the review was wrong. Use labeled proposals to measure accuracy.
+
+On the Mac, `text_focus_conflict` counts focus failures. Its detail counters distinguish inactive field, lost foreground, changed editor, unrelated control and foreign app. Count each refusal once even if the trace also includes `text_unavailable` and `receipt_failed`. No text or editor identity is needed for these counters.
 
 Use `turn_step`, `request_index` and `dispatch_attempt` to separate step, decision and proposal counts. Compare `intent_prefetch_ms` (preparation before commit) with `intent_ms` (the remaining wait). Check `intent_invalidated`, `table_candidate`, `table_stale` and `table_fallback` alongside the `escalate_*` counters and `scan_wait_ms`. The enclosing `reasoning_resolved_ms` already includes `reasoning_ms` for that resolution.
 
