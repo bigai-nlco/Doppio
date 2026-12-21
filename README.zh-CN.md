@@ -8,6 +8,7 @@
   <a href="README.md">English</a> · 简体中文
 </p>
 <p align="center">
+  <a href="#最新动态">最新动态</a> ·
   <a href="#使用演示">使用演示</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#配置-api">配置 API</a> ·
@@ -25,6 +26,10 @@
 </p>
 
 Doppio 操作应用或回答问题时，也会继续听取指令。你可以让它查找按钮、标注窗口或编辑文档。它播报时，你可以直接纠正，例如 **等一下，标题保留，只改第二段。** Doppio 会停止播报，并根据当前窗口继续处理。
+
+## 最新动态
+
+**2026 年 12 月 21 日** · 使用非流式语音识别时，Doppio 现在会在 Mac 本地运行 [DoppioTurn v1 mini](https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini)，判断你是否说完。包括 Silero VAD 在内，[模型下载](docs/turns.md#install-and-configure)总量约为 114 MB。
 
 ## 使用演示
 
@@ -180,7 +185,7 @@ make doctor && make run
 
 ## 开启语音
 
-Doppio 使用 macOS 的默认输入和输出设备。配置模板默认使用[流式语音 API](docs/models.md#alternative-streaming-apis)。如果使用非流式 Qwen 服务，本地 Silero VAD 会检测你何时开口。Qwen 转写语音的同时，VoxTurn 判断你是否说完。Doppio 按短句请求语音合成，播放期间也能响应打断。
+Doppio 使用 macOS 的默认输入和输出设备。配置模板默认使用[流式语音 API](docs/models.md#alternative-streaming-apis)。如果使用非流式 Qwen 服务，Silero VAD 会检测你何时开口。Qwen 转写语音的同时，[DoppioTurn v1 mini](https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini) 会判断你是否说完。两个检测模型都在本地运行。Doppio 按短句请求语音合成，播放期间也能响应打断。
 
 <details>
 <summary><strong>通过 HTTP 接入 Qwen3-ASR 和 Qwen3-TTS</strong></summary>
@@ -193,8 +198,9 @@ asr:
   base_url: http://127.0.0.1:8000/v1
   wire: batch
   detector_root: turn
+  turn_detector: doppioturn
   language: auto
-  silence_ms: 128
+  silence_ms: 200
   prewarm: true
 
 tts:
@@ -206,7 +212,7 @@ tts:
   language: auto
 ```
 
-服务端需要支持上述预设音色。你可以改用自己部署的音色，或使用[已获授权的参考音频](docs/voice.md)。安装本地检测器前，请阅读[安装说明和 VoxTurn 的非商业使用条款](docs/turns.md#voice-reference-and-deployment-boundaries)。
+服务端需要支持上述预设音色。你可以改用自己部署的音色，或使用[已获授权的参考音频](docs/voice.md)。[安装本地检测器](docs/turns.md)时，除了 Python 依赖，还会下载并校验约 114 MB 的模型文件。无需 Hugging Face 账号。
 
 ```sh
 make turns
@@ -245,4 +251,4 @@ make probe
 
 ## 许可证
 
-Doppio 采用 [MIT 许可证](LICENSE)。改编自 Freefall 的代码保留[原许可声明](mac/Resources/Freefall-LICENSE.txt)。可选的 [VoxTurn 模型](docs/turns.md#voice-reference-and-deployment-boundaries)另受非商业使用条款约束。
+Doppio 采用 [MIT 许可证](LICENSE)。改编自 Freefall 的代码保留[原许可声明](mac/Resources/Freefall-LICENSE.txt)。当前锁定的 [DoppioTurn 权重和推理代码](docs/turns.md#voice-reference-and-deployment-boundaries)均采用 Apache 2.0 许可证。

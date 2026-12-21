@@ -32,7 +32,7 @@ async def recognize(
 ) -> None:
     if cfg.wire == "batch":
         if detector is None:
-            raise ValueError("Batch recognition requires Silero and VoxTurn")
+            raise ValueError("Batch recognition requires the local speech detector")
         await batch.listen(http, cfg, queue, emit, detector, metric, short_turn=short_turn)
     else:
         await realtime.recognize(http, cfg, queue, emit)

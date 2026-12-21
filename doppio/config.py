@@ -111,11 +111,15 @@ class Speech(Endpoint):
 
 class Recognition(Speech):
     language: str = Field(default="auto", pattern=r"^(auto|[a-z]{2,3})$")
-    silence_ms: int = Field(default=300, ge=96, le=3000)
+    silence_ms: int = Field(
+        default_factory=lambda data: 200 if data.get("wire") == "batch" else 300, ge=96, le=3000
+    )
     rms: float = Field(default=0.016, gt=0, lt=1)
     detector_root: str = "turn"
-    device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
-    turn_language: Literal["en", "zh"] = "en"
+    turn_detector: Literal["doppioturn"] = "doppioturn"
+    # Accept older private profiles without forwarding obsolete device or language hints.
+    device: Literal["auto", "cpu", "mps", "cuda"] = Field(default="auto", exclude=True)
+    turn_language: Literal["en", "zh"] = Field(default="en", exclude=True)
     vad_threshold: float = Field(default=0.5, gt=0, lt=1)
     end_threshold: float = Field(default=0.8, gt=0, lt=1)
     max_silence_ms: int = Field(default=1300, ge=400, le=3500)

@@ -34,6 +34,10 @@ async def probe(models, asr_only=False):
     def record(key):
         timing.setdefault(key, round(1000 * (time.monotonic() - start), 1))
 
+    def metric(key, value):
+        if key == "turn_inference_ms":
+            timing.setdefault(key, []).append(round(value, 2))
+
     def heard(kind, text):
         record(kind + "_ms")
         if kind == "ready":
@@ -44,17 +48,10 @@ async def probe(models, asr_only=False):
     if cfg.asr.wire == "batch":
         await models.detector.warm()
         record("warm_ms")
-        original = models.detector.ask
-
-        async def measured(op, raw=b""):
-            response = await original(op, raw)
-            if op == "vox":
-                timing.setdefault("vox_ms", []).append(response["vox_ms"])
-            return response
-
-        models.detector.ask = measured
     async with asyncio.TaskGroup() as group:
-        reader = group.create_task(recognize(models.pool["asr"], cfg.asr, queue, heard, models.detector))
+        reader = group.create_task(
+            recognize(models.pool["asr"], cfg.asr, queue, heard, models.detector, metric)
+        )
         await ready.wait()
         pcm = bytearray()
         async for data in stimulus(models, sentence, asr_only):

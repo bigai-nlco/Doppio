@@ -19,7 +19,7 @@ make probe
 make speech
 ```
 
-The offline check validates the file and required remote credentials. A configured server may still be offline. The live probe requests a short plan, a decision, ASR readiness and the first audio chunk. In batch mode the ASR probe also posts silence and checks VoxTurn startup. The speech loopback sends a generated test sentence from TTS to ASR and asks the decision service to judge the transcription. It never opens hardware. Both live commands can incur charges.
+The offline check validates the file and required remote credentials. A configured server may still be offline. The live probe requests a short plan, a decision, ASR readiness and the first audio chunk. In batch mode the ASR probe also posts silence and checks DoppioTurn startup. The speech loopback sends a generated test sentence from TTS to ASR and asks the decision service to judge the transcription. It never opens hardware. Both live commands can incur charges.
 
 ## Reasoning
 
@@ -66,7 +66,7 @@ With images off, Terra still sees approved screen evidence. GS1 receives a textu
 
 ## Speech
 
-The public template starts with streaming ASR and TTS. For request-based Qwen services, replace both mappings with the commented batch examples. Set each base URL through `/v1`. The client appends the endpoint paths. Configure [speaker presets or reference audio](voice.md) and install [Silero VAD and VoxTurn](turns.md). Batch HTTP uses `transport: aiohttp` by default. The optional `transport: system` is restricted to keyless local HTTP.
+The public template starts with streaming ASR and TTS. For request-based Qwen services, replace both mappings with the commented batch examples. Set each base URL through `/v1`. The client appends the endpoint paths. Configure [speaker presets or reference audio](voice.md) and install [Silero VAD and DoppioTurn](turns.md). Batch HTTP uses `transport: aiohttp` by default. The optional `transport: system` is restricted to keyless local HTTP.
 
 ### Alternative streaming APIs
 

@@ -21,6 +21,33 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 
 The [hardware guide](../docs/hardware.md) covers physical devices, explicit consent and interruption. Keep physical checks separate from CI and generated inputs. [Release checks](../docs/acceptance.md) describe the evidence required to claim an actual application result.
 
+## Offline turn detection
+
+The [paired replay](turn_ab.py) compares the installed DoppioTurn v1 mini worker with [LiveKit v1.1-mini](https://github.com/livekit/eot-bench/blob/main/README.md) at the same Silero pauses. LiveKit runs only in the benchmark environment. The replay uses two hash-verified [EOT-Bench validation shards](https://huggingface.co/datasets/livekit/eot-bench-data/tree/ae834af9e9bddf73d1f550c190aaeb99bf31f523) covering 344 Chinese and 400 English turns. This local diagnostic uses Doppio’s batch policy. It does not reproduce the leaderboard’s threshold sweep.
+
+Review the [DoppioTurn license](../docs/turns.md#voice-reference-and-deployment-boundaries) and the [LiveKit model license](https://huggingface.co/livekit/turn-detector/blob/main/LICENSE) before installing. Only provisioning and dataset download need network access. The replay uses no microphone, ASR or TTS service.
+
+```sh
+make setup
+make turns
+make check-turns
+uv venv --python 3.13 var/turn-ab/.venv
+AB=var/turn-ab/.venv/bin/python
+uv pip install --python "$AB" --only-binary=:all: \
+  livekit-agents==1.8.12 livekit-local-inference==0.3.2 livekit==1.2.1 \
+  numpy==2.3.5 pyarrow==22.0.0 pydantic==2.14.4 pyyaml==6.0.5
+.venv/bin/python -m benchmark.turn_ab --fetch
+OUT=results/turn-ab
+"$AB" -B -m benchmark.turn_ab --output "$OUT/general.jsonl"
+.venv/bin/python -m benchmark.turn_ab_report "$OUT/general.jsonl" > "$OUT/summary.json"
+```
+
+Use a fresh output directory. The replay shuffles turns with seed 1701, alternates detector order and writes numeric traces and labels. A smoke run with `--limit` cannot produce a full report.
+
+- Both detectors receive the same 32 ms Silero frames and two seconds of trailing silence. The replay follows the [batch pause timing and 25-second guard](../docs/turns.md#timing-and-interruption), assuming immediate transcription. DoppioTurn uses the default completion threshold, skips redundant retries before the pause minimum and allows two frames for speech to resume after each retry starts. The LiveKit reference retains its fixed 160 ms retry interval and threshold for the known language.
+- `early_pct` counts turns whose first accepted endpoint precedes the annotated final silence. The report separates missing starts, missing decisions and turns that reach the length limit. `hold_pct` counts labelled internal pauses with an accepted endpoint, continuing the recording after a would-be cutoff.
+- `inference` and `wall` compare matching offsets up to the first decision on either path. They exclude three warmups. The former uses the worker or SDK timer. The latter includes Doppio IPC or SDK audio ingestion. `paired_endpoint` estimates release delay on turns both completed. It excludes transcription, audio capture and playback.
+
 ## Moving target
 
 Run `make package` and then `make reaction RUNS=5` for five one-minute pixel-to-coordinate runs. Each proposal can spend API credits. Recompute a report with `.venv/bin/python -m benchmark.latency path/to/runs.jsonl`. Keep invalid runs and distinguish a coordinate proposal from a real browser click.

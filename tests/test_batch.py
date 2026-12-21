@@ -25,8 +25,8 @@ class Detector:
         self.calls = 0
         self.awaiting = asyncio.Event()
         self.resumed = asyncio.Event()
-        self.invalid = 0.01
         self.eot = 0.91
+        self.segments = []
 
     async def open(self):
         pass
@@ -37,10 +37,15 @@ class Detector:
             return {}
         if op == "vad":
             return {"vad": float(raw == TALKING)}
+        raise AssertionError(op)
+
+    async def predict(self, segment):
+        self.segments.append(bytes(segment))
+        await asyncio.sleep(0)
         self.calls += 1
         self.awaiting.set()
         await self.resumed.wait()
-        return {"eot": self.eot, "invalid": self.invalid}
+        return {"eot": self.eot}
 
 
 def tts_config():
@@ -110,6 +115,16 @@ class BatchAudioWatchdog(unittest.IsolatedAsyncioTestCase):
         self.audio(TALKING * 10 + SILENT * 4)
         await self.wait_for_event("partial")
         await self.check_stall()
+
+    async def test_stall_during_fast_retry_cannot_supply_the_last_quiet_frame(self):
+        self.session.cfg.asr.opening_pause_ms = 0
+        self.detector.predict = AsyncMock(side_effect=[{"eot": 0.1}, {"eot": 0.95}])
+        self.audio(TALKING * 10 + SILENT * 4)
+        await self.wait_for_event("partial")
+        # Five frames trigger the retry. Only one of its two quiet frames arrives.
+        self.audio(SILENT * 6)
+        await self.check_stall()
+        self.assertEqual(self.detector.predict.await_count, 2)
 
     async def test_late_transcription_is_discarded_on_stall(self):
         async def late_result(*args):
@@ -232,7 +247,7 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             keyed.headers()
 
-    async def start(self, *, short_turn=None):
+    async def start(self, *, short_turn=None, end_threshold=0.8, opening_pause_ms=704):
         self.detector = Detector()
         self.events = []
         self.metrics = MagicMock()
@@ -246,7 +261,14 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
             if event in ("partial", "final", "resume"):
                 getattr(self, event).set()
 
-        cfg = Recognition(model="Qwen", base_url="http://localhost", wire="batch", silence_ms=128)
+        cfg = Recognition(
+            model="Qwen",
+            base_url="http://localhost",
+            wire="batch",
+            silence_ms=128,
+            end_threshold=end_threshold,
+            opening_pause_ms=opening_pause_ms,
+        )
         task = asyncio.create_task(
             recognize(None, cfg, self.audio, heard, self.detector, self.metrics, short_turn=short_turn)
         )
@@ -261,20 +283,26 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
         for i in range(0, len(raw), 640):
             await self.audio.put(raw[i : i + 640])
         await asyncio.wait_for(self.detector.awaiting.wait(), 1)
+        return task
 
     @patch("doppio.batch.transcribe", new_callable=AsyncMock)
-    async def test_resolved_short_turn_can_end_during_an_incomplete_sentence_vote(self, transcribe):
+    async def test_short_turn_cannot_override_incomplete_score(self, transcribe):
         transcribe.return_value = "向左"
-        await self.start(short_turn=lambda text: text == "向左")
+        hint = MagicMock(return_value=True)
+        await self.start(short_turn=hint)
         await asyncio.wait_for(self.partial.wait(), 1)
         self.detector.eot = 0.1
         self.detector.resumed.set()
         # Four quiet blocks came with the initial speech. Ten more reach
         # 448 ms, while the ordinary EOT and maximum silence are still unmet.
         await self.audio.put(SILENT * 10)
+        await asyncio.sleep(0.02)
+        self.assertFalse(self.final.is_set())
+        await self.audio.put(SILENT * 30)
         await asyncio.wait_for(self.final.wait(), 1)
         self.assertEqual(self.events[-1], ("final", "向左"))
-        self.metrics.assert_any_call("short_turn_ready", 1)
+        self.assertGreater(self.detector.calls, 1)
+        hint.assert_not_called()
         transcribe.assert_awaited_once()
 
     @patch("doppio.batch.transcribe", new_callable=AsyncMock)
@@ -296,9 +324,12 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
         hint = MagicMock(return_value=True)
         await self.start(short_turn=hint)
         await asyncio.wait_for(self.partial.wait(), 1)
-        self.detector.invalid = 0.2
+        self.detector.eot = 0.2
         self.detector.resumed.set()
-        await self.audio.put(SILENT * 12 + TALKING * 4 + SILENT * 23)
+        await self.audio.put(SILENT * 12 + TALKING * 4)
+        await asyncio.wait_for(self.resume.wait(), 1)
+        self.detector.eot = 0.91
+        await self.audio.put(SILENT * 23)
         await asyncio.wait_for(self.final.wait(), 1)
         self.assertEqual([s for k, s in self.events if k == "final"], ["left or right"])
         hint.assert_not_called()
@@ -319,6 +350,13 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.events.count(("start", "")), 1)
         self.assertEqual(self.detector.calls, 2)
+        self.assertEqual(
+            self.detector.segments,
+            [
+                SILENT + TALKING * 3 + SILENT * 4,
+                SILENT + TALKING * 3 + SILENT * 4 + TALKING * 2 + SILENT * 4,
+            ],
+        )
         self.assertGreater(
             len(transcribe.await_args_list[1].args[2]), len(transcribe.await_args_list[0].args[2])
         )
@@ -340,6 +378,7 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
         await self.audio.put(TALKING * 3 + SILENT * 5)
         await asyncio.wait_for(self.final.wait(), 0.4)
         self.assertEqual(self.events[-1], ("final", "Larger"))
+        self.assertEqual(self.detector.segments[-1], TALKING * 3 + SILENT * 4)
 
     @patch("doppio.batch.transcribe", new_callable=AsyncMock)
     async def test_followup_resumes_mid_clause_after_positive_vote(self, transcribe):
@@ -374,13 +413,71 @@ class LocalBatch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.events[-1], ("final", "Hi"))
 
     @patch("doppio.batch.transcribe", new_callable=AsyncMock)
-    async def test_invalid_sound_drops_asr_text(self, transcribe):
-        transcribe.return_value = "should never commit"
+    async def test_low_score_rechecks_using_the_actual_pause_audio(self, transcribe):
+        transcribe.return_value = "finished"
         await self.start()
-        self.detector.invalid = 0.99
+        self.detector.eot = 0.1
         self.detector.resumed.set()
+        # At 128 ms, only the 608 ms retry can still affect the 704 ms floor.
+        await self.audio.put(SILENT * 14)
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.detector.calls, 1)
+        self.detector.eot = 0.95
+        await self.audio.put(SILENT * 4)
+        await asyncio.wait_for(self.final.wait(), 0.4)
+        first, second = self.detector.segments
+        self.assertEqual(second, first + SILENT * 15)
+        transcribe.assert_awaited_once()
+
+    @patch("doppio.batch.transcribe", new_callable=AsyncMock)
+    async def test_resumption_can_revoke_a_fast_retry_after_the_pause_floor(self, transcribe):
+        transcribe.side_effect = ["first", "complete"]
+        await self.start(opening_pause_ms=0)
+        await asyncio.wait_for(self.partial.wait(), 1)
+        self.detector.eot = 0.1
+        self.detector.resumed.set()
+        await self.audio.put(SILENT * 4)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.detector.calls, 1)
+        self.detector.awaiting.clear()
+        self.detector.eot = 0.95
+        await self.audio.put(SILENT)
+        await asyncio.wait_for(self.detector.awaiting.wait(), 1)
+        await self.audio.put(SILENT + TALKING * 5 + SILENT * 4)
+        await asyncio.wait_for(self.resume.wait(), 1)
         await asyncio.wait_for(self.final.wait(), 1)
-        self.assertEqual(self.events[-1], ("final", ""))
+        self.assertEqual([text for kind, text in self.events if kind == "final"], ["complete"])
+        first, retry, resumed = self.detector.segments
+        self.assertEqual(retry, first + SILENT * 5)
+        self.assertEqual(resumed, retry + SILENT + TALKING * 5 + SILENT * 4)
+
+    @patch("doppio.batch.transcribe", new_callable=AsyncMock)
+    async def test_doppioturn_respects_threshold_and_pause_without_validity_score(self, transcribe):
+        transcribe.return_value = "left"
+        hint = MagicMock(return_value=True)
+        await self.start(short_turn=hint, end_threshold=0.9)
+        await asyncio.wait_for(self.partial.wait(), 1)
+        self.detector.eot = 0.9
+        self.detector.resumed.set()
+        await self.audio.put(SILENT * 10)
+        await asyncio.sleep(0.02)
+        self.assertFalse(self.final.is_set())
+        await self.audio.put(SILENT * 8)
+        await asyncio.wait_for(self.final.wait(), 0.4)
+        hint.assert_not_called()
+        self.assertEqual(self.detector.calls, 1)
+        self.assertEqual(self.events[-1], ("final", "left"))
+
+    @patch("doppio.batch.transcribe", new_callable=AsyncMock)
+    async def test_malformed_turn_score_stops_recognition(self, transcribe):
+        transcribe.return_value = "not ready"
+        task = await self.start()
+        self.detector.eot = float("nan")
+        self.detector.resumed.set()
+        with self.assertRaises(ExceptionGroup) as failure:
+            await asyncio.wait_for(task, 1)
+        self.assertIsInstance(failure.exception.exceptions[0].exceptions[0], Rejected)
+        self.assertFalse(self.final.is_set())
 
     async def test_wav_payload(self):
         with wave.open(io.BytesIO(batch.wav(TALKING)), "rb") as f:

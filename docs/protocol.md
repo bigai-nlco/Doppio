@@ -121,7 +121,7 @@ If the Mac posts every chunk of a routine `insert` and reports only an unconfirm
 
 The first manual arrow on a verified board requests `play` with one direction and `autonomous=false`. A successful receipt binds the game without sending a key. After another frame, one `move` carries the selected direction. The controller may reuse that binding for up to 60 seconds. Each subsequent command still needs a fresh model choice and native checks. An arrow alone never starts autoplay.
 
-`manual_input_ms` runs from submission to the key receipt, including initial binding if needed. `first_output_ms` may end earlier at the `play` proposal. The batch recognizer can use a [short-turn hint](backend.md#voice-and-interruption) during a valid binding. `short_turn_ready` counts eligible commits.
+`manual_input_ms` runs from submission to the key receipt, including initial binding if needed. `first_output_ms` may end earlier at the `play` proposal. Spoken directions follow the same [batch pause rules](turns.md#timing-and-interruption) as other requests. A provisional transcript cannot trigger a keypress.
 
 A native preflight refusal for a changed board with no posting timestamp can trigger a bounded frame refresh before the key is sent. Timeouts, unclear outcomes and delivered keys never trigger a second keypress.
 

@@ -1,7 +1,7 @@
-"""Local speech boundary worker. Only processes PCM received over inherited pipes."""
+"""Isolated Silero onset detection and DoppioTurn scoring over inherited pipes."""
 
+import argparse
 import base64
-import hashlib
 import importlib.util
 import json
 import os
@@ -14,8 +14,17 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
-DIR = Path(__file__).resolve().parent.parent / "var/turns"
+if __package__:
+    from . import install
+else:
+    # Isolated mode omits the trusted worker directory from sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import install
+
 PRINT = threading.Lock()
+SAMPLE_RATE = 16000
+CONTEXT = 4 * SAMPLE_RATE
+MAX_TURN = 25 * SAMPLE_RATE
 
 
 class Silero:
@@ -23,77 +32,81 @@ class Silero:
         opts = ort.SessionOptions()
         opts.inter_op_num_threads = opts.intra_op_num_threads = 1
         self.model = ort.InferenceSession(
-            str(DIR / "silero_vad.onnx"), opts, providers=["CPUExecutionProvider"]
+            str(install.verified("silero_vad_16k_op15.onnx")), opts, providers=["CPUExecutionProvider"]
         )
+        self.audio = np.empty((1, 64 + 512), np.float32)
+        self.inputs = {"input": self.audio, "sr": np.array(SAMPLE_RATE, np.int64)}
         self.reset()
 
     def reset(self):
-        self.context = np.zeros((1, 64), np.float32)
-        self.state = np.zeros((2, 1, 128), np.float32)
+        self.audio.fill(0)
+        self.inputs["state"] = np.zeros((2, 1, 128), np.float32)
 
-    def __call__(self, samples):
-        if samples.size != 512:
+    def __call__(self, raw):
+        if len(raw) != 1024:
             raise ValueError("Silero expects 32 ms at 16 kHz")
-        audio = np.concatenate([self.context, samples.reshape(1, -1)], axis=1)
-        output, self.state = self.model.run(
-            None, {"input": audio, "state": self.state, "sr": np.array(16000, np.int64)}
-        )
-        self.context = audio[:, -64:]
+        self.audio[0, 64:] = np.frombuffer(raw, dtype="<i2")
+        self.audio[0, 64:] /= 32768.0
+        output, self.inputs["state"] = self.model.run(None, self.inputs)
+        self.audio[0, :64] = self.audio[0, -64:]
         return float(output[0, 0])
 
 
-def load_vox(device):
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-    os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
-    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+def load_detector():
     import torch
-    from safetensors.torch import load_file
 
     torch.set_num_threads(min(4, os.cpu_count() or 1))
-    if device == "auto":
-        device = (
-            "cuda"
-            if torch.cuda.is_available()
-            else "mps"
-            if torch.backends.mps.is_available()
-            else "cpu"
-        )
-    path = DIR / "vox"
-    code = path / "voxturn.py"
-    if (
-        hashlib.sha256(code.read_bytes()).hexdigest()
-        != "cb2c280b63e87a43336a3207496560c4e167ab01c58a4d4f6c637eab06125474"
-    ):
-        raise ValueError("VoxTurn module hash mismatch")
-    spec = importlib.util.spec_from_file_location("voxturn", code)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    model = mod.VoxTurn(json.loads((path / "questions.json").read_text()), backbone=str(DIR / "base"))
-    missing, extra = model.load_state_dict(load_file(path / "voxturn-v1.safetensors"), strict=False)
-    if extra or any("lora_" in key or key.startswith(("adapter.", "head.")) for key in missing):
-        raise ValueError("Incompatible VoxTurn checkpoint")
-    model.eval().requires_grad_(False)
-    model.llm = model.llm.merge_and_unload()
-    model.llm.config.use_cache = False
-    if device == "mps":
-        model.encoder.half()
-        model.llm.half()
-        model.adapter.half()
-    elif device == "cpu":
-        model.float()
-    model.to(device)
+    checkpoint = install.verified("doppioturn/model.pt")
+    package = install.verified_package()
+    spec = importlib.util.spec_from_file_location("eot", package / "__init__.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    model = module.DoppioTurn.from_checkpoint(checkpoint, device="cpu")
+    if model.sample_rate != SAMPLE_RATE or model.context_samples != CONTEXT:
+        raise ValueError("Unexpected DoppioTurn audio contract")
     return model
 
 
-def score(model, samples, lang):
-    start = time.monotonic()
-    result = model.predict(samples, questions=["eot", "invalid"], lang=lang)
-    return {
-        "eot": result["eot"]["yes"],
-        "invalid": result["invalid"]["yes"],
-        "vox_ms": round((time.monotonic() - start) * 1000, 2),
-    }
+class Scorer:
+    """Reuse encoder work only when the request proves the retained audio still matches."""
+
+    def __init__(self, model):
+        self.stream = model.stream()
+        self.previous = b""
+
+    def reset(self):
+        self.previous = b""
+        self.stream.reset()
+
+    def __call__(self, raw, turn_samples):
+        import torch
+
+        if (
+            type(turn_samples) is not int
+            or not 0 < turn_samples <= MAX_TURN
+            or len(raw) != 2 * min(turn_samples, CONTEXT)
+        ):
+            raise ValueError("Invalid DoppioTurn window")
+        start = time.monotonic()
+        added = turn_samples - self.stream.samples
+        overlap = len(raw) - 2 * added
+        if added <= 0 or overlap <= 0 or not self.previous.endswith(raw[:overlap]):
+            self.reset()
+            overlap = 0
+        # A failed prediction cannot leave a reusable partial update.
+        self.previous = b""
+        pcm = torch.from_numpy(np.frombuffer(raw, dtype="<i2", offset=overlap).astype(np.int16))
+        if not overlap and turn_samples > CONTEXT:
+            # push counts the entire turn but keeps only its last four seconds.
+            # The discarded prefix supplies duration and never reaches the encoder.
+            pcm = torch.nn.functional.pad(pcm, (turn_samples - CONTEXT, 0))
+        self.stream.push(pcm)
+        score = self.stream.predict()
+        if not 0 <= score <= 1:
+            raise ValueError("Invalid DoppioTurn probability")
+        self.previous = raw
+        return {"eot": score, "inference_ms": (time.monotonic() - start) * 1000}
 
 
 def respond(index, **fields):
@@ -101,14 +114,15 @@ def respond(index, **fields):
         print(json.dumps({"id": index, **fields}, allow_nan=False), flush=True)
 
 
-def run(device):
+def run():
     vad = Silero()
     with ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(load_vox, device)
+        # Slow initialization and scoring must never block speech resumption.
+        future = executor.submit(lambda: Scorer(load_detector()))
 
-        def predict(index, samples, lang):
+        def score(index, raw, turn_samples):
             try:
-                respond(index, **score(future.result(), samples, lang))
+                respond(index, **future.result()(raw, turn_samples))
             except Exception as exc:
                 respond(index, error=type(exc).__name__)
 
@@ -118,24 +132,61 @@ def run(device):
             kind = data["op"]
             if kind == "reset":
                 vad.reset()
+                executor.submit(lambda: future.result().reset())
                 respond(index, ready=True)
                 continue
             raw = base64.b64decode(data["audio"], validate=True)
-            samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
             if kind == "vad":
-                respond(index, vad=vad(samples))
-            elif kind == "vox" and 0 < samples.size <= 128000:
-                executor.submit(predict, index, samples, data["lang"])
+                respond(index, vad=vad(raw))
+            elif kind == "eot" and 0 < len(raw) <= CONTEXT * 2:
+                executor.submit(score, index, raw, data.get("turn_samples"))
             else:
-                raise ValueError("Invalid detector request")
+                respond(index, error="InvalidRequest")
+
+
+def check():
+    import torch
+
+    install.verified("doppioturn/LICENSE")
+    install.verified("doppioturn/README.md")
+    print("Silero silence", Silero()(bytes(1024)))
+    model = load_detector()
+    print("DoppioTurn v1 mini (CPU)")
+    score = Scorer(model)
+    silence = score(bytes(32000), 16000)
+    print("silence", silence)
+    # Exercise the non-silence path and cropped-turn duration without a microphone.
+    tone = (4000 * np.sin(2 * np.pi * 220 * np.arange(CONTEXT) / SAMPLE_RATE)).astype("<i2")
+    tone[-3200:] = 0
+    synthetic = score(tone.tobytes(), 5 * SAMPLE_RATE)
+    print("synthetic", synthetic)
+    if silence["eot"] != 0 or not 0 < synthetic["eot"] < 1:
+        raise ValueError("Unexpected DoppioTurn scores for the offline check")
+    # Exercise overlap across the four-second crop, then replace part of the
+    # overlap as if a cancelled request belonged to a different utterance.
+    for step in (1, 2):
+        tone = np.roll(tone, -2560)
+        tone[-2560:] = 0
+        length = 5 * SAMPLE_RATE + step * 2560
+        repeated = score(tone.tobytes(), length)
+        direct = model.predict(torch.from_numpy(tone), turn_samples=length)
+        if not score.stream.reused_conv_tokens or abs(repeated["eot"] - direct) > 1e-5:
+            raise ValueError("DoppioTurn streaming check failed")
+    changed = -np.roll(tone, -2560)
+    length += 2560
+    replacement = score(changed.tobytes(), length)
+    direct = model.predict(torch.from_numpy(changed), turn_samples=length)
+    if score.stream.reused_conv_tokens or abs(replacement["eot"] - direct) > 1e-5:
+        raise ValueError("DoppioTurn stream retained mismatched audio")
+    score.reset()
+    if score.previous or score.stream.samples:
+        raise ValueError("DoppioTurn reset failed")
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "check":
-        print("silence", Silero()(np.zeros(512, np.float32)))
-        model = load_vox(sys.argv[2] if len(sys.argv) > 2 else "auto")
-        print("device", model.head.weight.device)
-        for _ in range(4):
-            print(score(model, np.zeros(128000, np.float32), "en"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("check", "serve"))
+    if parser.parse_args().mode == "check":
+        check()
     else:
-        run(sys.argv[1])
+        run()
