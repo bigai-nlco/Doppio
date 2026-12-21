@@ -126,6 +126,62 @@ class BatchAudioWatchdog(unittest.IsolatedAsyncioTestCase):
         await self.check_stall()
         self.assertEqual(self.detector.predict.await_count, 2)
 
+    async def check_quiet_boundary(self, voiced, quiet, maximum=1300):
+        self.session.cfg.asr.silence_ms = 200
+        self.session.cfg.asr.max_silence_ms = maximum
+        for block, count in ((TALKING, voiced), (SILENT, quiet)):
+            for offset in range(0, count, 16):
+                self.audio(block * min(16, count - offset))
+        await self.wait_for_event("utterance")
+        self.assertTrue(self.session.listening)
+        self.assertNotIn("mic_error", self.events)
+        self.assertEqual(self.events.count("utterance"), 1)
+        self.transcribe.assert_awaited_once()
+
+    async def test_input_stops_after_1344_ms_of_quiet(self):
+        await self.check_quiet_boundary(10, 42)
+
+    async def test_input_stops_at_configured_704_ms_maximum(self):
+        await self.check_quiet_boundary(10, 22, maximum=704)
+
+    async def test_retry_finishes_before_the_25_second_guard(self):
+        # Frame 782 would overflow a single segment. The preceding quiet
+        # already satisfies the timeout before that frame arrives.
+        await self.check_quiet_boundary(738, 44)
+
+    async def test_maximum_between_retries_uses_first_complete_frame(self):
+        await self.check_quiet_boundary(10, 41)
+        self.assertEqual(len(self.detector.segments[-1]), (10 + 41) * batch.BLOCK)
+
+    async def test_one_frame_short_of_maximum_still_requires_audio(self):
+        self.session.cfg.asr.silence_ms = 200
+        self.audio(TALKING * 10 + SILENT * 20)
+        self.audio(SILENT * 20)
+        await self.wait_for_event("partial")
+        await self.check_stall()
+
+    async def test_resumption_during_the_last_score_discards_the_partial(self):
+        self.session.cfg.asr.silence_ms = 200
+        self.session.cfg.asr.max_silence_ms = 704
+        self.transcribe.side_effect = ["partial", "complete"]
+        at_limit = asyncio.Event()
+        first = TALKING * 10 + SILENT * 22
+
+        async def predict(segment):
+            if segment == first:
+                at_limit.set()
+                await asyncio.Future()
+            return {"eot": 0.01}
+
+        self.detector.predict = predict
+        self.audio(first)
+        await asyncio.wait_for(at_limit.wait(), 1)
+        self.audio(TALKING * 4 + SILENT * 22)
+        message = await self.wait_for_event("utterance")
+        self.assertEqual(message["text"], "complete")
+        self.assertEqual(self.events.count("utterance"), 1)
+        self.assertTrue(self.transcribe.await_args.args[2].startswith(first + TALKING * 4))
+
     async def test_late_transcription_is_discarded_on_stall(self):
         async def late_result(*args):
             try:

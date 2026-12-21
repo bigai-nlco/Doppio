@@ -18,11 +18,11 @@ RECHECK_FRAMES = 5  # 160 ms keeps the 40 ms encoder strides aligned.
 RESUME_FRAMES = 2
 
 
-def next_probe(last: int, floor_ms: int) -> int:
-    """Skip retries that would be followed by another before release is possible."""
+def next_probe(last: int, floor_ms: int, limit: int) -> int:
+    """Skip redundant retries, but always score by the last required quiet frame."""
     latest = floor_ms // FRAME_MS - RESUME_FRAMES
     intervals = max(1, (latest - last) // RECHECK_FRAMES)
-    return last + intervals * RECHECK_FRAMES
+    return min(last + intervals * RECHECK_FRAMES, limit)
 
 
 def probability(value):
@@ -54,10 +54,10 @@ async def listen(
     candidate = None
     opening = True
 
-    async def hold_pause(floor: int):
+    async def hold_until(quiet_frames: int):
         # Only received quiet samples count. Resumption and stalled input
         # cancel the candidate through the same revision fence.
-        while silence * FRAME_MS < floor:
+        while silence < quiet_frames:
             advanced.clear()
             await advanced.wait()
 
@@ -79,6 +79,7 @@ async def listen(
         else:
             floor = min(cfg.clause_pause_ms, duration_ms * 3 // 2)
         floor = min(floor, cfg.max_silence_ms)
+        limit = math.ceil(cfg.max_silence_ms / FRAME_MS)
         # ASR can start as soon as we have a plausible boundary. A transcript is
         # speculative until the current silence is confirmed.
         async with asyncio.TaskGroup() as jobs:
@@ -99,15 +100,15 @@ async def listen(
                 metric("turn_inference_ms", (time.monotonic() - started) * 1000)
                 end = probability(vote.get("eot"))
                 if due:
-                    # Fast cached results must still allow the next two VAD
-                    # frames to revoke a retry. Inference counts toward the wait.
-                    await hold_pause((last + RESUME_FRAMES) * FRAME_MS)
-                if end >= cfg.end_threshold or silence * FRAME_MS >= cfg.max_silence_ms:
+                    # Give resumed speech two frames to revoke a fast retry,
+                    # without requiring audio beyond the silence limit.
+                    await hold_until(min(last + RESUME_FRAMES, limit))
+                if end >= cfg.end_threshold or silence >= limit:
                     break
-                due = next_probe(last, floor)
+                due = next_probe(last, floor, limit)
             text = await transcript
         if text and ticket == revision:
-            await hold_pause(floor)
+            await hold_until(math.ceil(floor / FRAME_MS))
         if ticket == revision:
             candidate = None
             metric("speech_voiced_ms", duration_ms)

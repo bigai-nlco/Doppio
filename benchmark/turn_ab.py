@@ -213,6 +213,7 @@ async def decide(pause, origin, threshold, predict, cfg, calls, *, reference=Fal
     stop = min(pause.resume, origin + CAP_MS)
     floor = cfg.opening_pause_ms if pause.start - origin <= 1400 else cfg.clause_pause_ms
     floor = min(floor, cfg.max_silence_ms)
+    limit = math.ceil(cfg.max_silence_ms / FRAME_MS)
     retry = False
     while at < stop:
         start = time.perf_counter_ns()
@@ -223,7 +224,8 @@ async def decide(pause, origin, threshold, predict, cfg, calls, *, reference=Fal
         calls.append(Call(at, round(inference, 4), round(wall, 4)))
         ready = at + wall
         if retry and not reference:
-            ready = max(ready, at + RESUME_FRAMES * FRAME_MS)
+            guard = min(at + RESUME_FRAMES * FRAME_MS, pause.start + limit * FRAME_MS)
+            ready = max(ready, guard)
         if ready >= stop:
             return None
         if end >= threshold or int(ready // FRAME_MS) * FRAME_MS - pause.start >= cfg.max_silence_ms:
@@ -234,7 +236,7 @@ async def decide(pause, origin, threshold, predict, cfg, calls, *, reference=Fal
         # Keep the reference on its original fixed cadence.
         retry = True
         last = (at - pause.start) // FRAME_MS
-        due = last + 5 if reference else next_probe(last, floor)
+        due = last + 5 if reference else next_probe(last, floor, limit)
         at = max(pause.start + due * FRAME_MS, int(ready // FRAME_MS) * FRAME_MS)
     return None
 

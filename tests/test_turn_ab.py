@@ -75,6 +75,35 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         decision, _ = await self.simulate(gap, [0.1, 0.2, 0.9], ms=85)
         self.assertEqual(decision, Decision(2389, "eot"))
 
+    async def test_last_retry_uses_the_silence_limit_and_still_loses_to_resumption(self):
+        self.cfg.silence_ms = 200
+        # The first complete frame after 1,300 ms arrives at 1,312 ms.
+        decision, calls = await self.simulate(Pause(1600, 3200), 0.1, ms=50)
+        self.assertEqual(calls[-1], 2912)
+        self.assertEqual(decision, Decision(2962, "timeout"))
+        decision, _ = await self.simulate(Pause(1600, 2944), 0.1, ms=50)
+        self.assertIsNone(decision)
+
+    async def test_retry_guard_ends_at_the_configured_maximum(self):
+        self.cfg.silence_ms = 200
+        self.cfg.max_silence_ms = 704
+        decision, calls = await self.simulate(Pause(960, 1696), 0.1, ms=10)
+        self.assertEqual(calls[-1], 1664)
+        self.assertEqual(decision, Decision(1674, "timeout"))
+        # A retry starting one frame before the limit needs only that frame.
+        self.cfg.max_silence_ms = 576
+        decision, calls = await self.simulate(Pause(960, 1568), 0.1, ms=10)
+        self.assertEqual(calls[-1], 1504)
+        self.assertEqual(decision, Decision(1536, "timeout"))
+
+    async def test_last_retry_can_finish_before_the_length_guard(self):
+        self.cfg.silence_ms = 200
+        gap = Pause(738 * 32, CAP_MS + 512)
+        decision, _ = await self.simulate(gap, 0.1, ms=50)
+        self.assertEqual(decision, Decision(24978, "timeout"))
+        decision, _ = await self.simulate(gap, 0.1, ms=96)
+        self.assertIsNone(decision)
+
     def test_unverified_input_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             file = Path(directory) / "unexpected"
