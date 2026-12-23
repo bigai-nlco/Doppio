@@ -13,11 +13,19 @@ from .providers.gateway import Models
 
 async def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["serve", "doctor"], default="serve", nargs="?")
+    parser.add_argument(
+        "command", choices=["serve", "doctor", "model-settings"], default="serve", nargs="?"
+    )
     parser.add_argument(
         "--live", action="store_true", help="Send small live model probes (may incur charges)"
     )
     args = parser.parse_args()
+    if args.command == "model-settings":
+        from .adapters.model_settings import model_settings
+
+        for response in model_settings():
+            write(response)
+        return 0
     try:
         config = load()
     except Exception as exc:

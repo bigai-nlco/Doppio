@@ -56,7 +56,7 @@ import SwiftUI
   @Published var ready = false
   private enum StartupInput { case submit, microphone }
   @Published private var startupInput: StartupInput?
-  private var awaitingService = true
+  private(set) var awaitingService = true
   @Published private(set) var automaticStartPending = false
   private var mutedTurn: Int?
   var waitingForStart: Bool { startupInput != nil }
@@ -96,7 +96,7 @@ import SwiftUI
   private let readDesktopAccess: () -> DesktopAccess
   private var showingMissingAccess = false
   private let defaults: UserDefaults
-  let bridge = Bridge()
+  private(set) var bridge: Bridge
   private let audio: Audio
   private let capture: Capture
   private var targeting: Task<Void, Never>?
@@ -116,8 +116,10 @@ import SwiftUI
   init(
     defaults: UserDefaults = .standard,
     readDesktopAccess: @escaping () -> DesktopAccess = DesktopAccess.current,
-    capture: Capture = Capture(), activity: ActivityMonitoring? = nil, audio: Audio = Audio()
+    capture: Capture = Capture(), activity: ActivityMonitoring? = nil, audio: Audio = Audio(),
+    bridge: Bridge = Bridge()
   ) {
+    self.bridge = bridge
     self.audio = audio
     self.capture = capture
     self.activity = activity ?? ActivityMonitor()
@@ -245,9 +247,12 @@ import SwiftUI
         self.pause("Sensor backpressure")
       }
     }
-    bridge.onMessage = { [weak self] in self?.receive($0) }
-    bridge.onExit = { [weak self] in
-      guard let self else { return }
+    bridge.onMessage = { [weak self, weak bridge] message in
+      guard let self, self.bridge === bridge else { return }
+      self.receive(message)
+    }
+    bridge.onExit = { [weak self, weak bridge] in
+      guard let self, self.bridge === bridge else { return }
       self.awaitingService = false
       self.ready = false
       self.pause("Backend offline. Check config and relaunch.")
@@ -268,6 +273,19 @@ import SwiftUI
       startupInput = nil
       status = "Run make setup in the project folder."
     }
+  }
+
+  /// Never carry a task, microphone grant or queued input across a provider change.
+  func reloadModels() {
+    pause()
+    bridge.stop()
+    bridge = bridge.replacement()
+    awaitingService = true
+    ready = false
+    endpoints = [:]
+    missing = []
+    latency = ""
+    connect()
   }
 
   func monitor() {
@@ -394,8 +412,10 @@ import SwiftUI
   func start(microphone: Bool = false, closePreferences: Bool = true) {
     automaticStartPending = false
     guard ready, !active, checkDesktopAccess() else { return }
-    if missing.contains("reasoning") || missing.contains("decision") {
-      status = "Add keys in credentials.yaml and relaunch"
+    if missing.contains("reasoning") || missing.contains("decision")
+      || (microphone && missing.contains("asr"))
+    {
+      status = "Add keys in Settings → Models"
       openSettings(.models)
       return
     }

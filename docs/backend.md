@@ -4,12 +4,14 @@
 
 `python -m doppio` owns the process boundary. The entry point validates [configuration](models.md) once. It creates a [Models](../doppio/providers/gateway.py) instance in an async context, starts service diagnostics or a private stdio loop, then releases the role-specific connectors and detector worker on exit. `AsyncExitStack` also unwinds partial startup. The launcher passes no endpoint secrets in protocol commands.
 
-[Session](../doppio/runtime.py) assembles a [SessionController](../doppio/services/session.py) from the provider gateway, a Qwen speech implementation, a message sink and a numeric metrics sink. Controller state is confined to a single asyncio event loop. A fresh immutable [Settings](../doppio/domain/context.py) is created at the start of each epoch. A turn receives a frozen [Work](../doppio/core/workflows/context.py) context with access to the policy, desktop, presenter and session conversation. Only the transport layer needs credentials.
+The native model editor runs the same executable in offline [`model-settings` mode](../doppio/adapters/model_settings.py) with separate pipes that close when the Models pane disappears. It reads a single role or applies a revision-checked patch to the private YAML. Secret values stay out of responses, process arguments and the session protocol. After a save the Mac revokes the old session and starts a fresh helper without resuming capture.
+
+[Session](../doppio/runtime.py) assembles a [SessionController](../doppio/services/session.py) from the provider gateway, the configured speech adapters, a message sink and a numeric metrics sink. Controller state is confined to a single asyncio event loop. A fresh immutable [Settings](../doppio/domain/context.py) is created at the start of each epoch. A turn receives a frozen [Work](../doppio/core/workflows/context.py) context with access to the policy, desktop, presenter and session conversation. Only the transport layer needs credentials.
 
 | Contract | Implemented by | Consumer |
 |---|---|---|
 | `Reasoning`, `Decisions`, `Policy` | Responses and Choice adapters composed by Models | Plan loop, intent classification, visual selection, guest policy |
-| `Voice` | QwenVoice | Recognition and playback services |
+| `Voice` | [ConfiguredVoice](../doppio/speech.py) selects Qwen3 or ElevenLabs independently for ASR and TTS | Recognition and playback services |
 | `TurnDetector` | Detector process client | Batch speech segmentation |
 | `Desktop` | NativeDesktop | Direct controls, ordinary planning and delegated workflows |
 | `Presenter` | SessionController | Replies, retained overlays and ownership checks |

@@ -2,6 +2,7 @@
 
 import ipaddress
 import os
+import re
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -45,7 +46,10 @@ class Endpoint(Strict):
             raise ValueError("Never send keys over plaintext LAN HTTP")
         if self.needs_key and not self.key:
             raise ValueError(f"Missing credentials for {self.model}")
-        return {"Authorization": f"Bearer {self.key}"} if self.key else {}
+        return self.auth_headers(self.key) if self.key else {}
+
+    def auth_headers(self, key: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {key}"}
 
     def url(self, path: str) -> str:
         base = self.base_url.rstrip("/")
@@ -82,9 +86,14 @@ class Decider(Endpoint):
 
 
 class Speech(Endpoint):
-    wire: Literal["vllm", "dashscope", "batch"] = "vllm"
+    wire: Literal["vllm", "dashscope", "batch", "elevenlabs"] = "vllm"
     allow_private_http: bool = False
     transport: Literal["aiohttp", "system"] = "aiohttp"
+
+    def auth_headers(self, key: str) -> dict[str, str]:
+        if self.wire == "elevenlabs":
+            return {"xi-api-key": key}
+        return super().auth_headers(key)
 
     @model_validator(mode="after")
     def validate_transport(self):
@@ -154,6 +163,14 @@ class Synthesis(Speech):
     seed: int | None = Field(default=None, ge=0, le=2147483647)
     mandarin_reference: VoiceReference | None = None
 
+    @model_validator(mode="after")
+    def validate_voice(self):
+        if self.wire == "elevenlabs" and (
+            "voice" not in self.model_fields_set or not re.fullmatch(r"[A-Za-z0-9_-]+", self.voice)
+        ):
+            raise ValueError("Enter an ElevenLabs voice ID")
+        return self
+
 
 class Runtime(Strict):
     metrics_path: str = Field(default="", pattern=r"^$|^.+[.]jsonl$")
@@ -201,6 +218,10 @@ def config_path() -> Path:
 
 def load() -> Config:
     cfg = Config.model_validate(yaml.safe_load(config_path().read_text(encoding="utf8")))
+    return resolve_keys(cfg)
+
+
+def resolve_keys(cfg: Config) -> Config:
     # Never source a shell file, expand expressions, or export credentials to child processes.
     path = Path(os.getenv("DOPPIO_ENV", ".env")).expanduser()
     if path.is_file():

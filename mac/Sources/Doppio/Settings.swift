@@ -210,7 +210,9 @@ struct SettingsDashboard: View {
         ForEach(SettingsTab.allCases) { tab in
           HStack(spacing: 10) {
             tab.icon
-            Text(tab.rawValue).foregroundStyle(.primary)
+            Text(tab.rawValue)
+              .foregroundStyle(
+                tab == selected ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
           }.padding(.vertical, 5).tag(tab)
         }
       }
@@ -366,6 +368,7 @@ struct SettingsDashboard: View {
   }
 
   @ViewBuilder private var models: some View {
+    ModelServices(model: model)
     SettingsGroup("Behavior") {
       HStack {
         Text("Model speed")
@@ -380,32 +383,6 @@ struct SettingsDashboard: View {
       Divider()
       TextField("Custom instructions", text: $model.instructions, axis: .vertical)
         .textFieldStyle(.plain).lineLimit(2...6).padding(.vertical, 12)
-    }
-    SettingsGroup("Model services") {
-      ForEach(["reasoning", "decision", "asr", "tts"], id: \.self) { role in
-        if role != "reasoning" { Divider() }
-        VStack(alignment: .leading, spacing: 3) {
-          HStack {
-            Text(
-              ["asr": "Speech recognition", "tts": "Speech synthesis"][role] ?? role.capitalized
-            )
-            .fontWeight(.medium)
-            if model.missing.contains(role) {
-              Label("Key needed", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            }
-          }
-          Text(model.endpoints[role] ?? "Offline").foregroundStyle(.secondary)
-            .textSelection(.enabled).privacySensitive()
-        }.padding(.vertical, 10)
-      }
-      Divider()
-      HStack {
-        Text("Relaunch Doppio after editing the configuration.").foregroundStyle(.secondary)
-        Spacer()
-        Button("Config…") {
-          NSWorkspace.shared.activateFileViewerSelecting([model.bridge.configURL])
-        }
-      }.padding(.vertical, 12)
     }
     if model.active && !model.latency.isEmpty { Text(model.latency).foregroundStyle(.secondary) }
   }

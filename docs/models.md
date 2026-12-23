@@ -8,7 +8,17 @@
 | Installed standalone app | `~/Library/Application Support/Doppio/credentials.yaml` | `.env` in the same Application Support folder |
 | Explicit overrides | `DOPPIO_CONFIG` | `DOPPIO_ENV` |
 
-After initial permission setup the standalone app creates the directory and a blank private YAML from the packaged template. Development setup preserves existing configuration. The active path is available from **Settings → Models → Config…**. Restart the app after edits. A Finder launch does not normally inherit exports from an interactive shell, so use files for that workflow.
+After initial permission setup the standalone app creates the directory and a private YAML from the packaged template. Development setup preserves existing configuration. A Finder launch does not normally inherit exports from an interactive shell, so use files for that workflow.
+
+## Settings → Models
+
+Choose **Edit…** beside Reasoning, Decision, Speech recognition (ASR) or Speech synthesis (TTS). Enter the model ID and API base URL. Each speech provider has its own editable defaults. You can use a different provider for each role. The decision service has an image opt-in. The reasoning effort applies when **Model speed** is set to **From config**.
+
+Choose **Enter API key** to save a key in plaintext in the private YAML, **Environment variable** to reference a name in the process environment or `.env`, or **No key** for an unauthenticated local service. **Keep saved API key** leaves the existing secret in place without displaying it. Changing the address or provider clears the credential choice. Enter the intended credentials for the new service. Saving replaces the previous settings for that role.
+
+**Save & Apply** validates the file offline, ends the current session and reloads the model service. Doppio stays paused. Resume or submit a new request when ready. Use the microphone button to opt back into speech. A missing environment key appears as **Key needed**. A successful save does not check provider access, model availability or the voice ID against a live account.
+
+Use **Config…** to reveal the active file for advanced options, including local-only policy, batch turn detection and voice references. If the file changed while editing, reopen the editor. Review authorized references in the file before switching their batch server. Relaunch after manual file edits.
 
 Each endpoint takes `model`, `base_url`, an optional `api_key` and optional `key_env`. The first nonempty value wins in this order: inline key, process variable, matching entry from the dotenv file. Use one literal `NAME=value` per line. Shell execution and interpolation are disabled. Keep private files readable only by the account running Doppio. Both files are ignored by Git. The release audit checks filenames and archive integrity. Do not add secrets to the examples or source.
 
@@ -33,7 +43,7 @@ reasoning:
   effort: low
 ```
 
-The session speed setting can override effort with none, low or medium. High remains available via YAML. The default low setting balances a short plan with deliberation. [LiteLLM Responses support](https://docs.litellm.ai/docs/response_api_native_passthrough) depends on the gateway's upstream configuration.
+The session speed setting can override effort with none, low or medium. The reasoning editor and YAML also offer high. The default low setting balances a short plan with deliberation. [LiteLLM Responses support](https://docs.litellm.ai/docs/response_api_native_passthrough) depends on the gateway's upstream configuration.
 
 ## Decisions
 
@@ -66,9 +76,20 @@ With images off, Terra still sees approved screen evidence. GS1 receives a textu
 
 ## Speech
 
-The public template starts with streaming ASR and TTS. For request-based Qwen services, replace both mappings with the commented batch examples. Set each base URL through `/v1`. The client appends the endpoint paths. Configure [speaker presets or reference audio](voice.md) and install [Silero VAD and DoppioTurn](turns.md). Batch HTTP uses `transport: aiohttp` by default. The optional `transport: system` is restricted to keyless local HTTP.
+The public template starts with streaming ASR and TTS. For a request-based Qwen service, select **Qwen3 · Batch** for that role or use the commented batch example. Set its base URL through `/v1`. The client appends the endpoint path. Batch TTS uses [speaker presets or reference audio](voice.md). Batch ASR requires [Silero VAD and DoppioTurn](turns.md). Batch HTTP uses `transport: aiohttp` by default. The optional `transport: system` is restricted to keyless local HTTP.
 
 ### Alternative streaming APIs
+
+#### ElevenLabs
+
+Choose **ElevenLabs** in either speech editor. Use an ElevenLabs voice ID for TTS. The equivalent [template](../config/credentials.example.yaml) example uses the same environment variable for both roles. Separate keys also work.
+
+- [Scribe Realtime](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) uses `wire: elevenlabs`, a WSS base and a realtime model such as `scribe_v2_realtime`. The local energy threshold starts each WebSocket utterance with pre-roll. Doppio sends 16 kHz mono PCM16 and commits after the configured silence or 25 seconds. Only the committed transcript submits a request. Set `language` to `auto` or a supported language code.
+- [Stream speech](https://elevenlabs.io/docs/api-reference/text-to-speech/stream) uses an HTTPS base, a speech model such as `eleven_multilingual_v2` and a single `voice` ID. Doppio requests `pcm_24000` and plays it as it arrives. Qwen speaker overrides, seeds and reference audio are never sent to this API.
+
+The client sends the key in the `xi-api-key` header. Both services use a base ending in `/v1`. Neither requires the local batch worker. Check your provider's retention settings before sharing audio or text.
+
+#### Qwen3 streaming APIs
 
 The defaults use user-managed [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) and [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) API servers. No inference development is needed on the Mac.
 
@@ -90,6 +111,6 @@ tts:
 
 - [vLLM Realtime](https://docs.vllm.ai/en/latest/serving/online_serving/speech_to_text/) receives `/realtime` WebSocket messages, initial session setup, start commit, 16 kHz PCM16 mono appends and a final commit. The controller keeps roughly 150 ms of pre-roll and closes an utterance after configured silence or 25 seconds. Validate the installed server's handling of consecutive utterances.
 - [vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/latest/user_guide/examples/online_serving/text_to_speech/) receives `POST /audio/speech` with streaming raw PCM enabled. Expect 24 kHz mono signed little-endian 16-bit samples. WAV or compressed responses require a provider-side format change.
-- For DashScope, use `wire: dashscope` on each speech role and its regional WSS base ending in `/api-ws/v1`. Use `qwen3-asr-flash-realtime` and `qwen3-tts-flash-realtime` with an available voice such as Cherry and the matching region's keys. The [ASR events](https://www.alibabacloud.com/help/en/model-studio/qwen-asr-realtime-server-events) distinguish provisional text and committed transcripts. The [TTS client events](https://www.alibabacloud.com/help/en/model-studio/qwen-tts-realtime-client-events) support explicitly committed text.
+- For DashScope, use `wire: dashscope` on the desired speech role and its regional WSS base ending in `/api-ws/v1`. Use `qwen3-asr-flash-realtime` or `qwen3-tts-flash-realtime` with an available voice such as Cherry and the matching region's keys. [ASR session settings](https://www.alibabacloud.com/help/en/model-studio/qwen-asr-realtime-client-events) accept a language code or automatic detection. The client enforces the 200 ms minimum server silence interval without changing local batch tuning. The [TTS session](https://www.alibabacloud.com/help/en/model-studio/qwen-tts-realtime-client-events) uses the selected language and explicitly committed text.
 
 Remote services normally require TLS and a key. HTTP and WS are accepted on literal loopback addresses and localhost. Only speech with `wire: batch` accepts `allow_private_http: true` for unauthenticated HTTP on literal RFC 1918 IPv4 addresses. The client rejects credentials over that connection. Prefer TLS or a local authenticated tunnel. `local_only: true` rejects all non-loopback model destinations, including the default hosted providers. This setting covers model APIs. Websites opened by the user or an approved action have separate networking.

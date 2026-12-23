@@ -1,4 +1,4 @@
-"""Qwen3 via streaming APIs. 16 kHz mono PCM16 in, 24 kHz mono PCM16 out."""
+"""Qwen3 streaming APIs and shared PCM transport. 16 kHz mono PCM16 in, 24 kHz mono PCM16 out."""
 
 import asyncio
 import base64
@@ -52,66 +52,106 @@ async def socket(http, cfg, session):
         yield ws
 
 
-async def synthesize(http, cfg, text):
+async def dashscope_speech(http, cfg, text):
     async with asyncio.timeout(45):
-        if cfg.wire == "dashscope":
-            session = {
-                "voice": cfg.voice,
-                "mode": "commit",
-                "response_format": "pcm",
-                "sample_rate": 24000,
-            }
-            async with socket(http, cfg, session) as ws:
-                await send(ws, "input_text_buffer.append", text=text)
-                await send(ws, "input_text_buffer.commit")
-                while True:
-                    msg = await packet(ws)
-                    if msg["type"] == "response.audio.delta":
-                        yield base64.b64decode(msg["delta"], validate=True)
-                    elif msg["type"] == "response.audio.done":
-                        return
-        body = {
-            "model": cfg.model,
+        session = {
             "voice": cfg.voice,
-            "input": text,
-            "stream": True,
-            "stream_format": "audio",
+            "mode": "commit",
+            "language_type": "Auto" if cfg.language == "auto" else cfg.language,
             "response_format": "pcm",
+            "sample_rate": 24000,
         }
-        async with http.post(
-            cfg.url("audio/speech"), headers=cfg.headers(), json=body, allow_redirects=False
-        ) as resp:
-            checked(resp)
-            if resp.content_type not in (
-                "application/octet-stream",
-                "audio/pcm",
-                "audio/raw",
-                "audio/L16",
-                "audio/l16",
-            ):
-                raise Rejected("Expected raw PCM")
-            carry = b""
-            async for chunk in resp.content.iter_chunked(3840):
-                pcm = carry + chunk
-                n = len(pcm) & ~1
-                carry = pcm[n:]
-                if n:
-                    yield pcm[:n]
-            if carry:
-                raise Rejected("Truncated PCM")
+        async with socket(http, cfg, session) as ws:
+            await send(ws, "input_text_buffer.append", text=text)
+            await send(ws, "input_text_buffer.commit")
+            while True:
+                msg = await packet(ws)
+                if msg["type"] == "response.audio.delta":
+                    yield base64.b64decode(msg["delta"], validate=True)
+                elif msg["type"] == "response.audio.done":
+                    return
+
+
+async def stream_pcm(http, cfg, path, body, *, params=None):
+    async with (
+        asyncio.timeout(45),
+        http.post(
+            cfg.url(path), headers=cfg.headers(), json=body, params=params, allow_redirects=False
+        ) as resp,
+    ):
+        checked(resp)
+        if resp.content_type not in (
+            "application/octet-stream",
+            "audio/pcm",
+            "audio/raw",
+            "audio/L16",
+            "audio/l16",
+        ):
+            raise Rejected("Expected raw PCM")
+        carry = b""
+        async for chunk in resp.content.iter_chunked(3840):
+            pcm = carry + chunk
+            n = len(pcm) & ~1
+            carry = pcm[n:]
+            if n:
+                yield pcm[:n]
+        if carry:
+            raise Rejected("Truncated PCM")
+
+
+def synthesize(http, cfg, text):
+    if cfg.wire == "dashscope":
+        return dashscope_speech(http, cfg, text)
+    body = {
+        "model": cfg.model,
+        "voice": cfg.voice,
+        "input": text,
+        "stream": True,
+        "stream_format": "audio",
+        "response_format": "pcm",
+    }
+    return stream_pcm(http, cfg, "audio/speech", body)
 
 
 def asr_session(cfg):
     return {
         "input_audio_format": "pcm",
         "sample_rate": 16000,
-        "input_audio_transcription": {},
+        "input_audio_transcription": {} if cfg.language == "auto" else {"language": cfg.language},
         "turn_detection": {
             "type": "server_vad",
             "threshold": 0.0,
-            "silence_duration_ms": cfg.silence_ms,
+            # A local batch pause can be shorter than the DashScope VAD minimum.
+            "silence_duration_ms": max(200, cfg.silence_ms),
         },
     }
+
+
+async def utterance_chunks(cfg, queue, emit):
+    """Gate manual-commit streams locally, retaining the onset and bounding each utterance."""
+    pre = deque()
+    buffered = silence = total = 0
+    while True:
+        raw = await queue.get()
+        loud = energy(raw) >= cfg.rms
+        first = total == 0
+        if first:
+            pre.append(raw)
+            buffered += len(raw)
+            while len(pre) > 1 and buffered - len(pre[0]) >= 4800:
+                buffered -= len(pre.popleft())
+            if not loud:
+                continue
+            emit("start", "")
+            raw = b"".join(pre)
+            pre.clear()
+            buffered = 0
+        silence = 0 if loud else silence + len(raw)
+        total += len(raw)
+        final = silence >= cfg.silence_ms * 32 or total >= 32000 * 25
+        yield raw, first, final
+        if final:
+            silence = total = 0
 
 
 async def recognize(http, cfg, queue, emit):
@@ -122,41 +162,21 @@ async def recognize(http, cfg, queue, emit):
         done = asyncio.Event()
 
         async def upload():
-            # Local pre-roll keeps word onset; local VAD never grants authority.
-            pre = deque()
-            buffered = silence = total = 0
-            active = False
-            while True:
-                raw = await queue.get()
-                if dash:
+            if dash:
+                while True:
+                    raw = await queue.get()
                     await send(ws, "input_audio_buffer.append", audio=base64.b64encode(raw).decode())
-                    continue
-                loud = energy(raw) >= cfg.rms
-                if not active:
-                    pre.append(raw)
-                    buffered += len(raw)
-                    while len(pre) > 1 and buffered - len(pre[0]) >= 4800:
-                        buffered -= len(pre.popleft())
-                    if not loud:
-                        continue
-                    active = True
+            async for raw, first, final in utterance_chunks(cfg, queue, emit):
+                if first:
                     done.clear()
-                    emit("start", "")
                     await ws.send_json({"type": "input_audio_buffer.commit", "final": False})
-                    raw = b"".join(pre)
-                    pre.clear()
-                    buffered = 0
                 await ws.send_json(
                     {"type": "input_audio_buffer.append", "audio": base64.b64encode(raw).decode()}
                 )
-                silence = 0 if loud else silence + len(raw)
-                total += len(raw)
-                if silence >= cfg.silence_ms * 32 or total >= 32000 * 25:
+                if final:
                     await ws.send_json({"type": "input_audio_buffer.commit", "final": True})
                     async with asyncio.timeout(6):
                         await done.wait()
-                    active = False
-                    silence = total = 0
 
         async def download():
             partial = ""

@@ -23,7 +23,7 @@ flowchart LR
   IPC <--> Controller[Session controller]
   Controller --> Intent[Utterance and intent]
   Intent <--> VAD[Local detector for batch speech]
-  Intent <--> ASR[Qwen3 ASR]
+  Intent <--> ASR[Qwen3 or ElevenLabs ASR]
   Controller --> Agent[Turn execution]
   Agent <--> Reason[Terra]
   Agent <--> Choice[Jev or GS1]
@@ -33,7 +33,7 @@ flowchart LR
   IPC --> Gate
   Gate --> IPC
   Agent --> Reply[Playback queue]
-  Reply <--> TTS[Qwen3 TTS]
+  Reply <--> TTS[Qwen3 or ElevenLabs TTS]
   Reply --> IPC
   IPC --> Presentation[Overlays, sound and avatar]
 ```
@@ -60,7 +60,7 @@ The [backend development guide](backend.md) covers interface contracts, ownershi
 | Component | Responsibility |
 |---|---|
 | `main.swift`, `Views.swift` | Launch checks, session panel, menus, overlays and visual state |
-| `SettingsWindows.swift`, `Settings.swift`, `Permissions.swift` | Settings dashboard, mandatory setup window and links to macOS privacy controls |
+| `SettingsWindows.swift`, `Settings.swift`, `ModelSettings.swift`, `Permissions.swift` | Settings dashboard, model service editors, mandatory setup window and links to macOS privacy controls |
 | `Companion.swift`, `Bridge.swift`, `ActivityMonitor.swift` | Session lifecycle, task takeover, sensor settings and helper process |
 | `WindowDirectory.swift`, `WindowShare`, `BackgroundControls.swift` | Enumerate eligible surfaces, verify presentation and constrain covered buttons |
 | `Audio.swift`, `Capture.swift`, `Accessibility.swift` | Voice processing, 16 kHz input, 24 kHz playback, window frames and bounded control labels |

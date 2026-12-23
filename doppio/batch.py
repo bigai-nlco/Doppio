@@ -205,9 +205,9 @@ def voice_for_reply(cfg, text):
         and re.search(r"[\u3400-\u9fff]", text)
         and not re.search(r"[\u3040-\u30ff\uac00-\ud7af]", text)
     ):
-        if cfg.mandarin_reference is not None:
+        if cfg.wire == "batch" and cfg.mandarin_reference is not None:
             return cfg.model_copy(update={**cfg.mandarin_reference.model_dump(), "language": "Chinese"})
-        if cfg.mandarin_voice and not cfg.reference_wav:
+        if cfg.mandarin_voice and (cfg.wire != "batch" or not cfg.reference_wav):
             return cfg.model_copy(update={"voice": cfg.mandarin_voice, "language": "Chinese"})
     return cfg
 

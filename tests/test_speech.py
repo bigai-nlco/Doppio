@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from doppio.config import Recognition, Synthesis
-from doppio.speech import recognize, synthesize
+from doppio.speech import asr_session, recognize, synthesize
 
 
 class Socket:
@@ -41,6 +41,39 @@ class Socket:
 
 
 class TestSpeech(unittest.IsolatedAsyncioTestCase):
+    async def test_dashscope_language_and_local_batch_settings(self):
+        base = "ws://127.0.0.1/api-ws/v1"
+        asr = Recognition(model="asr", base_url=base, wire="dashscope", language="zh", silence_ms=128)
+        session = asr_session(asr)
+        self.assertEqual(session["input_audio_transcription"], {"language": "zh"})
+        self.assertEqual(session["turn_detection"]["silence_duration_ms"], 200)
+        self.assertEqual(asr.silence_ms, 128)
+        self.assertEqual(
+            asr_session(asr.model_copy(update={"language": "auto"}))["input_audio_transcription"], {}
+        )
+        tts = Synthesis(
+            model="tts",
+            base_url=base,
+            wire="dashscope",
+            language="Chinese",
+            voice="Primary",
+            mandarin_voice="Secondary",
+            reference_wav="unused.wav",
+            mandarin_reference={"reference_wav": "unused.wav", "reference_text": "private"},
+        )
+        http = Socket()
+        self.assertEqual([c async for c in synthesize(http, tts, "你好")], [b"ab"])
+        self.assertEqual(
+            http.sent[0]["session"],
+            {
+                "voice": "Secondary",
+                "language_type": "Chinese",
+                "mode": "commit",
+                "response_format": "pcm",
+                "sample_rate": 24000,
+            },
+        )
+
     async def test_qwen_vllm_cycle(self):
         http = Socket()
         cfg = Recognition(base_url="ws://127.0.0.1:8001/v1", model="Qwen/Qwen3-ASR-1.7B")
