@@ -45,7 +45,7 @@
     layer=owned(doc.layers);
     group=layer && layer.visible && owned(layer.groupItems);
     if(!group || group.hidden || !intact(group)) return "ERROR Clock changed or ambiguous. Inspect the artwork.";
-    if(mode==="style") old=group;
+    if(mode==="style") { old=group; group=null; }
   }
   var bounds, cx, cy, r;
   function pt(a,d) { a*=Math.PI/180; return [cx+r*d*Math.sin(a),cy+r*d*Math.cos(a)]; }
@@ -80,7 +80,7 @@
     }
   }
   try {
-    if(mode==="create" || old) group=layer.groupItems.add();
+    if(mode!=="tick") group=layer.groupItems.add();
     bounds=doc.artboards[0].artboardRect;
     cx=(bounds[0]+bounds[2])/2; cy=(bounds[1]+bounds[3])/2;
     r=Math.min(bounds[2]-bounds[0],bounds[1]-bounds[3])*0.45;
