@@ -7,12 +7,22 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 
 from ..config import Recognition
-from ..core.ports import Metric, ShortTurn, Transcript, TurnDetector
-from ..domain.decisions import Rejected
+from ..core.ports import Metric, Transcript, TurnDetector
+from ..domain.decisions import AudioStalled, Rejected
 
 BLOCK = 1024  # 512 mono samples at 16 kHz
 MAX_UTTERANCE = 32_000 * 25
-SHORT_TURN_MS = 448
+AUDIO_GAP_TIMEOUT_S = 2.0
+FRAME_MS = 32
+RECHECK_FRAMES = 5  # 160 ms keeps the 40 ms encoder strides aligned.
+RESUME_FRAMES = 2
+
+
+def next_probe(last: int, floor_ms: int, limit: int) -> int:
+    """Skip redundant retries, but always score by the last required quiet frame."""
+    latest = floor_ms // FRAME_MS - RESUME_FRAMES
+    intervals = max(1, (latest - last) // RECHECK_FRAMES)
+    return min(last + intervals * RECHECK_FRAMES, limit)
 
 
 def probability(value):
@@ -28,8 +38,6 @@ async def listen(
     detector: TurnDetector,
     transcribe: Callable[[bytes], Awaitable[str]],
     metric: Metric,
-    *,
-    short_turn: ShortTurn | None = None,
 ) -> None:
     """Read every 32 ms frame while ASR and turn prediction run concurrently."""
     await detector.open()
@@ -46,32 +54,12 @@ async def listen(
     candidate = None
     opening = True
 
-    def ready_early(text: str, invalid: float) -> bool:
-        # A terse input such as an arrow can look like an unfinished sentence.
-        # Keep the ordinary pause for open-ended commands and uncertain audio.
-        return (
-            short_turn is not None
-            and silence * 32 >= SHORT_TURN_MS
-            and (len(segment) // BLOCK - silence - pre_roll) * 32 <= 1100
-            and invalid < 0.2
-            and bool(text)
-            and short_turn(text)
-        )
-
-    async def hold_pause(minimum_ms: int, text: str, invalid: float):
-        # The microphone and speculative intent continue while we wait. Speech
-        # resumption cancels this task through the normal revision fence.
-        floor = min(minimum_ms, cfg.max_silence_ms)
-        deadline = time.monotonic() + (floor - silence * 32) / 1000
-        while silence * 32 < floor:
-            if ready_early(text, invalid):
-                return
+    async def hold_until(quiet_frames: int):
+        # Only received quiet samples count. Resumption and stalled input
+        # cancel the candidate through the same revision fence.
+        while silence < quiet_frames:
             advanced.clear()
-            try:
-                async with asyncio.timeout_at(deadline):
-                    await advanced.wait()
-            except TimeoutError:
-                return
+            await advanced.wait()
 
     async def provisional(ticket):
         started = time.monotonic()
@@ -83,52 +71,47 @@ async def listen(
 
     async def decide(ticket, boundary):
         nonlocal voiced, silence, candidate, opening
+        # Speech duration stays fixed until resumption cancels this candidate.
+        frames = len(segment) // BLOCK - silence
+        duration_ms = (frames - pre_roll) * FRAME_MS
+        if opening and frames * FRAME_MS <= 1400:
+            floor = cfg.opening_pause_ms
+        else:
+            floor = min(cfg.clause_pause_ms, duration_ms * 3 // 2)
+        floor = min(floor, cfg.max_silence_ms)
+        limit = math.ceil(cfg.max_silence_ms / FRAME_MS)
         # ASR can start as soon as we have a plausible boundary. A transcript is
-        # speculative until the current silence is confirmed by VoxTurn.
+        # speculative until the current silence is confirmed.
         async with asyncio.TaskGroup() as jobs:
             transcript = jobs.create_task(provisional(ticket))
-            last = -1
-            invalid = 1.0
+            due = 0
             while True:
                 if revision != ticket:
                     return
-                if transcript.done() and ready_early(transcript.result(), invalid):
-                    break
-                if silence < last + 5 and last >= 0:
+                if silence < due:
                     advanced.clear()
                     await advanced.wait()
                     continue
                 last = silence
                 started = time.monotonic()
-                vote = await detector.ask("vox", bytes(segment[-8 * 32000 :]))
+                vote = await detector.predict(segment)
                 if ticket != revision:
                     return
                 metric("turn_inference_ms", (time.monotonic() - started) * 1000)
-                invalid = probability(vote["invalid"])
-                end = probability(vote["eot"])
-                if invalid >= 0.7 or end >= cfg.end_threshold or silence * 32 >= cfg.max_silence_ms:
+                end = probability(vote.get("eot"))
+                if due:
+                    # Give resumed speech two frames to revoke a fast retry,
+                    # without requiring audio beyond the silence limit.
+                    await hold_until(min(last + RESUME_FRAMES, limit))
+                if end >= cfg.end_threshold or silence >= limit:
                     break
-            if invalid >= 0.7:
-                metric("speech_invalid", 1)
-                transcript.cancel()
-                text = ""
-            else:
-                text = await transcript
+                due = next_probe(last, floor, limit)
+            text = await transcript
         if text and ticket == revision:
-            # Count from the first positive frame, excluding trailing quiet
-            # and variable pre-roll. A short cancellation or correction can
-            # be just the first clause of the user's replacement instruction.
-            frames = len(segment) // BLOCK - silence
-            if opening and frames * 32 <= 1400:
-                await hold_pause(cfg.opening_pause_ms, text, invalid)
-            else:
-                duration_ms = (frames - pre_roll) * 32
-                await hold_pause(min(cfg.clause_pause_ms, duration_ms * 3 // 2), text, invalid)
+            await hold_until(math.ceil(floor / FRAME_MS))
         if ticket == revision:
-            if text and ready_early(text, invalid):
-                metric("short_turn_ready", 1)
             candidate = None
-            metric("speech_voiced_ms", max(0, len(segment) // BLOCK - pre_roll - silence) * 32)
+            metric("speech_voiced_ms", duration_ms)
             if text:
                 opening = False
             segment.clear()
@@ -138,7 +121,20 @@ async def listen(
 
     async with asyncio.TaskGroup() as jobs:
         while True:
-            tail.extend(await queue.get())
+            # Bound only the wait for the next PCM block during an utterance.
+            # Silent samples count as progress, independent of the VAD score.
+            try:
+                async with asyncio.timeout(AUDIO_GAP_TIMEOUT_S if segment else None):
+                    while len(tail) < BLOCK:
+                        tail.extend(await queue.get())
+            except TimeoutError:
+                if not segment:
+                    # The pending decision completed while we waited for input.
+                    continue
+                revision += 1  # Fence late ASR results before the group cancels the candidate.
+                raise AudioStalled(
+                    "Microphone audio stopped. Check your input device and click the microphone to reconnect."
+                ) from None
             while len(tail) >= BLOCK:
                 raw = bytes(tail[:BLOCK])
                 del tail[:BLOCK]
@@ -170,6 +166,6 @@ async def listen(
                     continue
                 silence += 1
                 advanced.set()
-                if silence * 32 >= cfg.silence_ms and not candidate:
+                if silence * FRAME_MS >= cfg.silence_ms and not candidate:
                     revision += 1
                     candidate = jobs.create_task(decide(revision, last_voice))

@@ -35,6 +35,10 @@ class Frame:
     # First observation in this uninterrupted foreground/background binding.
     # Local metadata only. Switching away and back must retire old evidence.
     surface_seq: int = 0
+    # A failed AX walk cannot prove that a dialog or a second match is absent.
+    controls_incomplete: bool = False
+    # A later successful scan cannot revive a review from before an incomplete walk.
+    incomplete_seq: int = -1
     # The AX scan is local evidence. Never include it in frame logs or model state.
     bindings: tuple[ControlBinding, ...] = field(default=(), repr=False, compare=False)
     # Native window transition, bound to one preceding capture and committed turn.

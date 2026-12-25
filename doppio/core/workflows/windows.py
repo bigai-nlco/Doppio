@@ -145,6 +145,8 @@ class WindowRoute:
                 raise MissingTarget("The task window changed.")
             work.state.task_window = current.target
             return "command"
+        if current.surface_seq > self.frame.seq:
+            raise MissingTarget("The task window changed.")
         if self.choice == "none":
             if current.foreground:
                 return intent

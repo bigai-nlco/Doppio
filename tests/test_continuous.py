@@ -199,10 +199,20 @@ class ContinuousPolicy(unittest.IsolatedAsyncioTestCase):
         context = {"continuous": True, "source": "speech", "current_request": "open the site"}
         for vote, expected in (("inspect", True), ("stop", False)):
             proposal = plan("search", query="a public site")
-            policy.ask.return_value = {"matches": "yes", "safe": "allow", "inspect_results": vote}
+            policy.ask.return_value = {
+                "matches": "yes",
+                "safe": "allow",
+                "web_task": "yes",
+                "inspect_results": vote,
+            }
             await select(policy, proposal, context)
             self.assertEqual(proposal.more, expected)
-        policy.ask.return_value = {"matches": "yes", "safe": "deny", "inspect_results": "inspect"}
+        policy.ask.return_value = {
+            "matches": "yes",
+            "safe": "deny",
+            "web_task": "yes",
+            "inspect_results": "inspect",
+        }
         proposal = plan("search", query="another site")
         with self.assertRaises(Rejected):
             await select(policy, proposal, context)

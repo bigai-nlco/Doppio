@@ -182,9 +182,19 @@ struct Lease {
   private var selectionProof: ExactText?
   private var observedTimeline: (workspace: PremiereWorkspace, frame: Snapshot)?
 
-  func recordTimeline(_ workspace: PremiereWorkspace, frame: Snapshot) {
-    guard frame.foreground, frame.surface == workspace.surface else { return }
+  func recordTimeline(_ workspace: PremiereWorkspace?, frame: Snapshot) {
+    // A later empty or incomplete scan supersedes a workspace even if
+    // the pixels have not changed since the previous observation.
+    observedTimeline = nil
+    guard let workspace, frame.foreground, frame.surface == workspace.surface else { return }
     observedTimeline = (workspace, frame)
+  }
+
+  func timeline(for frame: Snapshot) -> PremiereWorkspace? {
+    guard let observedTimeline, frame.foreground,
+      observedTimeline.frame.surface == frame.surface, observedTimeline.frame.digest == frame.digest
+    else { return nil }
+    return observedTimeline.workspace
   }
   var committedRequest: () -> String = { "" }
   private var insertionOwnership = FieldRevision.Ownership()
@@ -409,11 +419,8 @@ struct Lease {
         var webControl: Control?
         var labels: [String] = []
         var timeline: PremiereWorkspace?
-        if EditorShortcut.supports(data, in: frame.surface.app),
-          let observedTimeline, observedTimeline.frame.surface == frame.surface,
-          observedTimeline.frame.digest == frame.digest
-        {
-          timeline = observedTimeline.workspace
+        if EditorShortcut.supports(data, in: frame.surface.app) {
+          timeline = self.timeline(for: frame)
         }
         if op == "canvas_text" {
           guard msg["routine"] as? Bool == true, !committedRequest().isEmpty, ticket == generation,
@@ -1030,8 +1037,7 @@ struct Lease {
         // and issue one operation only, even if Chrome times out after handling it.
         let start = HostClock.nowNS
         delivery = .unknown
-        guard AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success
-        else { throw Failure("Control activation unconfirmed") }
+        guard item.pressOnce() else { throw Failure("Control activation unconfirmed") }
         return ("Control activated. Check the resulting page.", start)
       }
       guard Accessibility.ownsPoint(item, on: target, passiveChildrenOnly: true),

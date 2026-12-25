@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, Mock, patch
 from pydantic import ValidationError
 
 from doppio.adapters.desktop import NativeDesktop
-from doppio.domain.actions import Plan
+from doppio.core.workflows.outcomes import TurnGoal
+from doppio.domain.actions import Plan, Press
 from doppio.domain.decisions import Rejected, UnverifiedReaction, ViewNotPosted
 from doppio.domain.events import Controls, Receipt
 from doppio.runtime import Session
@@ -70,6 +71,48 @@ class RepaintTests(unittest.IsolatedAsyncioTestCase):
         self.labels(2, BUTTON)
         await asyncio.wait_for(pending, 0.2)
         self.assertEqual(len(self.emitted), 1)
+
+    async def test_incomplete_scan_retires_review_even_if_the_same_button_returns(self):
+        self.desktop.observe(frame(1))
+        self.labels(1, BUTTON)
+        reviewed = self.desktop.frame
+        action = dict(op="press", id=BUTTON["id"])
+        self.desktop.observe(frame(2))
+        pending = asyncio.create_task(self.desktop.dispatch(action, reviewed, routine=True))
+        await asyncio.sleep(0)
+        self.desktop.labels(
+            Controls(event="controls", epoch=1, window=reviewed.window, seq=2, items=[], incomplete=True)
+        )
+        self.assertFalse(self.desktop.frame.bindings)
+        self.desktop.observe(frame(3))
+        self.labels(3, BUTTON)
+        with self.assertRaises(Rejected):
+            await asyncio.wait_for(pending, 0.2)
+        self.assertFalse(self.emitted)
+        await self.desktop.dispatch(action, self.desktop.frame, routine=True)
+        self.assertEqual([e["seq"] for e in self.emitted], [3])
+
+    def test_rebinding_an_outcome_retires_visual_proofs_but_keeps_replay_protection(self):
+        goal = TurnGoal(scope="outcome")
+        self.desktop.observe(frame(1))
+        before = self.desktop.frame
+        goal.issued(Press(op="press", id=BUTTON["id"]), self.desktop, [BUTTON])
+        self.desktop.observe(frame(2))
+        goal.observed(before, self.desktop.frame, self.desktop)
+        deadline = goal.deadline
+        goal.distinct = COVERED["id"], goal.settled
+        self.desktop.observe(
+            frame(3, A, foreground=False, windows=OTHER_FRONT).model_copy(
+                update=dict(rebound_from=A, binding_turn=1)
+            )
+        )
+        goal.rebind(self.desktop.frame, [dict(COVERED, label=" NEXT ")])
+        self.assertEqual(goal.deadline, deadline)
+        self.assertIsNone(goal.origin)
+        self.assertIsNone(goal.settled)
+        self.assertIsNone(goal.distinct)
+        with self.assertRaises(UnverifiedReaction):
+            goal.check_replay(Press(op="press", id=COVERED["id"]))
 
     async def test_changed_disabled_ambiguous_and_modal_controls_do_not_rebind(self):
         self.desktop.observe(frame(1))
@@ -389,6 +432,30 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.history)
         self.assertEqual(self.models.reason.await_count, 2)
         self.assertIn("changed again", self.emitted("error")[-1]["message"])
+
+    async def test_outcome_repaint_rechecks_only_the_original_button_once(self):
+        proposal = plan("press", id=BUTTON["id"])
+        proposal._goal = "outcome"
+        self.models.reason.return_value = proposal
+        self.send("say", text="Advance one page")
+        await self.drain()
+        for seq in (2, 3):
+            self.assertEqual(len(self.emitted("action")), seq - 1)
+            self.observe(seq, True, BUTTON)
+            self.send(
+                "receipt",
+                id=self.emitted("action")[-1]["id"],
+                result="Input refused",
+                reason="repaint",
+                delivery="none",
+            )
+            await self.drain()
+        self.models.reason.assert_awaited_once()
+        self.assertEqual(
+            [call.args[2] for call in self.models.select.await_args_list], ["image-1", "image-2"]
+        )
+        self.assertEqual([a["seq"] for a in self.emitted("action")], [1, 2])
+        self.assertFalse(self.session.history)
 
     async def test_native_geometry_transition_requires_the_original_window_and_turn(self):
         def reason(*args, **kwargs):

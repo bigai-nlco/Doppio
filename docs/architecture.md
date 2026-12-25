@@ -6,7 +6,7 @@ Doppio is a continuous desktop companion. A task may start in any permitted fore
 
 ## Ownership
 
-The portable Python service has no host input primitive. The Mac controls consent, scope, capture, interruption, presentation and all OS input. The four inference services use explicit API addresses. For request-based Qwen speech the operator can install a separate local Silero and VoxTurn worker. [Turn detection](turns.md) describes that deployment and its licensing boundary.
+The portable Python service has no host input primitive. The Mac controls consent, scope, capture, interruption, presentation and all OS input. The four inference services use explicit API addresses. For request-based Qwen speech the operator can install an isolated CPU worker with Silero VAD for onset and DoppioTurn v1 mini for turn completion. [Turn detection](turns.md) describes that deployment and its licensing boundary.
 
 ```mermaid
 flowchart LR
@@ -23,7 +23,7 @@ flowchart LR
   IPC <--> Controller[Session controller]
   Controller --> Intent[Utterance and intent]
   Intent <--> VAD[Local detector for batch speech]
-  Intent <--> ASR[Qwen3 ASR]
+  Intent <--> ASR[Qwen3 or ElevenLabs ASR]
   Controller --> Agent[Turn execution]
   Agent <--> Reason[Terra]
   Agent <--> Choice[Jev or GS1]
@@ -33,7 +33,7 @@ flowchart LR
   IPC --> Gate
   Gate --> IPC
   Agent --> Reply[Playback queue]
-  Reply <--> TTS[Qwen3 TTS]
+  Reply <--> TTS[Qwen3 or ElevenLabs TTS]
   Reply --> IPC
   IPC --> Presentation[Overlays, sound and avatar]
 ```
@@ -60,7 +60,7 @@ The [backend development guide](backend.md) covers interface contracts, ownershi
 | Component | Responsibility |
 |---|---|
 | `main.swift`, `Views.swift` | Launch checks, session panel, menus, overlays and visual state |
-| `SettingsWindows.swift`, `Settings.swift`, `Permissions.swift` | Settings dashboard, mandatory setup window and links to macOS privacy controls |
+| `SettingsWindows.swift`, `Settings.swift`, `ModelSettings.swift`, `Permissions.swift` | Settings dashboard, model service editors, mandatory setup window and links to macOS privacy controls |
 | `Companion.swift`, `Bridge.swift`, `ActivityMonitor.swift` | Session lifecycle, task takeover, sensor settings and helper process |
 | `WindowDirectory.swift`, `WindowShare`, `BackgroundControls.swift` | Enumerate eligible surfaces, verify presentation and constrain covered buttons |
 | `Audio.swift`, `Capture.swift`, `Accessibility.swift` | Voice processing, 16 kHz input, 24 kHz playback, window frames and bounded control labels |
@@ -74,10 +74,14 @@ A routine candidate carries a private attribute set after validation. The Mac in
 
 ## Latency and cancellation
 
+The [turn goal](../doppio/core/workflows/outcomes.py) separates what would satisfy the user from the method proposed on a particular screen. The controller retains the original view, attempted operations and consumed controls for this turn. A new view can invalidate a decision without erasing the goal. Each proposed input still requires current evidence and the Mac's own checks.
+
+The controller uses native readback for exact selection and style, a change of controls to identify a possible next step, and a read-only comparison for a visual outcome. A transition alone cannot prove success. Doppio can cancel a superseded comparison while the original observation deadline is running. See [paired controller replay](performance.md#paired-controller-replay).
+
 1. ScreenCaptureKit requests up to 20 frames per second. A three-buffer queue feeds a serial encoder. One frame waits for acknowledgement. Newer frames replace pending image data. A repeated image can reference the previous bytes for the same app and window.
 2. Decision, reasoning, recognition and synthesis have independent reusable connection pools. Slow inference does not acquire the desktop gate or stop mic ingestion. Provider operations have their own deadlines.
-3. For request-based recognition, Silero onset cancels active work and speech. While a native question is pending, onset stops playback and reserves the next committed utterance for that question. At a plausible pause ASR and VoxTurn run concurrently. The provisional ASR result can start intent classification immediately. Realtime token deltas use an 85 ms stabilization delay. A matching committed transcript reuses the same decision. Revisions invalidate the candidate. The [desktop gateway](../doppio/providers/desktop.py) asks the configured reasoner to resolve outstanding choices if the decision service abstains, stalls or returns invalid predictions. A resolved choice still needs the usual authorization checks. Cancellation retires both requests.
-4. A live choice can directly select a unique visible control or a retained annotation edit. Other work uses a streamed, validated plan followed by a batched decision and risk check. A reply can start synthesis while a desktop receipt is pending. A subsequent command cancels both paths. Outside an action question, onset revokes outstanding work immediately. The 256 ms audio pre-roll and remaining speech stay with the recognizer. A committed correction starts a new turn with retained document state and references to earlier accepted turns. The controller tags the interrupted request and any uncertain dispatch. Local annotation and simultaneous spoken explanation receive a joint fit and safety review. A simple correction to a single retained mark can use the live decision service directly.
+3. For request-based recognition, Silero onset cancels active work and speech. While a native question is pending, onset stops playback and reserves the next committed utterance for that question. At a plausible pause ASR and DoppioTurn run concurrently. The provisional ASR result can start intent classification immediately. Realtime token deltas use an 85 ms stabilization delay. A matching committed transcript reuses the same decision. Revisions invalidate the candidate. The [desktop gateway](../doppio/providers/desktop.py) asks the configured reasoner to resolve outstanding choices if the decision service abstains, stalls or returns invalid predictions. A resolved choice still needs the usual authorization checks. Cancellation retires both requests.
+4. A live choice can directly select a unique visible control or a retained annotation edit. A small foreground button menu can share one visual choice with independent checks of each target. The [turn loop](../doppio/core/agent.py) consumes only the selected target’s decisions. A verified range can continue to one previously reviewed style after local checks. When a finite choice cannot describe the work, the reasoner proposes a typed plan for fresh review. A reply can start synthesis while a desktop receipt is pending. A subsequent command cancels both paths. Outside an action question, onset revokes outstanding work immediately. The 256 ms audio pre-roll and remaining speech stay with the recognizer. A committed correction starts a new turn with retained document state and references to earlier accepted turns. The controller tags the interrupted request and any uncertain dispatch. Local annotation and simultaneous spoken explanation receive a joint fit and safety review. A simple correction to a single retained mark can use the live decision service directly.
 5. The Mac timestamps captured pixels and the last input event on one host clock. After a successful receipt, the controller checks the latest image and its last distinct change, including changes received before the receipt. It respects the selected pace, bounds the wait and stops on missing evidence. A receipt confirms local dispatch or adapter readback. Only independently verified application state can establish the final effect. See [screen evidence after input](protocol.md#screen-evidence-after-input).
 6. Local stop revokes authority at the Mac before any network round trip. The server invalidates the active turn, cancels outstanding work, and ignores late provider responses and mismatched receipts. A delivered click or Apple event can still complete.
 

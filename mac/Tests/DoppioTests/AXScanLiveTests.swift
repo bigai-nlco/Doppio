@@ -1,0 +1,338 @@
+import AppKit
+import XCTest
+
+@testable import Doppio
+
+final class AXScanLiveTests: XCTestCase {
+  private var deliveries = 0
+  @objc private func changed(_ sender: NSButton) { deliveries += 1 }
+
+  /// Read the native AppKit accessibility tree in this process. Handles
+  /// index local nodes only. No AX server or cross-app rights are involved.
+  @MainActor private final class LocalTree {
+    let target: Surface
+    let root = AXUIElementCreateApplication(91000)
+    var nodes: [CFHashCode: any NSAccessibilityProtocol] = [:]
+
+    init(_ window: NSWindow, group: NSView) {
+      target = Surface(
+        app: "org.doppio.tests.AXFixture", pid: getpid(), id: 1, bounds: window.frame)
+      nodes[CFHash(root)] = group
+    }
+    func scan() -> AXScan {
+      let reader = AXReader(
+        deadline: ProcessInfo.processInfo.systemUptime + 0.25,
+        attributes: { handle, keys in
+          let item = try XCTUnwrap(self.nodes[CFHash(handle)])
+          if keys.contains(kAXRoleAttribute) {
+            var attrs = [String: AnyObject]()
+            attrs[kAXRoleAttribute] = item.accessibilityRole()?.rawValue as NSString?
+            attrs[kAXSubroleAttribute] = item.accessibilitySubrole()?.rawValue as NSString?
+            return attrs
+          }
+          XCTAssertFalse(item is NSSecureTextFieldCell)
+          var frame = item.accessibilityFrame()
+          return [
+            kAXTitleAttribute: (item.accessibilityTitle() ?? "") as NSString,
+            kAXEnabledAttribute: item.isAccessibilityEnabled() as NSNumber,
+            kAXPositionAttribute: AXValueCreate(.cgPoint, &frame.origin)!,
+            kAXSizeAttribute: AXValueCreate(.cgSize, &frame.size)!,
+          ]
+        },
+        children: { handle, count in
+          let item = try XCTUnwrap(self.nodes[CFHash(handle)])
+          return try (item.accessibilityChildren() ?? []).prefix(count).enumerated().map {
+            i, child in
+            let token = AXUIElementCreateApplication(pid_t(91001 + i))
+            self.nodes[CFHash(token)] = try XCTUnwrap(child as? any NSAccessibilityProtocol)
+            return token
+          }
+        })
+      return Accessibility.scanTree(target, root: root, reader: reader)
+    }
+
+  }
+
+  @MainActor func testAppKitTreeAndReadback() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["DOPPIO_AX_FIXTURE"] != nil)
+    _ = NSApplication.shared
+    let rect = NSRect(x: 80, y: 100, width: 630, height: 360)
+    let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let group = try XCTUnwrap(window.contentView)
+    group.setAccessibilityElement(true)
+    group.setAccessibilityRole(.group)
+    func add(_ view: NSView, _ i: Int) {
+      view.frame = NSRect(x: 12 + 150 * (i % 4), y: 310 - 35 * (i / 4), width: 135, height: 30)
+      group.addSubview(view)
+    }
+    let toggle = NSButton(
+      checkboxWithTitle: "Preview", target: self, action: #selector(changed(_:)))
+    add(toggle, 0)
+    add(NSSecureTextField(), 1)
+    for i in 2..<32 { add(NSButton(title: "Item \(i)", target: nil, action: nil), i) }
+    window.orderBack(nil)
+    let tree = LocalTree(window, group: group)
+    var acknowledged = 0
+    for cycle in 1...30 {
+      let full = tree.scan()
+      XCTAssertNil(full.failure)
+      XCTAssertEqual(full.controls.count, 31)
+      let old = try XCTUnwrap(full.controls.first { $0.title == "Preview" })
+      let duplicate = NSButton(checkboxWithTitle: "Preview", target: nil, action: nil)
+      add(duplicate, 32)
+      let partial = tree.scan()
+      XCTAssertEqual(partial.failure, .childLimit)
+      XCTAssertTrue(partial.controls.isEmpty)
+      duplicate.removeFromSuperview()
+      let current = try XCTUnwrap(tree.scan().controls.first { $0.id == old.id })
+      let control = try XCTUnwrap(tree.nodes[CFHash(current.element)])
+      let before = toggle.state
+      // AppKit can return false even after invoking the target. Never
+      // retry a press. Check the callback and actual state independently.
+      if control.accessibilityPerformPress() { acknowledged += 1 }
+      XCTAssertEqual(deliveries, cycle)
+      XCTAssertNotEqual(before, toggle.state)
+      XCTAssertEqual(duplicate.state, .off)
+    }
+    toggle.isEnabled = false
+    XCTAssertEqual(tree.scan().controls.count, 30)
+    print("AX AppKit cycles", deliveries, "acknowledgments", acknowledged)
+  }
+
+  /// Live service and provider. The only action receiver is a disposable
+  /// AppKit button. The generated bitmap never includes the user's desktop.
+  @MainActor func testServiceNominatesFreshButtonAfterOverflow() async throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["DOPPIO_LIVE_TEST"] == "1")
+    _ = NSApplication.shared
+    let window = NSWindow(
+      contentRect: NSRect(x: 40, y: 40, width: 460, height: 220),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let group = try XCTUnwrap(window.contentView)
+    group.setAccessibilityElement(true)
+    group.setAccessibilityRole(.group)
+    let button = NSButton(title: "Preview", target: self, action: #selector(changed(_:)))
+    button.frame = NSRect(x: 120, y: 80, width: 160, height: 40)
+    group.addSubview(button)
+    window.orderBack(nil)
+    let tree = LocalTree(window, group: group)
+    func render() throws -> String {
+      let bitmap = try XCTUnwrap(group.bitmapImageRepForCachingDisplay(in: group.bounds))
+      group.cacheDisplay(in: group.bounds, to: bitmap)
+      return try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [:]))
+        .base64EncodedString()
+    }
+    let bridge = Bridge()
+    var events = [Message]()
+    bridge.onMessage = { message in
+      if ["ready", "idle", "action", "error", "fatal", "question"].contains(
+        message["event"] as? String ?? "")
+      {
+        events.append(message)
+      }
+    }
+    func next(_ name: String) async throws -> Message {
+      let deadline = ProcessInfo.processInfo.systemUptime + 35
+      while events.isEmpty && ProcessInfo.processInfo.systemUptime < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      guard let first = events.first, first["event"] as? String == name else {
+        throw Failure("Unexpected live scan response")
+      }
+      return events.removeFirst()
+    }
+    try bridge.launch()
+    defer { bridge.stop(waitForCleanup: true) }
+    _ = try await next("ready")
+    bridge.send([
+      "event": "control", "epoch": 1, "mode": "start", "control": true,
+      "continuous": true, "pace": "fast", "effort": "none", "apps": ["notes"],
+    ])
+    _ = try await next("idle")
+    func publish(_ seq: Int, _ scan: AXScan, image: String = "") {
+      bridge.send([
+        "event": "frame", "epoch": 1, "seq": seq, "app": tree.target.app,
+        "window": tree.target.identity, "image": image,
+      ])
+      bridge.send(
+        ClientMessage.controls(
+          epoch: 1, window: tree.target.identity, seq: seq,
+          items: scan.controls.map(\.json), incomplete: scan.failure != nil))
+    }
+    let original = try XCTUnwrap(tree.scan().controls.first)
+    publish(1, tree.scan(), image: try render())
+    let overflow = (0..<32).map { _ in NSButton(title: "Preview", target: nil, action: nil) }
+    overflow.forEach { group.addSubview($0) }
+    let partial = tree.scan()
+    XCTAssertEqual(partial.failure, .childLimit)
+    publish(2, partial)
+    overflow.forEach { $0.removeFromSuperview() }
+    button.frame.origin.x += 10
+    let fresh = tree.scan()
+    let current = try XCTUnwrap(fresh.controls.first)
+    XCTAssertNotEqual(original.id, current.id)
+    publish(3, fresh, image: try render())
+    bridge.send(ClientMessage.say(epoch: 1, text: "Press the Preview button once and stop."))
+    let proposal = try await next("action")
+    guard proposal["window"] as? String == tree.target.identity, proposal["seq"] as? Int == 3,
+      let action = proposal["action"] as? Message, action["op"] as? String == "press",
+      action["id"] as? String == current.id,
+      tree.scan().controls.map(\.id) == [current.id],
+      let control = tree.nodes[CFHash(current.element)]
+    else { return XCTFail("Expected only the current fixture button") }
+    _ = control.accessibilityPerformPress()
+    XCTAssertEqual(deliveries, 1)
+  }
+
+  private func trusted(prompt: Bool) -> Bool {
+    #if compiler(>=6.4.4)
+      if #available(macOS 27.3, *) {
+        let options: [String: Any] = [
+          kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt,
+          kAXTrustedCheckOptionTargetBundleIdentifier as String: "org.doppio.tests.AXFixture",
+        ]
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+      }
+    #endif
+    return AXIsProcessTrusted()
+  }
+
+  @MainActor func testDisposableProcess() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    guard let path = environment["DOPPIO_AX_FIXTURE"] else { throw XCTSkip("Run make live-ax") }
+    let url = URL(fileURLWithPath: path)
+    let bundle = "org.doppio.tests.AXFixture"
+    guard Bundle(url: url)?.bundleIdentifier == bundle else { return XCTFail("Unexpected fixture") }
+    // Give the disposable target its own macOS application identity for
+    // per-app Accessibility grants. Never attach to an existing instance.
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = false
+    config.createsNewApplicationInstance = true
+    config.addsToRecentItems = false
+    let fixture = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+    guard fixture.bundleIdentifier == bundle,
+      fixture.bundleURL?.standardizedFileURL == url.standardizedFileURL
+    else { return XCTFail("Unexpected target application") }
+    defer { if !fixture.isTerminated { fixture.terminate() } }
+    try await Task.sleep(for: .seconds(1))
+    XCTAssertFalse(fixture.isTerminated)
+    let prompt = environment["DOPPIO_AX_PROMPT"] != "0"
+    if !trusted(prompt: prompt), prompt {
+      for _ in 0..<90 where !trusted(prompt: false) {
+        try await Task.sleep(for: .milliseconds(500))
+      }
+    }
+    let pid = fixture.processIdentifier
+    let app = AXUIElementCreateApplication(pid)
+    let reader = AXReader.native(pid: pid, deadline: ProcessInfo.processInfo.systemUptime + 2)
+    var raw: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw)
+    if status == .apiDisabled {
+      // Exercise the real batched API even when macOS refuses access.
+      XCTAssertThrowsError(try reader.attributes(app, [kAXRoleAttribute, kAXWindowsAttribute]))
+      throw XCTSkip("AX fixture access unavailable")
+    }
+    XCTAssertEqual(status, .success)
+    let windows = try XCTUnwrap(raw as? [AXUIElement])
+    XCTAssertEqual(windows.count, 3)
+    var cases = [String: (Surface, AXUIElement)]()
+    for window in windows {
+      let info = try reader.attributes(
+        window, [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute])
+      let title = try XCTUnwrap(info[kAXTitleAttribute] as? String)
+      let surface = Surface(
+        app: "org.doppio.tests.AXFixture", pid: pid, id: 1,
+        bounds: try AXReader.bounds(info))
+      let groups = try reader.children(window, 33).filter {
+        Accessibility.attribute($0, kAXIdentifierAttribute) as? String == "fixture"
+      }
+      XCTAssertEqual(groups.count, 1)
+      cases[title] = (surface, try XCTUnwrap(groups.first))
+    }
+    let (full, root) = try XCTUnwrap(cases["Full"])
+    let (overflow, wide) = try XCTUnwrap(cases["Overflow"])
+    let (fields, form) = try XCTUnwrap(cases["Fields"])
+
+    func scan(_ surface: Surface, _ node: AXUIElement, batched: Bool = true) -> AXScan {
+      let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+      let native = AXReader.native(pid: pid, deadline: deadline)
+      // Control for provider, attribute set, limits and traversal order.
+      // Change only the number of attribute names per macOS request.
+      let scalar = AXReader(
+        deadline: deadline,
+        attributes: { item, keys in
+          var attrs = [String: AnyObject]()
+          for key in keys {
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+              throw AXScanFailure.deadline
+            }
+            var raw: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(item, key as CFString, &raw)
+            if status == .noValue || status == .attributeUnsupported { continue }
+            guard status == .success, let raw else { throw AXScanFailure.readFailed }
+            attrs[key] = raw
+          }
+          return attrs
+        }, children: native.children)
+      return Accessibility.scanTree(surface, root: node, reader: batched ? native : scalar)
+    }
+
+    for _ in 0..<30 {
+      let partial = scan(overflow, wide)
+      XCTAssertEqual(partial.failure, .childLimit)
+      XCTAssertTrue(partial.controls.isEmpty)
+      let mixed = scan(fields, form)
+      XCTAssertNil(mixed.failure)
+      XCTAssertEqual(Set(mixed.controls.map(\.role)), ["AXEmptyField", "AXButton"])
+      XCTAssertEqual(Set(mixed.controls.map(\.title)), ["主题", "Item 0"])
+      XCTAssertEqual(mixed.controls.count, 2)
+    }
+    let baseline = scan(full, root)
+    XCTAssertNil(baseline.failure)
+    XCTAssertEqual(baseline.controls.count, 32)
+    let ids = Set(baseline.controls.map(\.id))
+    XCTAssertEqual(ids.count, 32)
+    var samples = [true: [Double](), false: [Double]()]
+    for pair in 0..<100 {
+      for batched in pair.isMultiple(of: 2) ? [false, true] : [true, false] {
+        let start = ProcessInfo.processInfo.systemUptime
+        let result = scan(full, root, batched: batched)
+        let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        guard result.failure == nil, Set(result.controls.map(\.id)) == ids else {
+          XCTFail("Incomplete or inconsistent fixture scan at pair \(pair), batched \(batched)")
+          continue
+        }
+        samples[batched]?.append(ms)
+      }
+    }
+    for batched in [false, true] {
+      let times = try XCTUnwrap(samples[batched]).sorted()
+      print("AX batched", batched, "complete", times.count, "attempted", 100)
+      if times.count == 100 {
+        print("AX warm ms median", (times[49] + times[50]) / 2, "p95", times[94])
+      }
+    }
+    // Operate only the disposable control in our child. A new title and
+    // ID prove a real change. No global event and no retry on an error.
+    let button = try XCTUnwrap(scan(fields, form).controls.first { $0.role == "AXButton" })
+    guard !fixture.isTerminated, fixture.processIdentifier == pid else {
+      return XCTFail("Fixture exited")
+    }
+    XCTAssertTrue(button.pressOnce())
+    var changed = false
+    for _ in 0..<20 {
+      try await Task.sleep(for: .milliseconds(20))
+      let after = scan(fields, form)
+      if after.controls.contains(where: { $0.title == "Updated" && $0.id != button.id }),
+        !after.controls.contains(where: { $0.id == button.id })
+      {
+        changed = true
+        break
+      }
+    }
+    XCTAssertTrue(changed)
+  }
+}

@@ -162,6 +162,18 @@ class ProtocolContract(unittest.TestCase):
 
 
 class ProtocolScenarios(unittest.IsolatedAsyncioTestCase):
+    async def test_incomplete_scan_is_not_an_empty_scan(self):
+        await self.start()
+        full, incomplete, heartbeat, empty = CASES["coverage"]
+        self.session.accept(full)
+        self.assertEqual(self.session.desktop.controls, full["items"])
+        for record in [incomplete, heartbeat, full]:
+            self.session.accept(record)
+            self.assertFalse(self.session.desktop.controls)
+            self.assertTrue(self.session.desktop.frame.controls_incomplete)
+        self.session.accept(empty)
+        self.assertFalse(self.session.desktop.frame.controls_incomplete)
+
     async def test_native_desktop_builds_the_documented_requests(self):
         records = [record async for record in service_records(EXAMPLES)]
         self.assertEqual(records, EXAMPLES["service"])

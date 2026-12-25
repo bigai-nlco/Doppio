@@ -58,12 +58,7 @@ class IntentCache:
             route = WindowRoute.snapshot(
                 self.desktop.frame, self.desktop.windows, self.state.task_window
             )
-            if (
-                self.route_applications
-                and not self.state.clarification
-                and not self.state.delegation
-                and not self.state.visible()
-            ):
+            if self.route_applications and not self.state.delegation and not self.state.visible():
                 direct = DirectChoices.snapshot(
                     text,
                     self.desktop.frame,
@@ -72,6 +67,13 @@ class IntentCache:
                     scope=self.desktop.shortcut_scope,
                     edits=self.state.insertion is None,
                 )
+                if self.state.clarification and direct:
+                    # Only optimize a complete new edit with its own live review.
+                    if not direct.table or not direct.table.passages:
+                        direct = None
+                    else:
+                        direct.apps = {}
+                        direct.button = None
         intent = await interpret(
             self.models,
             self.state,
@@ -102,10 +104,17 @@ class IntentCache:
             return ()
         return (
             self.desktop.windows,
+            self.desktop.image_revision,
+            self.desktop.control_revision,
             self.desktop.shortcut_scope,
             self.desktop.service,
             self.desktop.editor,
-            tuple(tuple(sorted(item.items())) for item in self.desktop.controls),
+            # Choice indices already resolved to local identities. Retain
+            # every property and the window order, not AX traversal order.
+            tuple(
+                tuple(sorted(item.items()))
+                for item in sorted(self.desktop.controls, key=lambda c: c.get("id", ""))
+            ),
         )
 
     def _current_view(self, candidate: Candidate) -> bool:
@@ -114,9 +123,12 @@ class IntentCache:
             return self.desktop.frame is None
         # A game direction carries no predicted point. Its own live board check
         # is still required. All editor/field candidates expire with the image.
+        current = self.desktop.frame
+        if not frame.same_surface(current) or current.surface_seq > frame.seq:
+            return False
         if self.state.delegation == "play":
-            return frame.same_surface(self.desktop.frame)
-        return frame.same_view(self.desktop.frame) and candidate.evidence == self._evidence()
+            return True
+        return frame.same_view(current) and candidate.evidence == self._evidence()
 
     def prepare(self, text: str) -> None:
         if self._current and self._current.text == text and self._current_view(self._current):
@@ -149,6 +161,7 @@ class IntentCache:
             or self.state.clarification
             or not frame
             or not frame.foreground
+            or not self._current_view(current)
             or not current.prediction.done()
             or current.prediction.cancelled()
             or current.prediction.exception() is not None

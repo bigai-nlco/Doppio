@@ -50,13 +50,13 @@ import SwiftUI
   @Published var effort: String { didSet { defaults.set(effort, forKey: "effort") } }
   @Published var keepFocus: Bool { didSet { defaults.set(keepFocus, forKey: "keepFocus") } }
   @Published var instructions: String { didSet { defaults.set(instructions, forKey: "guidance") } }
-  private var axBusy = false
+  private var axRead: Task<ControlScan, Never>?
   private var lastRead = 0.0
   @Published var busy = false
   @Published var ready = false
   private enum StartupInput { case submit, microphone }
   @Published private var startupInput: StartupInput?
-  private var awaitingService = true
+  private(set) var awaitingService = true
   @Published private(set) var automaticStartPending = false
   private var mutedTurn: Int?
   var waitingForStart: Bool { startupInput != nil }
@@ -97,7 +97,7 @@ import SwiftUI
   private let readDesktopAccess: () -> DesktopAccess
   private var showingMissingAccess = false
   private let defaults: UserDefaults
-  let bridge = Bridge()
+  private(set) var bridge: Bridge
   private let audio: Audio
   private let capture: Capture
   private var targeting: Task<Void, Never>?
@@ -120,8 +120,10 @@ import SwiftUI
   init(
     defaults: UserDefaults = .standard,
     readDesktopAccess: @escaping () -> DesktopAccess = DesktopAccess.current,
-    capture: Capture = Capture(), activity: ActivityMonitoring? = nil, audio: Audio = Audio()
+    capture: Capture = Capture(), activity: ActivityMonitoring? = nil, audio: Audio = Audio(),
+    bridge: Bridge = Bridge()
   ) {
+    self.bridge = bridge
     self.audio = audio
     self.capture = capture
     self.activity = activity ?? ActivityMonitor()
@@ -191,6 +193,7 @@ import SwiftUI
     capture.lost = { [weak self] why in self?.pause(why) }
     capture.preserveTask = { [weak self] frame in
       guard let self, self.taskActive, self.targeting == nil else { return nil }
+      self.axRead?.cancel()
       self.gate.rebind(from: frame)
       self.clearWindowMarks()
       self.frameReady = false
@@ -223,33 +226,33 @@ import SwiftUI
           if self.active && self.epoch == session && self.draft == draft { self.submit() }
         }
       }
-      if self.control && !snap.surface.isDesktop && !self.axBusy && snap.time - self.lastRead > 0.3
+      if self.control && !snap.surface.isDesktop && self.axRead == nil
+        && snap.time - self.lastRead > 0.3
       {
         self.lastRead = snap.time
-        self.axBusy = true
         let ticket = self.epoch
         let pixels =
           snap.foreground && self.capture.current?.digest == snap.digest
             && PremiereWorkspace.accepts(snap.surface.app)
           ? self.capture.foregroundImage(snap.surface) : nil
+        let read = Task.detached(priority: .userInitiated) {
+          ControlScan.read(snap, image: pixels)
+        }
+        self.axRead = read
         Task {
-          let observation = await Task.detached(priority: .userInitiated) {
-            ControlScan.read(snap, image: pixels)
-          }.value
-          self.axBusy = false
-          if self.active, self.epoch == ticket, self.capture.snapshots[snap.seq] != nil,
+          let observation = await read.value
+          self.axRead = nil
+          if !read.isCancelled, self.active, self.control, self.share, self.epoch == ticket,
+            self.capture.snapshots[snap.seq] != nil,
             let end = self.capture.published, self.capture.current?.surface == end.surface,
             self.capture.current?.foreground == end.foreground,
-            let message = observation?.message(epoch: ticket, from: snap, through: end),
+            let message = observation.message(epoch: ticket, from: snap, through: end),
             self.capture.current?.digest == end.digest
               || message["service"] == nil && end.digest != snap.digest
           {
-            if message["shortcut_scope"] as? String == "timeline",
-              let timeline = observation?.timeline
-            {
-              self.gate.recordTimeline(timeline, frame: end)
-            }
-            self.capture.recordCaret(snap.digest == end.digest ? observation?.caret : nil, for: end)
+            let unchanged = snap.digest == end.digest
+            self.gate.recordTimeline(unchanged ? observation.timeline : nil, frame: end)
+            self.capture.recordCaret(unchanged ? observation.caret : nil, for: end)
             self.bridge.send(message)
           }
         }
@@ -260,9 +263,12 @@ import SwiftUI
         self.pause("Sensor backpressure")
       }
     }
-    bridge.onMessage = { [weak self] in self?.receive($0) }
-    bridge.onExit = { [weak self] in
-      guard let self else { return }
+    bridge.onMessage = { [weak self, weak bridge] message in
+      guard let self, self.bridge === bridge else { return }
+      self.receive(message)
+    }
+    bridge.onExit = { [weak self, weak bridge] in
+      guard let self, self.bridge === bridge else { return }
       self.awaitingService = false
       self.ready = false
       self.pause("Backend offline. Check config and relaunch.")
@@ -283,6 +289,19 @@ import SwiftUI
       startupInput = nil
       status = "Run make setup in the project folder."
     }
+  }
+
+  /// Never carry a task, microphone grant or queued input across a provider change.
+  func reloadModels() {
+    pause()
+    bridge.stop()
+    bridge = bridge.replacement()
+    awaitingService = true
+    ready = false
+    endpoints = [:]
+    missing = []
+    latency = ""
+    connect()
   }
 
   func monitor() {
@@ -435,8 +454,10 @@ import SwiftUI
   func start(microphone: Bool = false, closePreferences: Bool = true) {
     automaticStartPending = false
     guard ready, !active, checkDesktopAccess() else { return }
-    if missing.contains("reasoning") || missing.contains("decision") {
-      status = "Add keys in credentials.yaml and relaunch"
+    if missing.contains("reasoning") || missing.contains("decision")
+      || (microphone && missing.contains("asr"))
+    {
+      status = "Add keys in Settings → Models"
       openSettings(.models)
       return
     }
@@ -803,6 +824,8 @@ import SwiftUI
   }
 
   private func cancelTargeting() {
+    // Keep the slot occupied until the outstanding native call returns.
+    axRead?.cancel()
     targeting?.cancel()
     targeting = nil
     presenting = nil
@@ -833,6 +856,7 @@ import SwiftUI
     let request = turn
     presenting = present ? WindowDirectory.resolve(key) : nil
     clearWindowMarks()
+    axRead?.cancel()
     gate.revoke()
     targeting = Task {
       defer {

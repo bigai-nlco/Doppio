@@ -1,4 +1,4 @@
-"""Client for the local Silero / VoxTurn worker. No audio or control listener."""
+"""Client for the isolated Silero and DoppioTurn worker."""
 
 import asyncio
 import base64
@@ -7,6 +7,10 @@ import json
 import os
 import time
 from pathlib import Path
+
+from ..domain.decisions import Rejected
+
+CONTEXT_BYTES = 4 * 16000 * 2
 
 
 class Detector:
@@ -25,11 +29,7 @@ class Detector:
             root = self.root
             python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             if not python.is_file() or not (root / "worker.py").is_file():
-                from ..domain.decisions import Rejected
-
-                raise Rejected(
-                    "Install local speech detectors with make turns or set asr.detector_root."
-                )
+                raise Rejected("Run make turns or set asr.detector_root.")
             # Keep provider credentials, shell overrides and frozen app libraries out of the worker.
             keep = {"HOME", "PATH", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "USERPROFILE", "LANG"}
             self.process = await asyncio.create_subprocess_exec(
@@ -37,7 +37,7 @@ class Detector:
                 "-I",
                 "-B",
                 str(root / "worker.py"),
-                self.cfg.device,
+                "serve",
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 env={k: v for k, v in os.environ.items() if k.upper() in keep},
@@ -51,9 +51,9 @@ class Detector:
                 future = self.pending.get(packet["id"])
                 if future is not None and not future.done():
                     if "error" in packet:
-                        from ..domain.decisions import Rejected
-
-                        future.set_exception(Rejected("VoxTurn unavailable. Run make check-turns."))
+                        future.set_exception(
+                            Rejected("Speech detector unavailable. Run make turns and make check-turns.")
+                        )
                     else:
                         future.set_result(packet)
         finally:
@@ -62,29 +62,32 @@ class Detector:
                     if not f.done():
                         f.set_exception(ConnectionError("Speech detector stopped"))
 
-    async def ask(self, op, raw=b""):
+    async def ask(self, op, raw=b"", *, turn_samples=None):
         if not self.process or self.process.returncode is not None or self.reader.done():
             raise ConnectionError("Speech detector offline")
         self.count += 1
         idx = self.count
         future = self.pending[idx] = asyncio.get_running_loop().create_future()
-        msg = {
-            "id": idx,
-            "op": op,
-            "lang": self.cfg.turn_language,
-            "audio": base64.b64encode(raw).decode(),
-        }
+        msg = {"id": idx, "op": op, "audio": base64.b64encode(raw).decode()}
+        if turn_samples is not None:
+            msg["turn_samples"] = turn_samples
         try:
-            async with asyncio.timeout(50 if op == "vox" else 8):
+            async with asyncio.timeout(15 if op == "eot" else 8):
                 self.process.stdin.write(json.dumps(msg).encode() + b"\n")
                 await self.process.stdin.drain()
                 return await future
         finally:
             self.pending.pop(idx, None)
 
+    async def predict(self, segment: bytes | bytearray) -> dict:
+        """Score an independent window, including the pause in the elapsed duration."""
+        if not segment or len(segment) % 2:
+            raise Rejected("Expected whole PCM16 samples")
+        return await self.ask("eot", segment[-CONTEXT_BYTES:], turn_samples=len(segment) // 2)
+
     async def warm(self):
         await self.open()
-        return await self.ask("vox", bytes(3200))
+        return await self.predict(bytes(64000))
 
     def prewarm(self, metric=None):
         started = time.monotonic()

@@ -91,6 +91,15 @@ class Controls(Message):
     service: Literal["gmail", "excalidraw", "other"] | None = None
     editor: bool = False
     shortcut_scope: Literal["timeline", "drawing"] | None = None
+    incomplete: bool = False
+
+    @model_validator(mode="after")
+    def check_coverage(self):
+        if self.incomplete and (
+            self.seq is None or self.items or self.service or self.editor or self.shortcut_scope
+        ):
+            raise ValueError("An incomplete scan can only revoke hints for a specific view")
+        return self
 
 
 class Audio(Message):

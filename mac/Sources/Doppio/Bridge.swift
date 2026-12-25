@@ -13,8 +13,18 @@ final class Bridge {
   private var writing = true
   var onMessage: (Message) -> Void = { _ in }
   var onExit: () -> Void = {}
-  static var project: URL? {
-    if let override = ProcessInfo.processInfo.environment["DOPPIO_ROOT"] {
+  private let environment: [String: String]
+
+  init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    self.environment = environment
+  }
+
+  func replacement() -> Bridge {
+    Bridge(environment: environment)
+  }
+
+  private lazy var project: URL? = {
+    if let override = environment["DOPPIO_ROOT"] {
       return URL(fileURLWithPath: override)
     }
     let parent = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
@@ -22,28 +32,29 @@ final class Bridge {
       atPath: parent.appendingPathComponent("doppio/__main__.py").path)
       && Bundle.main.bundleURL.deletingLastPathComponent().lastPathComponent == ".build"
       ? parent : nil
-  }
+  }()
 
   lazy var root: URL =
-    Self.project
+    project
     ?? FileManager.default.urls(
       for: .applicationSupportDirectory,
       in: .userDomainMask)[0].appendingPathComponent("Doppio")
   lazy var configURL: URL = {
-    if let config = ProcessInfo.processInfo.environment["DOPPIO_CONFIG"] {
+    if let config = environment["DOPPIO_CONFIG"] {
       return URL(fileURLWithPath: (config as NSString).expandingTildeInPath, relativeTo: root)
     }
     return root.appendingPathComponent(
-      Self.project == nil ? "credentials.yaml" : "config/credentials.yaml")
+      project == nil ? "credentials.yaml" : "config/credentials.yaml")
   }()
 
-  func launch() throws {
+  // Both the session and the offline settings editor must use the same helper and files.
+  private func prepare(_ process: Process, command: String) throws {
     let fm = FileManager.default
-    if Self.project == nil {
+    if project == nil {
       try fm.createDirectory(
         at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       if !fm.fileExists(atPath: configURL.path),
-        ProcessInfo.processInfo.environment["DOPPIO_CONFIG"] == nil,
+        environment["DOPPIO_CONFIG"] == nil,
         let example = Bundle.main.resourceURL?.appendingPathComponent("credentials.example.yaml")
       {
         try fm.copyItem(at: example, to: configURL)
@@ -51,7 +62,7 @@ final class Bridge {
       }
     }
     process.currentDirectoryURL = root
-    var env = ProcessInfo.processInfo.environment
+    var env = environment
     env["DOPPIO_CONFIG"] = configURL.path
     env.removeValue(forKey: "PYTHONPATH")
     env.removeValue(forKey: "PYTHONHOME")
@@ -59,18 +70,25 @@ final class Bridge {
       "Contents/Helpers/doppio-service")
     if fm.isExecutableFile(atPath: bundled.path) {
       process.executableURL = bundled
-      process.arguments = ["serve"]
-    } else if Self.project != nil {
+      process.arguments = [command]
+    } else if project != nil {
       process.executableURL = root.appendingPathComponent(".venv/bin/python")
-      process.arguments = ["-B", "-m", "doppio", "serve"]
+      process.arguments = ["-B", "-m", "doppio", command]
       // Explicitly armed, one launch only. The marker cannot supply a path or service options.
-      if env["DOPPIO_METRICS_PATH"] == nil, let output = Self.nextMeasurement(in: root) {
+      if command == "serve", env["DOPPIO_METRICS_PATH"] == nil,
+        let output = Self.nextMeasurement(in: root)
+      {
         env["DOPPIO_METRICS_PATH"] = output.path
       }
     } else {
       throw Failure("Missing bundled service")
     }
     process.environment = env
+  }
+
+  func launch(settingsOnly: Bool = false) throws {
+    try prepare(process, command: settingsOnly ? "model-settings" : "serve")
+    if settingsOnly { process.standardError = FileHandle.nullDevice }
     process.standardInput = outgoing
     process.standardOutput = incoming
     process.terminationHandler = { [weak self] _ in
@@ -151,6 +169,63 @@ final class Bridge {
         Thread.sleep(forTimeInterval: 0.025)
       }
       if process.isRunning { process.terminate() }
+    }
+  }
+}
+
+/// A separate pipe pair serves the Models pane. Keep one offline helper for its lifetime
+/// so that each field edit doesn't unpack and launch the bundled executable again.
+@MainActor final class ModelSettingsClient: ObservableObject {
+  private var helper: Bridge?
+  private var pending: CheckedContinuation<Message, Error>?
+  private var timeout: Task<Void, Never>?
+
+  deinit { helper?.stop() }
+
+  func stop() {
+    timeout?.cancel()
+    helper?.stop()
+    helper = nil
+    pending?.resume(throwing: Failure("The model editor stopped. Reopen it to reload the file."))
+    pending = nil
+  }
+
+  private func complete(_ response: Message) {
+    timeout?.cancel()
+    if let problem = response["error"] as? String {
+      pending?.resume(throwing: Failure(problem))
+    } else {
+      pending?.resume(returning: response)
+    }
+    pending = nil
+  }
+
+  func request(_ message: Message, using session: Bridge) async throws -> Message {
+    guard try PipeRecord.encode(message).count <= 65536 else {
+      throw Failure("Model settings are too large.")
+    }
+    // A dismissed sheet may still have an unanswered read. Don't route its reply to another role.
+    if pending != nil { stop() }
+    if helper == nil {
+      let process = session.replacement()
+      process.onMessage = { [weak self, weak process] value in
+        guard let self, self.helper === process else { return }
+        self.complete(value)
+      }
+      process.onExit = { [weak self, weak process] in
+        guard let self, self.helper === process else { return }
+        self.stop()
+      }
+      try process.launch(settingsOnly: true)
+      helper = process
+    }
+    return try await withCheckedThrowingContinuation { continuation in
+      pending = continuation
+      timeout = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(15)) } catch { return }
+        self?.stop()
+      }
+      helper?.send(message)
     }
   }
 }

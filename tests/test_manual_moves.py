@@ -21,6 +21,17 @@ from tests.test_backend import config
 
 
 class ShortTurnHints(unittest.IsolatedAsyncioTestCase):
+    async def test_return_to_same_surface_cannot_reuse_a_prediction(self):
+        self.intents.prepare("Left")
+        await self.jobs.active["intent"]
+        self.assertTrue(self.intents.short_turn("Left"))
+        self.desktop.frame = replace(self.frame, seq=3, surface_seq=3)
+        self.assertFalse(self.intents.short_turn("Left"))
+        self.models.ask.return_value = {"intent": "right"}
+        intent, _ = await self.intents.resolve("Left", "speech")
+        self.assertEqual(intent, "right")
+        self.assertEqual(self.models.ask.await_count, 2)
+
     async def asyncSetUp(self):
         self.jobs = Jobs(Mock())
         self.addAsyncCleanup(self.jobs.close)

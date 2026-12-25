@@ -11,6 +11,8 @@ TIMINGS = {
     *REVIEW_TIMINGS,
     "plan_ms",
     "selection_ms",
+    "goal_intent_ms",
+    "goal_completion_ms",
     "scan_wait_ms",
     "intent_prefetch_ms",
     "first_delta_ms",

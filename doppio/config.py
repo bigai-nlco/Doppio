@@ -2,6 +2,7 @@
 
 import ipaddress
 import os
+import re
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -45,7 +46,10 @@ class Endpoint(Strict):
             raise ValueError("Never send keys over plaintext LAN HTTP")
         if self.needs_key and not self.key:
             raise ValueError(f"Missing credentials for {self.model}")
-        return {"Authorization": f"Bearer {self.key}"} if self.key else {}
+        return self.auth_headers(self.key) if self.key else {}
+
+    def auth_headers(self, key: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {key}"}
 
     def url(self, path: str) -> str:
         base = self.base_url.rstrip("/")
@@ -82,9 +86,14 @@ class Decider(Endpoint):
 
 
 class Speech(Endpoint):
-    wire: Literal["vllm", "dashscope", "batch"] = "vllm"
+    wire: Literal["vllm", "dashscope", "batch", "elevenlabs"] = "vllm"
     allow_private_http: bool = False
     transport: Literal["aiohttp", "system"] = "aiohttp"
+
+    def auth_headers(self, key: str) -> dict[str, str]:
+        if self.wire == "elevenlabs":
+            return {"xi-api-key": key}
+        return super().auth_headers(key)
 
     @model_validator(mode="after")
     def validate_transport(self):
@@ -111,11 +120,15 @@ class Speech(Endpoint):
 
 class Recognition(Speech):
     language: str = Field(default="auto", pattern=r"^(auto|[a-z]{2,3})$")
-    silence_ms: int = Field(default=300, ge=96, le=3000)
+    silence_ms: int = Field(
+        default_factory=lambda data: 200 if data.get("wire") == "batch" else 300, ge=96, le=3000
+    )
     rms: float = Field(default=0.016, gt=0, lt=1)
     detector_root: str = "turn"
-    device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
-    turn_language: Literal["en", "zh"] = "en"
+    turn_detector: Literal["doppioturn"] = "doppioturn"
+    # Accept older private profiles without forwarding obsolete device or language hints.
+    device: Literal["auto", "cpu", "mps", "cuda"] = Field(default="auto", exclude=True)
+    turn_language: Literal["en", "zh"] = Field(default="en", exclude=True)
     vad_threshold: float = Field(default=0.5, gt=0, lt=1)
     end_threshold: float = Field(default=0.8, gt=0, lt=1)
     max_silence_ms: int = Field(default=1300, ge=400, le=3500)
@@ -149,6 +162,14 @@ class Synthesis(Speech):
     ] = "auto"
     seed: int | None = Field(default=None, ge=0, le=2147483647)
     mandarin_reference: VoiceReference | None = None
+
+    @model_validator(mode="after")
+    def validate_voice(self):
+        if self.wire == "elevenlabs" and (
+            "voice" not in self.model_fields_set or not re.fullmatch(r"[A-Za-z0-9_-]+", self.voice)
+        ):
+            raise ValueError("Enter an ElevenLabs voice ID")
+        return self
 
 
 class Runtime(Strict):
@@ -197,6 +218,10 @@ def config_path() -> Path:
 
 def load() -> Config:
     cfg = Config.model_validate(yaml.safe_load(config_path().read_text(encoding="utf8")))
+    return resolve_keys(cfg)
+
+
+def resolve_keys(cfg: Config) -> Config:
     # Never source a shell file, expand expressions, or export credentials to child processes.
     path = Path(os.getenv("DOPPIO_ENV", ".env")).expanduser()
     if path.is_file():

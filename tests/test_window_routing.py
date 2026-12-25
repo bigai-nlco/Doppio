@@ -119,6 +119,15 @@ class WindowAdapter(unittest.IsolatedAsyncioTestCase):
                 await self.desktop.dispatch(data, self.desktop.frame, routine=True)
         self.assertFalse(self.emitted)
 
+    async def test_returning_to_foreground_cannot_restore_a_stale_window_choice(self):
+        route = WindowRoute.snapshot(self.desktop.frame, WINDOWS, None)
+        route.choice, route.distinction, route.visibility = "w0", "front", "inspect"
+        self.desktop.observe(frame(2, B, foreground=False))
+        self.desktop.observe(frame(3))
+        with self.assertRaises(MissingTarget):
+            await route.bind(Mock(desktop=self.desktop), "command")
+        self.assertFalse(self.emitted)
+
     def test_current_document_is_a_foreground_reference_even_with_duplicate_apps(self):
         windows = WINDOWS + (WindowEntry(key=C, name="TextEdit", front=False),)
         route = WindowRoute.snapshot(self.desktop.frame, windows, C)
@@ -237,6 +246,17 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("windows", state)
         self.assertEqual(self.session.state.task_window, B)
         self.assertFalse(self.emitted("action"))
+
+    async def test_brief_window_command_batches_direction_and_route_before_planning(self):
+        self.models.ask.return_value.update(window="w0")
+        self.send("say", text="Inspect")
+        await self.drain()
+        self.models.ask.assert_awaited_once()
+        questions = self.models.ask.await_args.args[1]
+        self.assertTrue({"window", "intent", "routing"} <= questions.keys())
+        self.assertIn("left", questions["intent"]["criteria"])
+        self.models.reason.assert_awaited_once()
+        self.assertFalse(self.emitted("target_window"))
 
     async def test_late_scan_can_resolve_one_cold_foreground_ambiguity(self):
         def vote(state, questions, *_):

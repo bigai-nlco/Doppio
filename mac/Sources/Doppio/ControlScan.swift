@@ -7,6 +7,7 @@ import Carbon
 struct ControlScan {
   let items: [Message]
   let page: URL?
+  var incomplete = false
   // Only locally classified navigation buttons can survive a repaint of
   // a registered inbox. A label supplied by the service is never sufficient.
   var inboxNavigation: Set<String> = []
@@ -16,13 +17,18 @@ struct ControlScan {
   var drawing = false
   var caret: FieldWriter.Caret?
 
-  static func read(_ snap: Snapshot, image: Data? = nil) -> Self? {
+  static func read(_ snap: Snapshot, image: Data? = nil) -> Self {
     let target = snap.surface
+    let invalidation = Self(items: [], page: nil, incomplete: true)
     guard snap.foreground else {
-      return Self(items: BackgroundControls.visible(target).map(\.json), page: nil)
+      guard case .complete(let buttons) = BackgroundControls.scan(target) else {
+        return invalidation
+      }
+      return Self(items: buttons.map(\.json), page: nil)
     }
     guard target.app == Chrome.bundle else {
-      var result = Self(items: Accessibility.visible(target).map(\.json), page: nil)
+      guard case .complete(let controls) = Accessibility.scan(target) else { return invalidation }
+      var result = Self(items: controls.map(\.json), page: nil)
       if !result.items.contains(where: { $0["modal"] as? Bool == true }),
         !IsSecureEventInputEnabled(), !Task.isCancelled
       {
@@ -34,9 +40,11 @@ struct ControlScan {
       }
       return result
     }
-    guard let root = Accessibility.document(target) else { return nil }
+    guard let root = Accessibility.document(target) else { return invalidation }
     let url = Accessibility.attribute(root, kAXURLAttribute) as? URL
-    let controls = Accessibility.visible(target, documentRoot: root)
+    guard case .complete(let controls) = Accessibility.scan(target, documentRoot: root) else {
+      return invalidation
+    }
     var navigation = Set<String>()
     if let url, Chrome.isMailbox(url), !Chrome.hasEditor(url), Chrome.safeLink(url) {
       for item in controls where item.role == "AXButton" {
@@ -47,12 +55,12 @@ struct ControlScan {
         navigation.insert(item.id)
       }
     }
+    let caret = controls.lazy.filter { $0.role == "AXInsertField" }
+      .compactMap { FieldWriter.Caret.read($0, on: target) }.first
     guard let after = Accessibility.document(target), CFEqual(root, after),
       Accessibility.attribute(after, kAXURLAttribute) as? URL == url,
       !IsSecureEventInputEnabled(), Surface.front() == target
-    else { return nil }
-    let caret = controls.lazy.filter { $0.role == "AXInsertField" }
-      .compactMap { FieldWriter.Caret.read($0, on: target) }.first
+    else { return invalidation }
     return Self(items: controls.map(\.json), page: url, inboxNavigation: navigation, caret: caret)
   }
 
@@ -62,15 +70,16 @@ struct ControlScan {
     if start.digest == end.digest {
       return ClientMessage.controls(
         epoch: epoch, window: start.surface.identity, seq: end.seq, items: items, page: page,
+        incomplete: incomplete,
         shortcutScope: start.foreground && start.seq <= end.seq
           ? (timeline != nil ? "timeline" : drawing ? "drawing" : nil) : nil)
     }
+    guard !incomplete, !items.contains(where: { $0["modal"] as? Bool == true }),
+      (0...0.5).contains(end.time - start.time)
+    else { return nil }
     // A short native scan can expose named targets across an unrelated paint.
     // They still require a separate live lookup at the point of dispatch.
     if !start.foreground || start.surface.app != Chrome.bundle {
-      guard (0...0.5).contains(end.time - start.time),
-        !items.contains(where: { $0["modal"] as? Bool == true })
-      else { return nil }
       let names = items.filter { item in
         guard let role = item["role"] as? String, item["id"] is String,
           item["enabled"] as? Bool != false
@@ -81,11 +90,8 @@ struct ControlScan {
       return ClientMessage.controls(
         epoch: epoch, window: end.surface.identity, seq: end.seq, items: names)
     }
-    guard !items.contains(where: { $0["modal"] as? Bool == true }),
-      start.foreground, start.surface.app == Chrome.bundle, let page,
-      Chrome.safeLink(page),
-      (0...0.5).contains(end.time - start.time)
-    else { return nil }
+    // Never carry a browser field, coordinate or link destination across a repaint.
+    guard let page, Chrome.safeLink(page) else { return nil }
     if Chrome.isMailbox(page) {
       if Chrome.hasEditor(page) {
         // A blinking caret can change the pixels during the scan. Only

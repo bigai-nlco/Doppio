@@ -1,66 +1,50 @@
 {
-  "base/README.md": {
-    "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/resolve/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/README.md?download=true",
-    "hash": "6bd0dfad309578014c4f1c669c23e5a3fdb4e849"
+  "silero_vad_16k_op15.onnx": {
+    "url": "https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad_16k_op15.onnx",
+    "hash": "59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b"
   },
-  "base/chat_template.jinja": {
-    "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/resolve/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/chat_template.jinja?download=true",
-    "hash": "491fff331513a97316daf53591c7b9b9da53ef8c"
+  "doppioturn/LICENSE": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/LICENSE",
+    "hash": "5c6c9db94deca0f313f171ade36f97bdccd67ae8cf8103b8c6d52bd61dcab80a"
   },
-  "base/config.json": {
-    "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/resolve/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/config.json?download=true",
-    "hash": "3b4221f651b59ec21f545e5852b4d6cb23420b09"
+  "doppioturn/README.md": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/README.md",
+    "hash": "03388844b446eeaad3c771beabb7bb7bd53dcef719243a851efb9ef3277127a1"
   },
-  "base/generation_config.json": {
-    "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/resolve/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/generation_config.json?download=true",
-    "hash": "3ed98c80087572bad932a83279c5602e58bbfc5c"
+  "doppioturn/eot/__init__.py": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/eot/__init__.py",
+    "hash": "0680179a824fe57a9886bd40952a1e2a7be9acee2381b6c9e2225860e0c2af2f"
   },
-  "base/model.safetensors": {
-    "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/resolve/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/model.safetensors?download=true",
-    "hash": "d3f212dd20abecd315d830bc54ae3865e56ebfc3276484e57b771288ba27fd35"
+  "doppioturn/eot/_checkpoint.py": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/eot/_checkpoint.py",
+    "hash": "fb0e30a15092815f4e37d9f2c96e97ca696bf2c7393c292704744f331a0606c1"
   },
-  "base/processor_config.json": {
-    "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/resolve/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/processor_config.json?download=true",
-    "hash": "a07dff48032bed341260501d6688036c6fd7f3ef"
+  "doppioturn/eot/engine.py": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/eot/engine.py",
+    "hash": "02b9a89ce4b76bbfa75b2013914b34d3d008bfb04b41cb8b6e32d44a9b65fbce"
   },
-  "base/tokenizer.json": {
-    "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/resolve/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/tokenizer.json?download=true",
-    "hash": "fe1fad59be22a41ee293363fcf95fdedbc7c93f3b49270b1d2e18bd1399a7a05"
+  "doppioturn/eot/features.py": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/eot/features.py",
+    "hash": "4ad4ddc1376c779f2f7834d6da8cc6027f7f492cc9c2018eba8048862d401bbb"
   },
-  "base/tokenizer_config.json": {
-    "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/resolve/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/tokenizer_config.json?download=true",
-    "hash": "aa62b6c06ab8a704dc0895420fb1d2515954a49c"
+  "doppioturn/eot/mimi.py": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/eot/mimi.py",
+    "hash": "4ad098dad48f0d9df7f3ebe56c0dc476bb64643b6254406a6acb54a42892b2a3"
   },
-  "vox/LICENSE": {
-    "url": "https://huggingface.co/AustinXiao/voxturn/resolve/fe3d4a319c4e74279544188bd0e8292325852dbc/LICENSE?download=true",
-    "hash": "fe463e0f7888bbf8b82e42d55f5743508ddafb7e"
+  "doppioturn/eot/model.py": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/eot/model.py",
+    "hash": "5bfbb145dc0f0dd50052d396fa784fd65d7bda4fbdf716e8862af5319f731f84"
   },
-  "vox/NOTICE": {
-    "url": "https://huggingface.co/AustinXiao/voxturn/resolve/fe3d4a319c4e74279544188bd0e8292325852dbc/NOTICE?download=true",
-    "hash": "ecd21931b382b7d79a8e17f748cc90d3fb18b6ba"
+  "doppioturn/eot/spectral.py": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/eot/spectral.py",
+    "hash": "0dd349f5891c7316082d1aeea178222a883bcf51c4c113f733464cdf62b179db"
   },
-  "vox/README.md": {
-    "url": "https://huggingface.co/AustinXiao/voxturn/resolve/fe3d4a319c4e74279544188bd0e8292325852dbc/README.md?download=true",
-    "hash": "f48a55c79e93ed60307e53c159b679e26dd66c52"
+  "doppioturn/eot/stream.py": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/eot/stream.py",
+    "hash": "43cf02a3f56428018452bc3009c3afc1fdc6db2373405b5f3055c0d21f343a5e"
   },
-  "vox/config.json": {
-    "url": "https://huggingface.co/AustinXiao/voxturn/resolve/fe3d4a319c4e74279544188bd0e8292325852dbc/config.json?download=true",
-    "hash": "55d2b7f04604eef0ec4ce71729dea9049d929af0"
-  },
-  "vox/questions.json": {
-    "url": "https://huggingface.co/AustinXiao/voxturn/resolve/fe3d4a319c4e74279544188bd0e8292325852dbc/questions.json?download=true",
-    "hash": "498881fffa2c6d027a841a5f78c8eb6824cf2548"
-  },
-  "vox/voxturn-v1.safetensors": {
-    "url": "https://huggingface.co/AustinXiao/voxturn/resolve/fe3d4a319c4e74279544188bd0e8292325852dbc/voxturn-v1.safetensors?download=true",
-    "hash": "8c381c008e6ce323645b1d74167c34ce025162d28e6477179c3354422cf58646"
-  },
-  "vox/voxturn.py": {
-    "url": "https://huggingface.co/AustinXiao/voxturn/resolve/fe3d4a319c4e74279544188bd0e8292325852dbc/voxturn.py?download=true",
-    "hash": "9b4f99ee278e7693beb74e720a98b9e94c4a6698"
-  },
-  "silero_vad.onnx": {
-    "url": "https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx",
-    "hash": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+  "doppioturn/model.pt": {
+    "url": "https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini/resolve/ac7340b9a0e523dad767165662514da3ac66dd15/model.pt",
+    "hash": "a82438617ac8d1f60c6058380f250e3e3a9afbb7067ed931515df84c8865cbf3"
   }
 }

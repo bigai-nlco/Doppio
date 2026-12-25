@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable
 
 from ..core.ports import Emit, Metric, Voice
-from ..domain.decisions import Rejected
+from ..domain.decisions import AudioStalled, Rejected
 from .intent import IntentCache
 
 
@@ -59,11 +59,24 @@ class VoiceInput:
                 and self.intents.short_turn(text)
             )
 
-        await service.recognize(queue, forward, short_turn=short_turn)
-        raise Rejected("Recognition stream ended")
+        while queue is self.queue:
+            try:
+                await service.recognize(queue, forward, short_turn=short_turn)
+                raise Rejected("Recognition stream ended")
+            except* AudioStalled:
+                if queue is not self.queue or not self.ignored:
+                    raise
+                # Cancel or typed input superseded this utterance. Start with
+                # an empty segment on the same queue without disturbing new work.
+                self._discard_ignored()
+
+    def _discard_ignored(self) -> None:
+        self.ignored = self.busy = False
+        self.started = None
+        self.emit("partial", text="")
 
     def heard(self, event: str, text: str) -> None:
-        if event == "ready":
+        if event == "ready" and not self.listening:
             self.listening = True
             self.emit("listening")
         elif event == "start":
@@ -78,8 +91,7 @@ class VoiceInput:
             self.emit("partial", text="")
         elif self.ignored:
             if event == "final":
-                self.ignored = self.busy = False
-                self.emit("partial", text="")
+                self._discard_ignored()
         elif event == "partial":
             self.emit("partial", text=text[:600])
             if not self.answering() and text.strip() and len(text) <= 5000:
