@@ -1,0 +1,31 @@
+<!doctype html><html lang=en><meta charset=utf-8><title>Sales overview</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+body{margin:0;background:#eff3f8;font:18px Arial;color:#16344c}
+header{background:#183651;color:white;padding:18px 40px;font-size:24px}
+main{margin:28px auto;width:760px;background:white;border-radius:14px;padding:24px 36px}
+h2{font-size:28px;margin:0 0 14px} section{display:flex;gap:12px;align-items:center;padding:16px 0;border-bottom:1px solid #e1e7ee}
+b{width:132px}button{cursor:pointer;color:#16344c;background:#eef2f5;border:1px solid #aab7ca;border-radius:8px;font-size:19px;width:148px;height:54px}
+button[aria-pressed="true"]{background:#15569d;color:white;border:2px solid #154380}
+#summary{background:#edf5ff;border-radius:6px;padding:18px;margin:20px 0 0;font-size:21px}
+footer{font-size:17px;color:#446078;margin-top:20px}
+</style><header>Northwind &nbsp; / &nbsp; Sales reports</header>
+<main><h2>Quarterly sales</h2><div id=filters></div><div id=summary></div><footer>Preview only &nbsp; · &nbsp; Changes are local to this report</footer></main>
+<script>
+let model={region:"All",period:"Q1",display:"Table"}, page=0;
+const choices={region:["All","East","West"],period:["Q1","Q2","Q3","Q4"],display:["Table","Chart"]};
+const rows={All:[8210,9120,7460,8100],East:[4310,4630,3510,4200],West:[3900,4490,3950,3900]};
+window.log=[];
+function render(){
+const panel=document.querySelector('#filters'); panel.replaceChildren();
+function row(label,items,selected,callback){
+ const section=document.createElement('section'), b=document.createElement('b');b.textContent=label;section.append(b);
+ for(const name of items){const button=document.createElement('button');button.textContent=name;button.setAttribute('aria-pressed',String(name===selected));button.onclick=()=>{window.log.push(name);callback(name);render()};section.append(button)}
+ panel.append(section)
+}
+if(page)row("Report page",["Filters","Layout"],page===1?"Filters":"Layout",v=>page=v==="Filters"?1:2);
+for(const [k,v] of Object.entries(choices))if(!page||(page===1)===(k!=="display"))row({region:'Region',period:'Quarter',display:'View'}[k],v,model[k],val=>model[k]=val);
+document.querySelector("#summary").textContent=(page===2?"Layout preview  ·  "+model.display: model.region+"  /  "+model.period+"   ·   Sales: $"+rows[model.region][+model.period[1]-1].toLocaleString('en-US')+(page?"":"   ·   "+model.display));
+}
+window.inspectReport=()=>[model.region,model.period,model.display,page,window.log];window.resetReport=(p)=>{model={region:'All',period:'Q1',display:'Table'};page=p;window.log=[];render()};render()
+</script></html>

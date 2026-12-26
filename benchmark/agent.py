@@ -238,6 +238,8 @@ class GuestSession:
             self.instructions += " " + DISCONNECTED
         self.events = asyncio.Queue()
         self.session = Session(models, self.output)
+        # The guest protocol supplies a preselected goal, never conversational turns.
+        self.session.intents.preselected_goal = True
         self.models.wait_for_frame = self.wait_for_frame
         self.models.finished = False
         self.seq = 0

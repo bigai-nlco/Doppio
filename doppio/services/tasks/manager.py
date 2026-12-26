@@ -1,0 +1,230 @@
+"""Session-local task operations. The caller owns scheduling and all desktop execution."""
+
+import time
+from collections.abc import Callable, Coroutine
+from typing import Any
+
+from ...core.workflows.checklist import StaleChecklist
+from ...core.workflows.context import Work
+from ...domain.context import Conversation, Frame
+from ...domain.decisions import Rejected
+from ...domain.tasks import Task, TaskBook, surface
+from . import admission, lifecycle
+from .admission import Request, Resume, Start
+from .lifecycle import Continuation
+from .monitoring import review_pending
+
+
+class TaskManager:
+    def __init__(self, publish: Callable[[], None]):
+        self.book = TaskBook()
+        self._last_reply = ""
+        self._publish = publish
+        self._proposal: tuple[Task, str] | None = None
+        self._suggestion: tuple[int, int, float, str] | None = None
+        self._routing: tuple[str, Frame | None] | None = None
+        self._speech_interruption: Task | None = None
+
+    @property
+    def guidance_only(self) -> bool:
+        return bool(self.book.current and self.book.current.guidance_only)
+
+    def snapshot(self) -> dict:
+        return {
+            "automatic": self.book.automatic,
+            "items": [
+                t.snapshot() | ({"resumable": False} if self.book.blockers(t) else {})
+                for t in reversed(self.book.records.values())
+            ],
+        }
+
+    def check_action(self, action: dict, frame: Frame | None) -> None:
+        item = self.book.current
+        if item and item.resumed:
+            item.check_new_action(action, frame)
+
+    def record_proposal(self, token: str, action: dict, protected: bool) -> None:
+        if item := self.book.current:
+            item.propose(action, protected)
+            self._proposal = (item, token)
+
+    def record_receipt(self, token: str, ok: bool) -> None:
+        if not self._proposal:
+            return
+        item, expected = self._proposal
+        if item is self.book.current and token == expected and item.receipt == "pending":
+            self._proposal = None
+            item.acknowledge(ok)
+            self._publish()
+
+    def record_observation(self) -> None:
+        if item := self.book.current:
+            item.observed()
+            self._publish()
+
+    def interrupt(
+        self,
+        state: Conversation,
+        epoch: int,
+        frame: Frame | None,
+        *,
+        manual: bool,
+        speech_onset: bool = False,
+        submission: Request | None = None,
+    ) -> None:
+        """Only carry an offer across its acceptance or a speech interruption across its final."""
+        self._last_reply = ""
+        if not submission or submission.local != ("accept_suggestion", ""):
+            self._suggestion = None
+        if not submission or submission.source != "speech":
+            self._speech_interruption = None
+        self._proposal = None
+        self._routing = None
+        current = self.book.current
+        self.book.interrupt(state, epoch, frame, manual=manual)
+        if speech_onset and current and current is self.book.interrupted:
+            self._speech_interruption = current
+
+    def preserve_pending(self, request: Request, *, control: bool) -> None:
+        if self._routing and request.local == ("pause_task", ""):
+            # Explicit pause commits the request even if classification has not finished.
+            pending, origin = self._routing
+            self.book.begin(pending, origin).guidance_only = not control
+
+    def end_turn(self) -> None:
+        self._routing = None
+        self._last_reply = ""
+        self._speech_interruption = None
+        self._proposal = None
+
+    def record_reply(self, text: str) -> None:
+        self._last_reply = text
+
+    def shutdown(self, *, forget: bool) -> None:
+        self.end_turn()
+        self._suggestion = None
+        self.book.stop_watches()
+        self.book.automatic = False
+        if forget:
+            self.book.clear()
+
+    def suggest(self, work: Work, text: str) -> None:
+        work.ui.check_current()
+        desktop = work.desktop
+        if not work.settings.proactive or not surface(desktop.frame):
+            return
+        self._suggestion = (
+            desktop.image_revision,
+            desktop.control_revision,
+            time.monotonic() + 30,
+            text,
+        )
+        work.ui.reply(f"{text}\n/accept · Save as paused guidance", spoken=False)
+
+    def prepare(self, work: Work, request: Request) -> Request | None:
+        """Resolve explicit commitments before classification. Other inputs remain provisional."""
+        work.ui.check_current()
+        local = request.local
+        desktop = work.desktop
+        if local and local[0] == "accept_suggestion":
+            hint, self._suggestion = self._suggestion, None
+            if not (
+                hint
+                and work.settings.proactive
+                and surface(desktop.frame)
+                and hint[:2] == (desktop.image_revision, desktop.control_revision)
+                and time.monotonic() < hint[2]
+            ):
+                work.ui.reply("No current suggestion for this view.", spoken=False)
+                return None
+            try:
+                item = self.book.save_guidance(hint[3], desktop.frame)
+            except Rejected as exc:
+                work.ui.reply(str(exc), spoken=False)
+                return None
+            work.ui.reply(
+                f"Saved guidance #{item.id}. Use /resume {item.id} to review it.", spoken=False
+            )
+            return None
+        if local and local[0] == "new_task":
+            if not local[1]:
+                work.ui.reply("Use /new followed by an instruction.", spoken=False)
+                return None
+            try:
+                item = self.book.insert(work.state, local[1], desktop.frame)
+            except Rejected as exc:
+                work.ui.reply(str(exc), spoken=False)
+                return None
+            item.guidance_only = not work.settings.control
+            self._publish()
+            return Request(local[1], request.source)
+        if (
+            request.source == "typed"
+            and not local
+            and not self.book.current
+            and not self.book.interrupted
+        ):
+            self._routing = (request.text, desktop.frame)
+        return request
+
+    async def admit(
+        self, work: Work, epoch: int, request: Request, intent: str
+    ) -> Start | Continuation | None:
+        work.ui.check_current()
+        self._routing = None
+        interrupted, self._speech_interruption = self._speech_interruption, None
+        if intent == "ignore" and interrupted and interrupted is self.book.interrupted:
+            decision = lifecycle.offer(self.book, interrupted, "")
+        else:
+            try:
+                decision = admission.admit(
+                    self.book,
+                    work.state,
+                    work.desktop.frame,
+                    request,
+                    intent,
+                    proactive=work.settings.proactive,
+                    control=work.settings.control,
+                )
+            except Rejected as exc:
+                decision = str(exc)
+        if isinstance(decision, str):
+            work.ui.reply(decision, spoken=False)
+            return None
+        if isinstance(decision, Resume):
+            return await lifecycle.resume(self.book, work, epoch, request.source, decision)
+        if decision.task:
+            decision.task.guidance_only |= not work.settings.control
+            self._publish()
+        return decision
+
+    async def finish(self, work: Work, epoch: int, source: str) -> Continuation | None:
+        work.ui.check_current()
+        while parent := await lifecycle.finish(self.book, work):
+            decision = lifecycle.offer(self.book, parent, self._last_reply)
+            if isinstance(decision, str):
+                work.ui.reply(decision, spoken=False)
+                return None
+            continuation = await lifecycle.resume(self.book, work, epoch, source, decision)
+            if continuation:
+                return continuation
+            # A parent already satisfied on screen may itself have a parent.
+            work.ui.check_current()
+        return None
+
+    def fail(self, work: Work, epoch: int, error: Exception) -> None:
+        item = self.book.current
+        if isinstance(error, StaleChecklist) or (item and item.resumed and isinstance(error, Rejected)):
+            self.book.interrupt(work.state, epoch, work.desktop.frame, manual=False)
+        else:
+            self.book.finish(work.state, failed=True)
+
+    def background(self, work: Work, epoch: int, frame: Frame) -> Coroutine[Any, Any, None] | None:
+        pending = (
+            self.book.pending_checks(epoch, frame, work.desktop.image_revision)
+            if work.visual_decisions
+            else []
+        )
+        if pending or self.book.watches(frame):
+            return review_pending(work, self.book, frame, pending)
+        return None

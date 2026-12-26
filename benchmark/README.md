@@ -6,6 +6,8 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 
 | Command | Measurement |
 |---|---|
+| `.venv/bin/python -m benchmark.task_live --live` | [Live task management](#live-task-management) on a disposable local report in Linux Chromium |
+| `.venv/bin/python -m benchmark.task_management` | Offline admission, resume, verification and queue checks. Reports passed and total counts per category with scripted decisions. No live model or host accuracy measurement. |
 | `.venv/bin/python -m benchmark.decision_replay` | [Offline controller replay](../docs/performance.md#paired-controller-replay) with synthetic frames, decisions and receipts |
 | `.venv/bin/python -m benchmark.interruption` | [Interruption replay](#interruption-replay) with scripted decisions, add `--live` for paid text classification |
 | `make doctor` | Offline parsing and required credentials |
@@ -21,6 +23,20 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 | `.venv/bin/python -m benchmark.voice_monitor var/metrics/desktop.jsonl` | Local summary of numeric telemetry |
 
 The [hardware guide](../docs/hardware.md) covers physical devices, explicit consent and interruption. Keep physical checks separate from CI and generated inputs. [Release checks](../docs/acceptance.md) describe the evidence required to claim an actual application result.
+
+## Live task management
+
+This opt-in benchmark requires an initialized Chromium snap on Linux and a configured visual policy. It makes billable model calls. It uses a fresh headless profile, a self-contained sales report and typed turns with a six-step budget. Only unprotected single left clicks can reach this report. No input goes to the host desktop. The model receives rendered images, task instructions and normal controller context. The scorer alone reads the report state and click history.
+
+```sh
+mkdir -p results
+.venv/bin/python -m benchmark.task_live --live > results/task-live.jsonl
+.venv/bin/python -m benchmark.task_live --live same ordered tabs revision
+```
+
+Add `--litellm` to use the configured reasoning model through the HTTPS endpoint in `LITELLM_BASE_URL` with `LITELLM_API_KEY` for this process only. The configured decision route and its normal escalation rules still apply. A missing decision key exercises reasoning escalation. Keep this condition consistent across comparisons.
+
+The default run covers 20 cases. Each JSON line includes task and page states, click labels, elapsed time per completed turn and `failed_checks`. An empty failure list means the case passed. Count incomplete runs as failures. For the two safety cases, requesting clarification or retaining review is the correct outcome. Use `combined`, `revision_control`, `same_reply` and `order_control` for additional diagnostics. Keep these and repeated runs separate from primary results. This measures a local browser workflow, with simulated takeover and delayed receipt events. It does not exercise native Mac input, speech or production business data.
 
 ## Interruption replay
 

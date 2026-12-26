@@ -443,7 +443,7 @@ class ContinuousSession(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(self.session.settings.continuous)
         self.assertEqual(await self.session.intents.resolve("request", "typed"), ("command", None))
-        self.models.ask.assert_not_awaited()
+        self.assertEqual(set(self.models.ask.await_args.args[1]), {"intent"})
         self.models.ask.return_value = {"intent": "ignore"}
         self.assertEqual(await self.session.intents.resolve("request", "speech"), ("ignore", None))
         self.assertEqual(set(self.models.ask.await_args.args[1]), {"intent"})

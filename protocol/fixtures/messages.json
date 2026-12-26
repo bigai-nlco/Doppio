@@ -1,6 +1,6 @@
 {
   "client": [
-    {"event":"control","epoch":1,"mode":"start","mic":false,"voice":false,"control":true,"continuous":true,"revision":true,"assisted":false,"proactive":false,"pace":"fast","effort":"none","instructions":"","apps":["notes"]},
+    {"event":"control","epoch":1,"mode":"start","mic":false,"voice":false,"control":true,"continuous":true,"revision":true,"assisted":false,"proactive":false,"pace":"fast","effort":"none","instructions":"","apps":["notes"],"saved":[{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","goal":"Check totals","steps":2,"proposals":1,"constraints":"Read only","remaining":"Check the last row","priority":"high"}]},
     {"event":"control","epoch":2,"mode":"pause"},
     {"event":"control","epoch":3,"mode":"stop"},
     {"event":"frame","epoch":1,"seq":1,"app":"test","window":"A","image":"eA==","captured_at_ns":9007199254740993,"foreground":false,"target":"1111111111111111","windows":[{"key":"1111111111111111","name":"Test","front":false}]},
@@ -29,6 +29,9 @@
     {"event":"timing","epoch":1,"turn":2,"name":"visible_ms","ms":25.5}
   ],
   "invalid_client": [
+    {"event":"control","epoch":1,"mode":"start","saved":[{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","goal":"Check","steps":0,"proposals":0,"priority":"urgent"}]},
+    {"event":"control","epoch":1,"mode":"start","saved":[{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","goal":"Check","steps":0,"proposals":0,"approval":true}]},
+    {"event":"control","epoch":1,"mode":"start","saved":[{"key":"a","goal":"Check","steps":0,"proposals":0}]},
     {"event":"unknown","epoch":1},
     {"event":"confirmation","epoch":1,"turn":1,"id":"r1","phase":"approve"},
     {"event":"control","epoch":0,"mode":"start"},
@@ -69,6 +72,7 @@
     {"event":"confirmation_onset","epoch":1,"turn":1,"id":"r1"},
     {"event":"confirmation_text","epoch":1,"turn":1,"id":"r1","text":"Cancel"},
     {"event":"invalidate","epoch":1,"turn":1},
+    {"event":"tasks","epoch":1,"turn":1,"automatic":false,"items":[{"id":1,"title":"Review draft","status":"review","steps":2,"proposals":1,"receipt":"unconfirmed","handoff":true,"resumable":false,"progress":[{"step":2,"operation":"press","outcome":"unconfirmed"}]}]},
     {"event":"invalidate","epoch":1,"turn":2,"takeover":1},
     {"event":"frame_ack","epoch":1,"turn":1,"seq":1},
     {"event":"overlay","epoch":1,"turn":1,"window":"A","marks":[{"id":"m","shape":"ring","x":0.25,"y":0.75}]},
@@ -108,6 +112,10 @@
     {"event":"action","epoch":1,"turn":1,"id":"a22","window":"A","seq":1,"action":{"op":"photo","x":0.5,"y":0.8,"winner":"B"}}
   ],
   "invalid_envelopes": [
+    {"event":"tasks","epoch":1,"turn":1,"automatic":1,"items":[]},
+    {"event":"tasks","epoch":1,"turn":1,"items":[{"id":1,"title":"Test","status":"paused","steps":1,"proposals":0,"receipt":"none","progress":[{"step":false,"operation":"press","outcome":"observed"}]}]},
+    {"event":"tasks","epoch":1,"turn":1,"items":[{"id":true,"title":"Test","status":"paused","steps":1,"proposals":0,"receipt":"none"}]},
+    {"event":"tasks","epoch":1,"turn":1,"items":[{"id":1,"title":"Test","status":"paused","steps":-1,"proposals":0,"receipt":"none"}]},
     {"event":"action","epoch":1,"turn":1,"id":"both","window":"A","seq":1,"approval":"purchase","routine":true,"action":{"op":"press","id":"0123456789abcdef"}},
     {"event":"action","epoch":1,"turn":1,"id":"scope","window":"A","seq":1,"approval":"admin","action":{"op":"send"}},
     {"event":"action","epoch":1,"turn":1,"id":"x","window":"A","seq":1,"approval":"approve","action":{"op":"click","x":0.4,"y":0.3}},

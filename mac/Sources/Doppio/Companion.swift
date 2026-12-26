@@ -2,9 +2,59 @@ import AppKit
 import Carbon
 import SwiftUI
 
+/// Session-only, never derived from a task title or a model response.
+struct TaskRequests {
+  private var originals: [Int: String] = [:]
+  private var resumed: (id: Int, turn: Int)?
+
+  mutating func update(_ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?) {
+    let live = rows.filter {
+      $0.bookmark == nil && [.running, .paused, .waiting, .review].contains($0.status)
+    }
+    originals = originals.filter { id, _ in live.contains { $0.id == id } }
+    let running = live.filter { $0.status == .running }
+    guard running.count == 1, let row = running.first, let submitted else {
+      resumed = nil
+      return
+    }
+    let command = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
+      .split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
+    let prior = previous.first { $0.id == row.id }
+    if command.first == "/resume" {
+      guard command.count == 2, command[1] == String(row.id),
+        prior?.resumable == true || (resumed?.id == row.id && resumed?.turn == turn)
+      else {
+        resumed = nil
+        return
+      }
+      resumed = (row.id, turn)
+      return
+    }
+    resumed = nil
+    guard prior == nil, !submitted.isEmpty else { return }
+    if command.first == "/new", command.count == 2 {
+      originals[row.id] = String(command[1])
+    } else if !submitted.hasPrefix("/") {
+      originals[row.id] = submitted
+    }
+  }
+
+  func resolve(_ submitted: String, turn: Int) -> String {
+    let command = submitted.split(whereSeparator: { $0.isWhitespace })
+    guard command.first == "/resume" else { return submitted }
+    guard let resumed, resumed.turn == turn, command.count == 2, command[1] == String(resumed.id)
+    else { return "" }
+    return originals[resumed.id] ?? ""
+  }
+}
+
 @MainActor final class Companion: ObservableObject {
   @Published var status = "Starting…"
   @Published var reply = ""
+  @Published private(set) var taskRows: [TaskRow] = []
+  let taskNotes: TaskNotes
+  private var taskRequests = TaskRequests()
+  @Published private(set) var automaticReturn = false
   @Published var partial = ""
   @Published private(set) var recentUtterances: [String] = []
   private var lastUtteranceTurn = 0
@@ -128,6 +178,7 @@ import SwiftUI
     self.capture = capture
     self.activity = activity ?? ActivityMonitor()
     self.defaults = defaults
+    taskNotes = TaskNotes(defaults: defaults)
     self.readDesktopAccess = readDesktopAccess
     voice = defaults.object(forKey: "speakReplies") as? Bool ?? true
     routineActions = defaults.object(forKey: "routineActions") as? Bool ?? true
@@ -168,6 +219,10 @@ import SwiftUI
         request.turn == self.turn
       else { return "" }
       return request.text
+    }
+    gate.literalRequest = { [weak self] submitted in
+      guard let self else { return "" }
+      return self.taskRequests.resolve(submitted, turn: self.turn)
     }
     gate.onReview = { [weak self] proposal in
       self?.presentConfirmation(proposal)
@@ -514,7 +569,7 @@ import SwiftUI
       ClientMessage.start(
         epoch: session, mic: mic, voice: voice, control: control, proactive: proactive,
         assisted: assisted, pace: pace, effort: effort, instructions: instructions,
-        apps: Adapters.availableApps))
+        apps: Adapters.availableApps, saved: taskNotes.saved))
     capture.start(front)
     frameReady = capture.ready
     scheduleDeadline(session)
@@ -584,6 +639,41 @@ import SwiftUI
     guard awaitingService, checkDesktopAccess() else { return }
     automaticStartPending = false
     startupInput = input
+  }
+
+  enum TaskControl {
+    case pause, resume, cancel
+  }
+
+  var canChangeReturn: Bool {
+    active && !hold && !busy && review == nil && draft.isEmpty && awaitingTakeover == nil
+  }
+
+  func changeReturn(_ enabled: Bool) {
+    guard canChangeReturn, enabled != automaticReturn else { return }
+    draft = enabled ? "/auto on" : "/auto off"
+    submit()
+  }
+
+  func canManage(_ row: TaskRow) -> Bool {
+    active && !hold && review == nil && draft.isEmpty && awaitingTakeover == nil
+      && taskRows.contains(row)
+      && (!busy || row.status == .running)
+  }
+
+  func manage(_ row: TaskRow, _ control: TaskControl) {
+    guard canManage(row) else { return }
+    switch (control, row.status) {
+    case (.pause, .running), (.pause, .waiting): draft = "/pause"
+    case (.resume, .paused), (.resume, .review):
+      guard row.resumable else { return }
+      draft = "/resume \(row.id)"
+    case (.cancel, .running), (.cancel, .paused), (.cancel, .waiting), (.cancel, .watching),
+      (.cancel, .review):
+      draft = "/cancel \(row.id)"
+    default: return
+    }
+    submit()
   }
 
   func submit() {
@@ -781,6 +871,9 @@ import SwiftUI
     approvedAt = nil
     committedAt = nil
     active = false
+    taskRows = []
+    taskRequests = TaskRequests()
+    automaticReturn = false
     request = nil
     independentAudio = false
     paused = !stop
@@ -1020,6 +1113,15 @@ import SwiftUI
         return
       }
       _ = answer(text, id: id, spoken: true)
+    case .tasks:
+      if let rows = TaskRow.decode(msg) {
+        taskRequests.update(
+          rows, previous: taskRows, turn: turn,
+          submitted: request?.epoch == epoch && request?.turn == turn ? request?.text : nil)
+        taskRows = rows
+        automaticReturn = msg["automatic"] as? Bool ?? false
+        taskNotes.update(rows)
+      }
     case .reply: reply = msg["text"] as? String ?? ""
     case .question:
       compact = false

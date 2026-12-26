@@ -35,6 +35,52 @@ Click the field to give the floating panel keyboard focus while the task app sta
 
 To test a physical keyboard separately, run `DOPPIO_KEYBOARD_TEST=1 swift test --package-path mac --filter CommandFieldTests.testPhysicalKeyboard`. Click the centered test field, type a few letters and press Return within two minutes. This opens the production bar with isolated capture, activity and audio objects. No controller receives the text. App-targeted automated keystrokes alone cannot verify physical focus.
 
+## Pausing a task and returning to it
+
+Click the checklist in the expanded bar to inspect tasks without interrupting work. **Recent steps** shows up to 12 proposals. An acknowledgement records a receipt. An observed change means Doppio saw the window change after input. Neither proves the requested result. Check the result before giving a fresh instruction for a task marked **Review**.
+
+Choose **Add note** and write up to 240 characters. Optionally add constraints and remaining work of up to 160 characters each and choose a priority. **Save** stores those entries and two progress counts in local preferences. **Saved on this Mac** holds up to 16 notes. Keep secrets out of notes. **Delete** removes the saved copy.
+
+To carry work across sessions, enable **Restore on next start** on a note. Doppio loads it into the task list as a paused task when space is available. Open the relevant window and choose **Resume** to share the note with the configured model for guidance. A restored task cannot operate the desktop. For actual input give a fresh instruction with `/new`. Finishing or cancelling the restored task switches off its restoration setting and keeps the note.
+
+Immediate chat and questions about the shared view can be answered without a task entry. If you ask a side question while Doppio waits for a detail, you can still answer the original question afterwards. An unrelated new goal can leave the earlier task paused. When several unfinished tasks could match, use the task number to resume the right one.
+
+Use the command field to manage tasks within this session. Submitting **any** command, including a list request, interrupts ongoing execution. Use the square Stop button to immediately cancel work and clear the session's task history and reminders.
+
+| Type | Result |
+|---|---|
+| `/tasks` | Show the newest tasks first, with local numbers, status and any last checked outcome counts. |
+| `/tasks 1` | Inspect task 1, including its revisions, details and each tracked outcome at its last visual check. Finished tasks can also be inspected. |
+| `/pause` | Set aside the foreground task or pending clarification. The microphone and window sharing keep their existing settings. |
+| `/queue Check totals` | Save a paused task for the current foreground window. |
+| `/priority 2 high` | Choose high, normal or low priority. Normal is the default. |
+| `/after 2 1 3` | Make queued task 2 wait for tasks 1 and 3 to finish. Use `/after 2 none` to clear. |
+| `/next` | Start one eligible queued task in this window, highest priority first and oldest first within each priority. |
+| `/new Explain this chart` | Set aside the previous goal and start a separate request with a fresh task context. |
+| `/resume 1` | Recheck task 1 in the original foreground window. Omit the number to accept the offered return or choose the only unfinished non-watch task. |
+| `/detail Figures are in euros` | Supply an additional fact for the interrupted task. |
+| `/revise Only check the totals` | Change the scope of the interrupted task. |
+| `/auto on` or `/auto off` | Enable or disable automatic return for this session. Pausing the session turns it off. |
+| `/cancel 1` | Retire one unfinished task or reminder. Other reminders remain available. |
+| `/accept` | Save the latest offered proactive hint as paused guidance within 30 seconds on the unchanged view. Use `/resume` with its number to ask for guidance. |
+| `/watch The download shows Complete` | Request one silent visual alert for this window. Enable **Settings → Desktop → Proactive hints** first. |
+
+The queue never starts itself. A failed or cancelled prerequisite continues to block both `/next` and direct resume until you change the dependency. Use `/tasks ID` to inspect blockers, requirement versions, stage order, proposal numbers and recent evidence. At 16 records, Doppio can replace an unreferenced terminal record. Otherwise cancel an unfinished task or clear a dependency before adding another.
+
+For a request such as “Show totals and hide notes”, Doppio can track both results when they can be checked together in the same window. Use `/tasks 1` to see which results were visible, retained, remaining, unknown or unchecked. A retained result was visible earlier in this turn and a fresh comparison found it unaffected after changing panels. These labels describe the last check. Opening the list does not refresh them. A revision discards the previous checklist. The Mac panel still shows recent operations. Checklist details are available through the command field and stay in the current session.
+
+If Doppio asks which sheet to review, type `/new Explain this chart`. When ready, return to the workbook and use `/tasks` followed by `/resume 1` with the actual number. Doppio repeats the pending question. If planning was interrupted before input, it can plan again on the current view. A task marked **review** may have unfinished outcomes or uncertain input. Inspect the result. When resume is available, Doppio checks the current view before planning remaining work. Give a fresh instruction for an unconfirmed operation.
+
+If you interrupt a task with another request, use `/new` or explicitly ask Doppio to do that request first. When the child finishes, Doppio offers to return to its parent. Nested requests unwind one level at a time. A failed or cancelled child does not start another task.
+
+By default, Doppio also offers to return after recognizing unrelated speech that interrupted work. **Return automatically after interruptions** allows it to recheck and replan on your behalf. Silence alone never starts a task. A changed window, uncertain outcome or unresolved visual check stops the return. A pending clarification can be repeated without dispatching input.
+
+After you take control with the mouse or keyboard, Doppio waits for an explicit handback. Use **Hand back**, `/resume 1` or a spoken handback. A correction or extra detail alone leaves you in control. Doppio checks a fresh view for changes you made and can finish a visibly complete task without repeating it. After a handback, hidden results, past timing and unchanged settings may require a fresh instruction. Task titles and alerts can reveal request text to people looking at the screen.
+
+With **Proactive hints** enabled, Doppio can also recheck visible results of unfinished tasks on a changed shared view. Verified goals can finish silently. If a goal appears obsolete, check the task and revise or cancel it. These checks cannot restart actions. An offered hint creates no task until you accept it.
+
+At most four reminders can be active. Doppio checks visible conditions on the shared foreground window while idle, using the configured visual model. A reminder can miss a brief change or a change in a hidden window. It cannot click, switch windows or confirm an operation. Pausing the session retires reminders. Ending the session, expiration and service restart discard task records.
+
 ## Action questions
 
 Verified requests can change content or send a message directly. For a purchase, payment or administrator-level system change, the bar shows an action button, **Cancel** and the details. Click the button, click the command field and type the displayed phrase, or speak it with the microphone connected. Check that the field shows focus before typing. Return and the submit arrow return focus to the task before the target is rechecked. A question expires in 30 seconds. With **Speak** enabled Doppio reads the question aloud and leaves the details on screen.

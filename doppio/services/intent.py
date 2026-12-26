@@ -10,6 +10,7 @@ from ..core.ports import Decisions, Desktop, Metric
 from ..core.shortcuts import DirectChoices
 from ..core.workflows.windows import WindowRoute
 from ..domain.context import Conversation, Frame
+from ..domain.tasks import TASK_INTENTS, TURN_INTENTS, TaskBook
 from .jobs import Jobs
 
 Prediction = tuple[str, WindowRoute | None, DirectChoices | None]
@@ -38,9 +39,12 @@ class IntentCache:
         metric: Metric,
         batch: bool,
         desktop: Desktop,
+        tasks: TaskBook | None = None,
     ):
         self.models = models
         self.desktop = desktop
+        self.tasks = tasks
+        self.preselected_goal = False
         self.state = state
         self.scheduler = scheduler
         self.metric = metric
@@ -82,12 +86,19 @@ class IntentCache:
                     else:
                         direct.apps = {}
                         direct.button = None
+        admit = (
+            self.tasks is not None
+            and not self.preselected_goal
+            and not (self.tasks.current and self.tasks.current.status == "running")
+        )
         intent = await interpret(
             self.models,
             self.state,
             text,
             source,
             continuous=self.route_applications,
+            interrupted=self.tasks.intent_context() if admit else None,
+            admit=admit,
             windows=route,
             direct=direct,
             non_editing_page=(
@@ -98,7 +109,11 @@ class IntentCache:
                 and not any(item["role"].endswith("Field") for item in self.desktop.controls)
             ),
         )
-        if intent in {"ignore", "cancel", "stop", "clarify"}:
+        if (
+            intent in TASK_INTENTS
+            or intent in TURN_INTENTS
+            or intent in {"ignore", "cancel", "stop", "clarify"}
+        ):
             return intent, None, None
         return intent, route, direct if direct and direct.attempted else None
 

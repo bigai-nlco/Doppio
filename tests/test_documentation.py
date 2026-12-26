@@ -45,4 +45,9 @@ class DocumentationTests(unittest.TestCase):
                     self.assertIn(command, targets)
             for module in re.findall(r"\bpython(?:3)? -m (benchmark\.\w+)", text):
                 with self.subTest(guide=guide.relative_to(ROOT), module=module):
-                    self.assertTrue(ROOT.joinpath(*module.split(".")).with_suffix(".py").is_file())
+                    path = ROOT.joinpath(*module.split("."))
+                    self.assertTrue(
+                        path.with_suffix(".py").is_file()
+                        or (path / "__init__.py").is_file()
+                        and (path / "__main__.py").is_file()
+                    )

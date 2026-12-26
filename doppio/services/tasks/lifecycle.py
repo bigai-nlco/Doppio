@@ -1,0 +1,100 @@
+"""Foreground resumption and completion decisions inside the caller's work job."""
+
+from dataclasses import dataclass
+
+from ...core.scope import asks_for_instructions
+from ...core.workflows.checklist import review_checklist
+from ...core.workflows.context import Work
+from ...core.workflows.stages import review_phases
+from ...core.workflows.task_review import reconcile
+from ...domain.decisions import Rejected
+from ...domain.tasks import Task, TaskBook, surface
+from .admission import Resume
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Continuation:
+    task: Task
+    text: str
+    context: dict
+
+
+async def resume(
+    book: TaskBook, work: Work, epoch: int, source: str, request: Resume
+) -> Continuation | None:
+    """Bind only after review. No previous action, shortcut or permission is restored."""
+    item = request.task
+    update = request.amended or request.answer
+    try:
+        if blocked := book.blockers(item):
+            raise Rejected(f"Waiting for {blocked}.")
+        if request.answer:
+            if not item.target or surface(work.desktop.frame) != item.target:
+                raise Rejected("Return to the original foreground window before updating this task.")
+            item.amend("", request.answer)
+            if item.handoff:
+                work.ui.reply(
+                    f"Updated #{item.id}. You have control. Use /resume {item.id} when ready.",
+                    spoken=False,
+                )
+                return None
+        result = await reconcile(work, item, epoch=epoch, automatic=request.automatic)
+    except Rejected as exc:
+        work.ui.check_current()
+        work.ui.reply(str(exc), spoken=False)
+        return None
+    work.ui.check_current()
+    context = book.activate(
+        item,
+        work.state,
+        work.desktop.frame,
+        guidance=not work.settings.control or asks_for_instructions(item.goal),
+    )
+    if result == "done":
+        item.proof = "visual"
+        work.ui.reply(f"#{item.id} · The requested result is already visible.", spoken=False)
+        return None
+    work.state.clarification = item.question
+    if item.question and not update:
+        item.status = "waiting"
+        work.ui.reply(item.question["question"], spoken=False)
+        work.ui.emit("question")
+        return None
+    # Never forward a child's words or ignored speech as a parent's new instruction.
+    text = update or "Resume the paused task."
+    work.state.spans.append({"turn": work.ui.turn, "source": source, "text": text})
+    return Continuation(item, text, context)
+
+
+def offer(book: TaskBook, item: Task, previous_reply: str) -> Resume | str:
+    book.offered = item.id
+    if book.automatic and not (item.handoff or item.needs_review or item.bookmark):
+        return Resume(item, automatic=True)
+    if item.needs_review:
+        message = f"#{item.id} needs review. Inspect the result before giving a new instruction."
+    else:
+        message = f"Return to task #{item.id}? Use /resume {item.id}."
+    return f"{previous_reply}\n\n{message}".strip()
+
+
+async def finish(book: TaskBook, work: Work) -> Task | None:
+    """Close one foreground task. Only success can expose a parent for return."""
+    item = book.current
+    if (
+        item
+        and item.status == "running"
+        and (item.checklist or item.plan)
+        and not item.incomplete
+        and not work.state.clarification
+    ):
+        result = await (review_checklist(work, item) if item.checklist else review_phases(work, item))
+        work.ui.check_current()
+        if result != "done":
+            work.ui.reply(
+                f"#{item.id} · Some results still need review. Use /tasks {item.id} for details.",
+                spoken=False,
+            )
+    finished = book.finish(work.state, failed=False)
+    if finished and finished.status == "finished":
+        return book.parent_of(finished)
+    return None

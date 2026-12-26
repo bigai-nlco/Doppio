@@ -411,6 +411,14 @@
           "title": "Revision",
           "type": "boolean"
         },
+        "saved": {
+          "items": {
+            "$ref": "#/$defs/SavedTask"
+          },
+          "maxItems": 16,
+          "title": "Saved",
+          "type": "array"
+        },
         "voice": {
           "default": false,
           "title": "Voice",
@@ -1099,6 +1107,39 @@
         "ms"
       ],
       "title": "Metric",
+      "type": "object"
+    },
+    "Milestone": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "pattern": "^[a-z_]{1,32}$",
+          "title": "Operation",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "pending",
+            "unconfirmed",
+            "acknowledged",
+            "observed"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "step": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Step",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "step",
+        "operation",
+        "outcome"
+      ],
+      "title": "Milestone",
       "type": "object"
     },
     "Move": {
@@ -2068,6 +2109,64 @@
       "title": "Sample",
       "type": "object"
     },
+    "SavedTask": {
+      "additionalProperties": false,
+      "properties": {
+        "constraints": {
+          "default": "",
+          "maxLength": 160,
+          "title": "Constraints",
+          "type": "string"
+        },
+        "goal": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Goal",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "priority": {
+          "default": "normal",
+          "enum": [
+            "high",
+            "normal",
+            "low"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "proposals": {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "title": "Proposals",
+          "type": "integer"
+        },
+        "remaining": {
+          "default": "",
+          "maxLength": 160,
+          "title": "Remaining",
+          "type": "string"
+        },
+        "steps": {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "title": "Steps",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "goal",
+        "steps",
+        "proposals"
+      ],
+      "title": "SavedTask",
+      "type": "object"
+    },
     "Scan": {
       "additionalProperties": false,
       "properties": {
@@ -2509,6 +2608,156 @@
       "title": "TargetWindow",
       "type": "object"
     },
+    "TaskRow": {
+      "additionalProperties": false,
+      "properties": {
+        "bookmark": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bookmark"
+        },
+        "handoff": {
+          "default": false,
+          "title": "Handoff",
+          "type": "boolean"
+        },
+        "id": {
+          "exclusiveMinimum": 0,
+          "maximum": 9223372036854775807,
+          "title": "Id",
+          "type": "integer"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent"
+        },
+        "progress": {
+          "items": {
+            "$ref": "#/$defs/Milestone"
+          },
+          "maxItems": 12,
+          "title": "Progress",
+          "type": "array"
+        },
+        "proposals": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Proposals",
+          "type": "integer"
+        },
+        "receipt": {
+          "enum": [
+            "none",
+            "pending",
+            "acknowledged",
+            "unconfirmed"
+          ],
+          "title": "Receipt",
+          "type": "string"
+        },
+        "resumable": {
+          "default": false,
+          "title": "Resumable",
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "waiting",
+            "paused",
+            "watching",
+            "finished",
+            "cancelled",
+            "failed",
+            "review"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "steps": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Steps",
+          "type": "integer"
+        },
+        "title": {
+          "maxLength": 72,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "steps",
+        "proposals",
+        "receipt"
+      ],
+      "title": "TaskRow",
+      "type": "object"
+    },
+    "TaskSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "automatic": {
+          "default": false,
+          "title": "Automatic",
+          "type": "boolean"
+        },
+        "epoch": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "event": {
+          "const": "tasks",
+          "title": "Event",
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/TaskRow"
+          },
+          "maxItems": 16,
+          "title": "Items",
+          "type": "array"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "turn",
+        "event",
+        "items"
+      ],
+      "title": "TaskSnapshot",
+      "type": "object"
+    },
     "Text": {
       "additionalProperties": false,
       "properties": {
@@ -2812,6 +3061,7 @@
           "reply": "#/$defs/Reply",
           "status": "#/$defs/Notice",
           "target_window": "#/$defs/TargetWindow",
+          "tasks": "#/$defs/TaskSnapshot",
           "utterance": "#/$defs/Text"
         },
         "propertyName": "event"
@@ -2834,6 +3084,9 @@
         },
         {
           "$ref": "#/$defs/Reply"
+        },
+        {
+          "$ref": "#/$defs/TaskSnapshot"
         },
         {
           "$ref": "#/$defs/ConfirmationOnset"

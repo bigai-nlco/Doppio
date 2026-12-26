@@ -41,7 +41,12 @@ final class ProtocolFixtureTests: XCTestCase {
     return [
       ClientMessage.start(
         epoch: 1, mic: false, voice: false, control: true, proactive: false, assisted: false,
-        pace: "normal", effort: "default", instructions: "", apps: ["notes"]),
+        pace: "normal", effort: "default", instructions: "", apps: ["notes"],
+        saved: [[
+          "key": String(repeating: "a", count: 32), "goal": "Check totals", "steps": 2,
+          "proposals": 1, "constraints": "Read only", "remaining": "Check the last row",
+          "priority": "high",
+        ]]),
       ClientMessage.end(epoch: 2, stop: false),
       ClientMessage.end(epoch: 3, stop: true),
       pixels, heartbeat,
@@ -180,6 +185,26 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertEqual(model.endpoints["reasoning"], "test")
     model.start(microphone: true)
     try deliver(.invalidate)
+    try deliver(.tasks)
+    let row = try XCTUnwrap(model.taskRows.first)
+    XCTAssertEqual(row.status, .review)
+    XCTAssertEqual(row.receipt, .unconfirmed)
+    XCTAssertEqual(row.progress, ["Step 2 · press · unconfirmed"])
+    XCTAssertTrue(row.handoff)
+    XCTAssertFalse(row.resumable)
+    model.receive(try XCTUnwrap(fixtures("scenarios")["stale_tasks"] as? Message))
+    XCTAssertEqual(model.taskRows, [row])
+    model.manage(row, .resume)
+    XCTAssertTrue(model.draft.isEmpty)
+    XCTAssertFalse(model.busy)
+    model.draft = "Existing draft"
+    model.manage(row, .cancel)
+    XCTAssertEqual(model.draft, "Existing draft")
+    model.draft = ""
+    model.receive(try XCTUnwrap(fixtures("scenarios")["restored_tasks"] as? Message))
+    XCTAssertTrue(model.automaticReturn)
+    XCTAssertEqual(model.taskRows.first?.parent, 1)
+    XCTAssertEqual(model.taskRows.first?.resumable, true)
     try deliver(.listening)
     try deliver(.utterance)
     XCTAssertEqual(model.recentUtterances, ["Test"])
@@ -193,6 +218,55 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertFalse(model.busy)
     try deliver(.pause)
     XCTAssertFalse(model.active)
+    XCTAssertTrue(model.taskRows.isEmpty)
+    XCTAssertFalse(model.automaticReturn)
+  }
+
+  @MainActor func testSavedNotesAreExplicitBoundedAndIndependentOfTaskTitles() throws {
+    let suite = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let examples = try XCTUnwrap(fixtures("messages")["service"] as? [Message])
+    let snapshot = try XCTUnwrap(examples.first { ServiceEvent(record: $0) == .tasks })
+    let row = try XCTUnwrap(TaskRow.decode(snapshot)?.first)
+    let notes = TaskNotes(defaults: defaults)
+    XCTAssertTrue(notes.items.isEmpty)
+    XCTAssertFalse(notes.save("  ", for: row))
+    XCTAssertFalse(notes.save(String(repeating: "x", count: 241), for: row))
+    XCTAssertFalse(notes.save("Draft", for: row, remaining: String(repeating: "x", count: 161)))
+    XCTAssertFalse(notes.save("Draft", for: row, priority: "unknown"))
+    XCTAssertTrue(
+      notes.save(
+        "Check the current version", for: row, constraints: "Read only", remaining: "Last row",
+        priority: "high"))
+    let restored = TaskNotes(defaults: defaults)
+    let note = try XCTUnwrap(restored.items.first)
+    XCTAssertEqual(note.text, "Check the current version")
+    XCTAssertEqual(note.steps, 2)
+    XCTAssertEqual(note.proposals, 1)
+    let bytes = try XCTUnwrap(defaults.data(forKey: "taskNotes.v1"))
+    XCTAssertNil(bytes.range(of: Data(row.title.utf8)))
+    XCTAssertTrue(restored.saved.isEmpty)
+    restored.restore(note.id, enabled: true)
+    let reloaded = TaskNotes(defaults: defaults)
+    XCTAssertEqual(reloaded.saved.first?["goal"] as? String, note.text)
+    XCTAssertEqual(reloaded.saved.first?["constraints"] as? String, "Read only")
+    XCTAssertEqual(reloaded.saved.first?["remaining"] as? String, "Last row")
+    XCTAssertEqual(reloaded.saved.first?["priority"] as? String, "high")
+    var done = try XCTUnwrap(snapshot["items"] as? [Message])
+    done[0]["bookmark"] = note.key
+    done[0]["status"] = "finished"
+    done[0]["steps"] = 4
+    reloaded.update(try XCTUnwrap(TaskRow.decode(["items": done])))
+    XCTAssertTrue(TaskNotes(defaults: defaults).saved.isEmpty)
+    XCTAssertEqual(reloaded.items.first?.steps, 4)
+    reloaded.forget(note.id)
+    XCTAssertTrue(TaskNotes(defaults: defaults).items.isEmpty)
+    for i in 1...16 { XCTAssertTrue(reloaded.save("Note \(i)", for: row)) }
+    XCTAssertFalse(reloaded.save("One too many", for: row))
+    defaults.set(Data([0]), forKey: "taskNotes.v1")
+    XCTAssertFalse(TaskNotes(defaults: defaults).save("Overwrite", for: row))
+    XCTAssertEqual(defaults.data(forKey: "taskNotes.v1"), Data([0]))
   }
 
   func testMalformedServiceEnvelopesAreRejected() throws {

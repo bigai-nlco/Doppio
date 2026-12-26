@@ -197,6 +197,7 @@ struct Lease {
     return observedTimeline.workspace
   }
   var committedRequest: () -> String = { "" }
+  var literalRequest: (String) -> String = { $0 }
   private var insertionOwnership = FieldRevision.Ownership()
   private let adapters = Adapters()
   var onReview: (Review?) -> Void = { _ in }
@@ -457,7 +458,7 @@ struct Lease {
           try await awaitFieldReview(frame, ticket: ticket, expires: frame.time + 12)
           if op == "select_text" {
             exact = try await ExactText.bind(
-              data, request: committedRequest(), on: frame.surface,
+              data, request: literalRequest(committedRequest()), on: frame.surface,
               image: capture.foregroundImage(frame.surface))
             try await awaitFieldReview(frame, ticket: ticket, expires: frame.time + 12)
             bound = data["text"] as? String ?? ""

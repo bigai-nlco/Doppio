@@ -48,6 +48,7 @@ The code separates policy decisions from external APIs and process lifetime. The
 | [Core](../doppio/core/) | User intent, accessible control resolution, plan execution, risk review, progress checks and target selection | [agent.py](../doppio/core/agent.py), [intent.py](../doppio/core/intent.py), [selection.py](../doppio/core/selection.py), [targeting.py](../doppio/core/targeting.py) |
 | Workflows | Bounded delegated operations sharing the same desktop approval path and evidence | [core/workflows/](../doppio/core/workflows/) |
 | Session services | Epoch transitions, replaceable jobs, ASR overlap, intent prefetch, interruption and paced playback | [session.py](../doppio/services/session.py), [jobs.py](../doppio/services/jobs.py), [segments.py](../doppio/services/segments.py), [voice.py](../doppio/services/voice.py), [playback.py](../doppio/services/playback.py) |
+| Task management | Goal admission, versioned requirements, stage planning, evidence, explicit queue selection, interruption checkpoints and idle review | [TaskManager](../doppio/services/tasks/manager.py), [TaskBook](../doppio/domain/tasks.py), [TaskPlan](../doppio/domain/planning.py), [resume checks](../doppio/core/workflows/task_review.py) |
 | Provider clients | Independent HTTP pools, SSE parser, choices, image normalization, realtime speech and detector process management | [gateway.py](../doppio/providers/gateway.py), [http.py](../doppio/providers/http.py), [responses.py](../doppio/providers/responses.py), [choices.py](../doppio/providers/choices.py), [realtime.py](../doppio/providers/realtime.py), [batch.py](../doppio/batch.py) |
 | Desktop adapters | Private stdio, observation replacement, one-shot receipts and service probes | [stdio.py](../doppio/adapters/stdio.py), [desktop.py](../doppio/adapters/desktop.py), [doctor.py](../doppio/adapters/doctor.py) |
 | Process assembly | Load credentials, compose the live services, bind the desktop sink and select doctor or serve mode | [entry point](../doppio/__main__.py), [runtime.py](../doppio/runtime.py), [speech.py](../doppio/speech.py) |
@@ -60,6 +61,7 @@ The [backend development guide](backend.md) covers interface contracts, ownershi
 | Component | Responsibility |
 |---|---|
 | `main.swift`, `Views.swift` | Launch checks, session panel, menus, overlays and visual state |
+| [TaskPanel.swift](../mac/Sources/Doppio/TaskPanel.swift) | Live task list, return preferences and opt-in restoration of saved guidance tasks |
 | `SettingsWindows.swift`, `Settings.swift`, `ModelSettings.swift`, `Permissions.swift` | Settings dashboard, model service editors, mandatory setup window and links to macOS privacy controls |
 | `Companion.swift`, `Bridge.swift`, `ActivityMonitor.swift` | Session lifecycle, task takeover, sensor settings and helper process |
 | `WindowDirectory.swift`, `WindowShare`, `BackgroundControls.swift` | Enumerate eligible surfaces, verify presentation and constrain covered buttons |

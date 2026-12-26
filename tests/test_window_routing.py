@@ -224,7 +224,37 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.send("receipt", id=choice["id"], result="ok")
         self.session.accept(frame(2, B))
         await self.drain()
+        self.send("say", text="/resume 1")
+        await self.drain()
+        self.assertIn("No verified task window", self.emitted("reply")[-1]["text"])
         self.models.reason.assert_not_called()
+        self.assertFalse(self.emitted("action"))
+
+    async def test_resume_uses_the_bound_destination_instead_of_the_starting_window(self):
+        self.models.reason.return_value = Plan.model_validate(
+            {"alternatives": [{"op": "ask"}], "say": "Which page?"}
+        )
+        self.send("say", text="Review the other document")
+        await self.drain()
+        (choice,) = self.emitted("target_window")
+        self.send("receipt", id=choice["id"], result="ok")
+        self.session.accept(frame(2, B, foreground=False))
+        self.send("controls", seq=2, window="window-" + B, items=[])
+        await self.drain()
+        self.send("say", text="/pause")
+        await self.drain()
+        self.session.accept(frame(3, A))
+        self.send("say", text="/resume 1")
+        await self.drain()
+        self.assertIn("foreground window", self.emitted("reply")[-1]["text"])
+        windows = (
+            WindowEntry(key=A, name="TextEdit", front=False),
+            WindowEntry(key=B, name="Preview", front=True),
+        )
+        self.session.accept(frame(4, B, windows=windows))
+        self.send("say", text="/resume 1")
+        await self.drain()
+        self.assertEqual(self.emitted("reply")[-1]["text"], "Which page?")
         self.assertFalse(self.emitted("action"))
 
     async def test_only_target_pixels_reach_planning_and_no_background_raw_actions(self):
@@ -267,9 +297,9 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
                     window="window-" + A,
                     items=[dict(id="f" * 16, role="AXFocusedField", label="Private text")],
                 )
-                return dict(routing="general", window="ask", visibility="inspect")
+                return dict(intent="command", routing="general", window="ask", visibility="inspect")
             self.assertTrue(state["foreground_editor"])
-            return dict(routing="general", window="w0", visibility="inspect")
+            return dict(intent="command", routing="general", window="w0", visibility="inspect")
 
         self.models.ask.side_effect = vote
         self.send("say", text="Select the last word of this paragraph.")

@@ -256,6 +256,33 @@ final class ExactTextTests: XCTestCase {
       try ExactText.unique("Orbit", visible: "Orbit", start: Int.max, total: Int.max))
   }
 
+  func testResumeUsesOnlyTheMatchingLiveTaskAndCurrentTurnForExactText() throws {
+    func row(_ id: Int, _ status: TaskRow.Status) -> TaskRow {
+      TaskRow(
+        id: id, title: "Screen label", status: status, steps: 0, proposals: 0, receipt: .none,
+        parent: nil, bookmark: nil, handoff: false, resumable: status == .paused, progress: [])
+    }
+    var requests = TaskRequests()
+    let active = [row(1, .running)]
+    let paused = [row(1, .paused)]
+    let original = String(repeating: "Details ", count: 12) + "Underline Orbit"
+    requests.update(active, previous: [], turn: 1, submitted: original)
+    requests.update(paused, previous: active, turn: 2, submitted: nil)
+    requests.update(active, previous: paused, turn: 3, submitted: "/resume 1")
+    let data: Message = ["op": "select_text", "text": "Orbit", "then": styleData]
+    let bound = requests.resolve("/resume 1", turn: 3)
+    XCTAssertEqual(try ExactText.literal(data, request: bound), "Orbit")
+    XCTAssertThrowsError(
+      try ExactText.literal(data.merging(["text": "Screen label"]) { _, new in new }, request: bound))
+    XCTAssertEqual(requests.resolve("/resume 2", turn: 3), "")
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 4), "")
+    XCTAssertEqual(requests.resolve("New request", turn: 3), "New request")
+    requests.update([row(2, .running)], previous: paused, turn: 4, submitted: "/resume 1")
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 4), "")
+    requests.update(active, previous: paused, turn: 5, submitted: "/resume 1")
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 5), "")
+  }
+
   func testSelectionCannotNameScreenOnlyTextOrSupplyOffsets() throws {
     let data: Message = ["op": "select_text", "text": "Orbit", "then": styleData]
     XCTAssertEqual(try ExactText.literal(data, request: "Underline Orbit"), "Orbit")

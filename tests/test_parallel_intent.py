@@ -407,7 +407,11 @@ class BatchedIntent(unittest.IsolatedAsyncioTestCase):
 
     async def test_one_button_press_and_no_label_tree_in_request(self):
         self.models.ask.return_value = dict(
-            routing="general", direct_target="button", direct_scope="single", button_goal="gesture"
+            intent="command",
+            routing="general",
+            direct_target="button",
+            direct_scope="single",
+            button_goal="gesture",
         )
         self.send("say", text="Press Next")
         (action,) = await self.output()
@@ -471,7 +475,11 @@ class BatchedIntent(unittest.IsolatedAsyncioTestCase):
         async def change(*_):
             self.send("frame", app="example", window="w", seq=2, image="other")
             return dict(
-                routing="general", direct_target="button", direct_scope="single", button_goal="gesture"
+                intent="command",
+                routing="general",
+                direct_target="button",
+                direct_scope="single",
+                button_goal="gesture",
             )
 
         self.models.ask.side_effect = change

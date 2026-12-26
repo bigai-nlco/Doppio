@@ -1,4 +1,6 @@
 {
+  "restored_tasks": {"event":"tasks","epoch":1,"turn":1,"automatic":true,"items":[{"id":2,"title":"Check totals","status":"paused","steps":2,"proposals":1,"receipt":"none","resumable":true,"bookmark":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent":1}]},
+  "stale_tasks": {"event":"tasks","epoch":1,"turn":0,"items":[]},
   "coverage": [
     {"event":"controls","epoch":1,"window":"A","seq":1,"items":[{"id":"0123456789abcdef","role":"AXButton","label":"Next"}]},
     {"event":"controls","epoch":1,"window":"A","seq":1,"items":[],"incomplete":true},

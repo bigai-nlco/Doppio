@@ -42,6 +42,7 @@ private struct Glass: View {
 }
 
 struct Bar: View {
+  @State private var showingTasks = false
   @ObservedObject var model: Companion
   var resize: (CGSize) -> Void
   private var folded: Bool {
@@ -149,6 +150,14 @@ struct Bar: View {
         label: model.paused ? "Paused. Submit a task to resume sharing." : "Task",
         keepFocus: model.keepFocus && model.review == nil, submit: model.submit
       ).frame(maxWidth: .infinity)
+      Button {
+        showingTasks.toggle()
+      } label: {
+        Image(systemName: "checklist").frame(width: 22, height: 26)
+      }.buttonStyle(.plain).accessibilityLabel("Tasks").help("Tasks")
+        .popover(isPresented: $showingTasks) {
+          TaskPanel(model: model, notes: model.taskNotes)
+        }
       if model.waitingForStart {
         ProgressView().controlSize(.small).accessibilityLabel("Starting Doppio")
       } else {

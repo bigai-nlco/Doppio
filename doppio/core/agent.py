@@ -54,6 +54,7 @@ from .intent import control_candidate, edit_mark
 from .scope import asks_for_instructions, may_have_more_steps, names_button
 from .shortcuts import DirectChoices
 from .workflows.captions import acknowledge_edit, apply_change
+from .workflows.checklist import check_plan, may_propose_subgoals, review_checklist
 from .workflows.context import Work
 from .workflows.delegation import anchors, current_board, delegate, manual_move
 from .workflows.direct_edits import direct_edit, remember_insertion, revision_for
@@ -83,6 +84,7 @@ from .workflows.navigation import (
 )
 from .workflows.observation import Observation
 from .workflows.outcomes import TurnGoal
+from .workflows.stages import review_phases
 from .workflows.video import scan
 from .workflows.visual_links import visual_result
 from .workflows.windows import InputRecovery, WindowRoute
@@ -344,6 +346,8 @@ async def _execute(
         return
     if intent in ("left", "right", "up", "down"):
         await manual_move(work, intent, source)
+        if work.task:
+            work.task.proof = "gesture"
         return
     if intent == "content":
         if not work.state.memory:
@@ -465,6 +469,8 @@ async def _execute(
     if intent == "launch" and not guide and source in {"typed", "speech"}:
         try:
             if await launch_only(work, text):
+                if work.task:
+                    work.task.proof = "gesture"
                 return
         except Uncertain:
             # The fast path has no accepted target. The committed command can
@@ -496,8 +502,11 @@ async def plan_steps(
     initial: Plan | None = None,
     table: DirectChoices | None = None,
     instruction: DirectChoices | None = None,
+    resumed_task: dict | None = None,
 ) -> None:
     proactive = source == "proactive"
+    if work.task and guide:
+        work.task.guidance_only = True
     progress = Progress()
     opened_views: set[str] = set()
     navigation_progress = ""
@@ -545,6 +554,8 @@ async def plan_steps(
         recovery.check()
         frame = work.desktop.frame
         work.desktop.metric("turn_step", step + 1)
+        if work.task:
+            work.task.steps += 1
         if goal.surface and not goal.surface.same_surface(frame):
             if await recover(goal.surface):
                 frame = work.desktop.frame
@@ -590,6 +601,11 @@ async def plan_steps(
             if await recover(frame, "background"):
                 frame = work.desktop.frame
         image = frame.image if frame else ""
+        observation = (
+            Observation.capture(work.desktop, frame)
+            if (proactive or intent == "screen_reply") and frame
+            else None
+        )
         allowed = available(frame.app if frame else None, guide, work.settings.assisted, source)
         if frame and frame.desktop:
             allowed &= {"open", "search", "captions", "done", "fail", "ask"}
@@ -627,7 +643,64 @@ async def plan_steps(
                 raise MissingTarget("The selection is unavailable.")
             selected_view.check(work, frame)
             allowed = {"style_text"}
+        if resumed_task:
+            # A reference to a past goal never supplies fresh consent for a protected effect.
+            allowed -= {
+                "send",
+                "send_visible",
+                "round",
+                "photo",
+                "compose",
+                "revise",
+                "play",
+                "track",
+                "clock",
+                "video",
+                "scan",
+            }
+            if resumed_task["from_previous_session"]:
+                allowed &= {"ask", "fail", "done", "overlay"}
         state = snapshot(work, text, source, frame, allowed)
+        checklist_view = None
+        if work.task and work.task.plan and work.task.plan.fragments and frame:
+            checklist_view = Observation.capture(work.desktop, frame)
+            if work.task.proposals > work.task.last_reviewed and not selected:
+                if await review_phases(work, work.task) != "remaining":
+                    work.state.clarification = None
+                    return
+        if (
+            work.task
+            and work.task.checklist
+            and not selected
+            and (not goal.surface or (work.task.plan and work.task.plan.needs_history))
+        ):
+            if await review_checklist(work, work.task) != "remaining":
+                work.state.clarification = None
+                return
+            state["subgoals"] = work.task.checklist.snapshot()
+            checklist_view = Observation.capture(work.desktop, frame)
+        elif (
+            not step
+            and not guide
+            and not answered
+            and source in {"typed", "speech"}
+            and intent == "command"
+            and may_propose_subgoals(work, frame)
+        ):
+            state["allow_subgoals"] = True
+            checklist_view = Observation.capture(work.desktop, frame)
+        if work.task:
+            if work.task.changes:
+                state["task_spec"] = work.task.spec.context()
+            if work.task.plan:
+                state["task_plan"] = work.task.plan.context()
+        if resumed_task:
+            state["resumed_task"] = resumed_task
+            # Reviewers which only consume current_request must see the actual scope too.
+            assert work.task
+            state["current_request"] = (
+                f"Paused goal: {work.task.spec.effective_request}\nCurrent instruction: {text}"
+            )
         if answered:
             state["pending_question"] = answered
         if selected:
@@ -636,6 +709,8 @@ async def plan_steps(
             goal.resume(state, work.desktop)
             if navigation_progress == "activated_button" and goal.inspect_first(work.desktop.controls):
                 if await goal.complete(work, state, frame):
+                    if work.task:
+                        work.task.proof = "visual"
                     work.state.memory = ""
                     return
                 await goal.distinguish_step(work, state, frame)
@@ -667,6 +742,14 @@ async def plan_steps(
             navigation_progress = ""
         if "revise" in allowed:
             state["revisable"] = revision_for(work, frame)
+        if intent in {"reply_only", "screen_reply"}:
+            if intent == "reply_only":
+                image = ""
+            allowed = {"done", "fail"}
+            state.update(available_ops=sorted(allowed), reply_only=True)
+            if intent == "reply_only":
+                for key in ("app", "controls", "marks", "active_service", "foreground_workspace"):
+                    state.pop(key, None)
         if not step and intent == "clarify":
             allowed = {"ask"}
             state = {
@@ -750,6 +833,8 @@ async def plan_steps(
             and not selected
             and await goal.complete(work, state, frame)
         ):
+            if work.task:
+                work.task.proof = "visual"
             work.state.memory = ""
             return
         if goal.incomplete and goal.incomplete.same_view(frame):
@@ -831,7 +916,7 @@ async def plan_steps(
             continue
         if intent == "clarify" and (len(plan.alternatives) != 1 or plan.alternatives[0].op != "ask"):
             raise Rejected("Please clarify the next step.")
-        if proactive and (not frame or not frame.same_view(work.desktop.frame)):
+        if proactive and (not observation or not observation.current(work.desktop)):
             return
         if (
             not step
@@ -864,6 +949,8 @@ async def plan_steps(
             # The planner has inspected a fresh post-input image. A silent
             # terminal step has no speech, authority or further action to vet.
             work.state.memory = plan.memory
+            if work.task:
+                work.task.proof = "visual"
             work.desktop.metric("silent_finish", 1)
             return
         observed_input = None
@@ -1012,8 +1099,16 @@ async def plan_steps(
             allowed = {"ask"}
             action = await work.models.select(plan, clarification, "")
         work.ui.check_current()
-        if proactive and (not frame or not frame.same_view(work.desktop.frame)):
+        if proactive and (not observation or not observation.current(work.desktop)):
             return
+        if intent == "screen_reply" and (not observation or not observation.current(work.desktop)):
+            raise Rejected("The shared view changed. Ask again on a current view.")
+        if resumed_task and (
+            not frame
+            or not frame.same_view(work.desktop.frame)
+            or work.desktop.frame.surface_seq > frame.seq
+        ):
+            raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         stage = state.get("navigation_progress")
         if (
             frame
@@ -1182,6 +1277,9 @@ async def plan_steps(
                 raise MissingTarget("The requested gesture could not be verified.")
         recovery.check()
         verify(action, allowed, work, frame)
+        if work.task and not await check_plan(work, plan, action, state, checklist_view):
+            work.state.clarification = None
+            return
         if frame and not frame.foreground and isinstance(action, Press) and plan._routine is not action:
             raise MissingTarget("This control requires a foreground window.")
         if quick is plan and isinstance(action, (Fill, Insert, Revise)):
@@ -1193,7 +1291,10 @@ async def plan_steps(
             if isinstance(action, Captions):
                 surface = surface.change(action, plan.say)
             silent = surface.text_only or (isinstance(action, Overlay) and action.silent)
-            work.ui.reply(plan.say, spoken=work.settings.voice and not proactive and not silent)
+            if proactive and action.op == "done" and plan.suggest_task and plan.say.strip():
+                work.ui.suggest(plan.say)
+            else:
+                work.ui.reply(plan.say, spoken=work.settings.voice and not proactive and not silent)
         # The approved text and the caption are published in the same event-loop
         # turn. TTS may lag on a batch API. Never make the display wait for it.
         if isinstance(action, Captions):
@@ -1205,20 +1306,36 @@ async def plan_steps(
         if not proactive:
             work.state.memory = plan.memory
             if action.op == "ask":
-                work.state.ask(text, plan.say, answered)
+                work.state.ask(state["current_request"] if resumed_task else text, plan.say, answered)
                 work.ui.emit("question")
             else:
                 work.state.clarification = None
         consecutive_waits = consecutive_waits + 1 if isinstance(action, Wait) else 0
         match action:
             case Finish():
+                if work.task and action.op == "done":
+                    if not work.task.progress and plan.say.strip():
+                        work.task.proof = "guidance" if guide else "response"
+                    elif (
+                        image
+                        and frame
+                        and frame.same_view(work.desktop.frame)
+                        and not frame.controls_incomplete
+                    ):
+                        work.task.proof = "visual"
+                if work.task and action.op == "fail":
+                    work.task.incomplete = True
                 return
             case Captions():
                 if plan.more:
                     continue
+                if work.task:
+                    work.task.proof = "guidance"
                 return
             case Overlay():
                 work.ui.overlay(action)
+                if work.task:
+                    work.task.proof = "guidance"
                 if guide:
                     return
             case Wait():
@@ -1386,6 +1503,8 @@ async def plan_steps(
                         work, state, action, frame, pending
                     ):
                         record["receipt"] = "Inserted text verified on screen. Nothing submitted."
+                        if work.task:
+                            work.task.proof = "readback"
                         work.desktop.metric("field_visible_match", 1)
                         work.ui.emit("status", message="Text verified on screen")
                         return
@@ -1425,6 +1544,8 @@ async def plan_steps(
                     # a nested effect as part of the completed operation.
                     record["action"] = data | {"then": None}
                     if not action.then:
+                        if work.task:
+                            work.task.proof = "readback"
                         work.desktop.metric("goal_native_readback", 1)
                         return
                     selected = action.model_copy(deep=True)
@@ -1441,6 +1562,8 @@ async def plan_steps(
                         raise UnverifiedReaction("Check the formatting before continuing.")
                     work.desktop.metric("goal_native_readback", 1)
                     work.desktop.metric("goal_done", 1)
+                    if work.task:
+                        work.task.proof = "readback"
                     return
                 if action.op in {"send", "send_visible"}:
                     return
@@ -1467,6 +1590,13 @@ async def plan_steps(
                     )
                     work.state.task_window = current.target
                     navigation_progress = "opened_result"
+                elif (
+                    work.task
+                    and (work.task.checklist or work.task.plan)
+                    and action.op in {"fill", "insert", "key", "canvas_text"}
+                ):
+                    # A receipt alone cannot verify the requested outcomes.
+                    await work.desktop.settle(frame, pace=work.settings.pace if plan.more else 0)
                 elif plan.more:
                     if action.op in {"compose", "clock", "video", "fill", "insert", "canvas_text"}:
                         # These adapters have their own readbacks, not a native input timestamp.
@@ -1515,16 +1645,29 @@ async def plan_steps(
                         and await insertion_complete(work, state, action, frame, current)
                     ):
                         work.state.memory = ""
+                        if work.task:
+                            work.task.proof = "visual"
                         work.desktop.metric("silent_finish", 1)
                         return
-                elif work.desktop.timed_input and (
+                elif (
+                    work.desktop.timed_input or (work.task and (work.task.checklist or work.task.plan))
+                ) and (
                     action.op in {"click", "press", "drag", "scroll", "type"}
                     or data.get("key") == "enter"
                 ):
                     # A visible reaction is useful even on a final click. It cannot prove delivery.
                     await work.desktop.settle(frame)
         if not plan.more:
+            if work.task and work.task.plan and work.task.proposals > work.task.last_reviewed:
+                review = review_checklist if work.task.checklist else review_phases
+                await review(work, work.task)
+            if work.task and (
+                goal.scope == "gesture" or isinstance(action, Open) and goal.scope is None
+            ):
+                work.task.proof = "gesture"
             return
     if not proactive:
+        if work.task:
+            work.task.incomplete = True
         work.desktop.metric("turn_step_limit", 1)
         work.ui.emit("status", message="Step limit reached. Inspect before continuing.")

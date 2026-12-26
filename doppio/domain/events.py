@@ -16,7 +16,18 @@ class Message(Strict):
     epoch: Epoch
 
 
+class SavedTask(Strict):
+    key: str = Field(pattern="^[a-f0-9]{32}$")
+    goal: str = Field(min_length=1, max_length=240, repr=False)
+    steps: int = Field(ge=0, le=2**31 - 1)
+    proposals: int = Field(ge=0, le=2**31 - 1)
+    constraints: str = Field(default="", max_length=160, repr=False)
+    remaining: str = Field(default="", max_length=160, repr=False)
+    priority: Literal["high", "normal", "low"] = "normal"
+
+
 class Control(Message):
+    saved: list[SavedTask] = Field(default_factory=list, max_length=16, repr=False)
     event: Literal["control"]
     mode: Literal["start", "pause", "stop"]
     mic: bool = False

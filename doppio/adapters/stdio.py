@@ -19,6 +19,7 @@ def write(message: dict) -> None:
 
 async def serve(models: Models) -> int:
     session = Session(models, write)
+    session.task_updates = True
     override = os.getenv("DOPPIO_METRICS_PATH", "")
     models.metric = Metrics(
         lambda name, ms: session.emit("metric", name=name, ms=ms),

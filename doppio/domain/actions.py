@@ -395,12 +395,42 @@ class Plan(Strict):
     _approval: Approval | None = PrivateAttr(default=None)
     _goal: Literal["gesture", "outcome", "sequence"] | None = PrivateAttr(default=None)
     alternatives: list[Action] = Field(min_length=1, max_length=4)
+    subgoals: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
+        default=None, min_length=1, max_length=6, repr=False
+    )
+    phases: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
+        default=None, min_length=2, max_length=6, repr=False
+    )
+    constraints: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
+        default=None, min_length=1, max_length=6, repr=False
+    )
+    ordered: bool = False
+    check_phase: bool = False
+    stages: (
+        list[Annotated[list[Annotated[int, Field(ge=1, le=6)]], Field(min_length=1, max_length=6)]]
+        | None
+    ) = Field(default=None, min_length=1, max_length=6)
+    focus: list[Annotated[int, Field(ge=1, le=6)]] | None = Field(
+        default=None, min_length=1, max_length=6
+    )
+    stage_order: list[Annotated[int, Field(ge=1, le=6)]] | None = Field(
+        default=None, min_length=1, max_length=6
+    )
+    suggest_task: bool = False
     say: str = Field(default="", max_length=500)
     memory: str = Field(default="", max_length=1100)
     more: bool = False
 
     @model_validator(mode="after")
     def check_captions(self):
+        if (self.constraints or self.ordered) and not (self.phases or self.subgoals):
+            raise ValueError("Constraints and ordering require outcomes")
+        if self.phases and (self.subgoals or self.stages):
+            raise ValueError("Use phases or jointly verifiable outcomes")
+        if self.check_phase and (
+            self.say or not self.more or any(a.op != "wait" for a in self.alternatives)
+        ):
+            raise ValueError("A phase check must be a silent, nonterminal wait")
         for item in self.alternatives:
             if isinstance(item, (SelectText, StyleText)) and (
                 len(self.alternatives) != 1 or self.say or (self.more and isinstance(item, StyleText))

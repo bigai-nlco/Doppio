@@ -1088,7 +1088,17 @@ async def review_reply(decider: Decisions, plan: Plan, state: dict, image: str, 
         for record in state.get("recent_operations", [])[-2:]
         if "paused_candidate" in record
     ]
-    if state.get("verify_outcome"):
+    if state.get("verify_outcome") or (
+        state.get("allow_subgoals")
+        and not state.get("reply_only")
+        and image
+        and not plan.say
+        and not plan.more
+        and not receipts
+        and not inspections
+        and len(plan.alternatives) == 1
+        and plan.alternatives[0].op == "done"
+    ):
         if not image:
             raise MissingTarget("No current view to verify the requested result.")
         objective = (
