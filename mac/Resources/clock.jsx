@@ -36,10 +36,7 @@
     }
     return true;
   }
-  if (mode==="create") {
-    doc=app.documents.add(DocumentColorSpace.RGB,size,size);
-    layer=doc.layers.add(); layer.name=label;
-  } else {
+  if (mode!=="create") {
     if(mode!=="style" && mode!=="tick") return "ERROR Unknown clock operation";
     doc=app.activeDocument;
     layer=owned(doc.layers);
@@ -80,6 +77,11 @@
     }
   }
   try {
+    if(mode==="create") {
+      doc=app.documents.add(DocumentColorSpace.RGB,size,size);
+      layer=doc.layers.add();
+      layer.name=label;
+    }
     if(mode!=="tick") group=layer.groupItems.add();
     bounds=doc.artboards[0].artboardRect;
     cx=(bounds[0]+bounds[2])/2; cy=(bounds[1]+bounds[3])/2;

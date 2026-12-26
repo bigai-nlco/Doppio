@@ -23,7 +23,7 @@ function collection(make) {
   return items
 }
 
-function fixture() {
+function documentFixture() {
   let time = 0
   const faults = {}
   function group() {
@@ -63,12 +63,93 @@ function fixture() {
       app, RGBColor: class {}, DocumentColorSpace: {RGB: 1}, Date: clock,
     }, {timeout: 500})
   }
-  assert.match(run("create"), /^Verified hands/)
   return {
-    run, layers, groups: layers[1].groupItems, marker, faults,
+    run, layers, artboard: doc.artboards[0], marker, faults,
     advance(seconds) { time += seconds }
   }
 }
+
+function fixture() {
+  const f = documentFixture()
+  assert.match(f.run("create"), /^Verified hands/)
+  return {...f, groups: f.layers[1].groupItems}
+}
+
+function onAdd(items, prepare) {
+  const add = items.add
+  items.add = () => {
+    const item = add()
+    prepare(item)
+    return item
+  }
+}
+
+for (const rail of [false, true]) {
+  const style = rail ? "railway" : "numbered"
+  for (const [stage, inject] of [
+    ["layer naming", (f, fail) => {
+      onAdd(f.layers, layer => Object.defineProperty(layer, "name", {set: fail}))
+    }],
+    ["group allocation", (f, fail) => {
+      onAdd(f.layers, layer => { layer.groupItems.add = fail })
+    }],
+    ["artboard access", (f, fail) => {
+      Object.defineProperty(f.artboard, "artboardRect", {get: fail})
+    }],
+    ["group cleanup after a hand readback error", (f, fail) => {
+      f.faults.hand = true
+      onAdd(f.layers, layer => onAdd(layer.groupItems, group => { group.remove = fail }))
+    }]
+  ]) {
+    test(`Failed ${stage} removes only the new ${style} clock layer`, () => {
+      const f = documentFixture()
+      const [unrelated] = f.layers
+      let calls = 0
+      inject(f, () => {
+        calls++
+        throw new Error(stage)
+      })
+      assert.match(f.run("create", rail), /^ERROR/)
+      assert.equal(calls, 1)
+      assert.equal(f.layers.length, 1)
+      assert.equal(f.layers[0], unrelated)
+      assert.equal(unrelated.groupItems[0].textFrames[0], f.marker)
+      assert.equal(f.marker.contents, "D7-keep")
+    })
+  }
+
+  test(`An incomplete ${style} clock is discarded before the group gets its name`, () => {
+    const f = documentFixture()
+    let created
+    onAdd(f.layers, layer => onAdd(layer.groupItems, group => {
+      created = group
+      Object.defineProperty(group, "pageItems", {value: []})
+    }))
+    assert.match(f.run("create", rail), /^ERROR/)
+    assert.equal(created.name, undefined)
+    assert.equal(f.layers.length, 1)
+    assert.equal(f.marker.contents, "D7-keep")
+  })
+}
+
+test("Failed style setup never removes the original group", () => {
+  const f = fixture()
+  const original = f.groups[0]
+  f.groups.add = () => { throw new Error("Group allocation") }
+  assert.match(f.run("style", true), /^ERROR/)
+  assert.equal(f.groups.length, 1)
+  assert.equal(f.groups[0], original)
+})
+
+test("Failed tick readback keeps the existing clock and its layer", () => {
+  const f = fixture()
+  const layer = f.layers[1]
+  const original = f.groups[0]
+  f.faults.hand = true
+  assert.match(f.run("tick"), /^ERROR/)
+  assert.equal(f.layers[1], layer)
+  assert.equal(f.groups[0], original)
+})
 
 test("Style update preserves other artwork and ticks use absolute time after a delay", () => {
   const f = fixture()
