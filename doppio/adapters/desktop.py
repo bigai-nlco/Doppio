@@ -3,7 +3,7 @@
 import asyncio
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
 from ..core.candidates import workspace_controls
@@ -147,11 +147,13 @@ class NativeDesktop:
         metric: Metric,
         ensure_current: Callable[[], None],
         permitted: Callable[[], bool],
+        before_input: Callable[[], Awaitable[None]] | None = None,
     ):
         self.emit = emit
         self.metric = metric
         self.ensure_current = ensure_current
         self.permitted = permitted
+        self.before_input = before_input
         self.frame: Frame | None = None
         self.windows: tuple[WindowEntry, ...] = ()
         self.controls: list[dict] = []
@@ -306,6 +308,8 @@ class NativeDesktop:
 
     async def target_window(self, key: str, *, present: bool) -> Frame:
         """Bind one approved window and wait for an exact, fresh capture acknowledgement."""
+        if self.before_input:
+            await self.before_input()
         self.ensure_current()
         origin = self.frame
         if (
@@ -717,6 +721,8 @@ class NativeDesktop:
         routine: bool = False,
         approval: Approval | None = None,
     ) -> str:
+        if self.before_input:
+            await self.before_input()
         self.ensure_current()
         current = self.frame
         if not self.permitted() or not frame or not current or not frame.same_surface(current):
@@ -764,6 +770,14 @@ class NativeDesktop:
                 typing=action["op"] == "type",
                 scoped=action if routine and not approval else None,
             )
+            # Speech may have started during the repaint wait.
+            if self.before_input:
+                # A new scan can retire the target without changing any pixels.
+                invalidated = self.invalidated
+                await self.before_input()
+                self.ensure_current()
+                if invalidated.is_set() or not self.permitted() or not current.same_view(self.frame):
+                    raise Rejected("Input target changed. No input was dispatched.")
         if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
             raise Rejected("Input target changed. No input was dispatched.")
         if action["op"] in {"press", "fill", "insert"} and (

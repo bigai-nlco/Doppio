@@ -36,6 +36,16 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             "check_a0": question("Safe?", {"allow": "Safe", "deny": "Unsafe"}),
         }
 
+    async def test_interruption_abstention_requires_valid_review(self):
+        menu = {
+            "interruption": question("Effect?", {"interrupt": "Stop", "background": "Side conversation"})
+        }
+        self.gateway._decision.ask.side_effect = Abstained({})
+        self.gateway._reasoning.resolve.return_value = {"interruption": "approve"}
+        with self.assertRaises(Rejected):
+            await self.gateway.ask({}, menu)
+        self.gateway._reasoning.resolve.assert_awaited_once()
+
     async def test_local_operation_needs_a_positive_foreground_vote_or_full_resolution(self):
         context = dict(source="typed", front_choice="w1", unique_choices=[], foreground_editor="Editor")
         menu = {

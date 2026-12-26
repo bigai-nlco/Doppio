@@ -173,6 +173,8 @@ class Synthesis(Speech):
 
 
 class Runtime(Strict):
+    speech_interruption: Literal["immediate", "selective"] = "immediate"
+    interruption_prefetch: bool = True
     metrics_path: str = Field(default="", pattern=r"^$|^.+[.]jsonl$")
     min_probability: float = Field(default=0.82, gt=0.5, le=1)
     decision_timeout_s: float = Field(default=4, gt=0, le=60)

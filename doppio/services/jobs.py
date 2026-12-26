@@ -25,6 +25,16 @@ class Jobs:
         task.add_done_callback(self._finish)
         return task
 
+    def speculate(self, work: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
+        """The candidate owns cancellation. Never replace a prediction claimed by another turn."""
+        if self._closed:
+            work.close()
+            raise RuntimeError("Scheduler closed")
+        task = asyncio.create_task(work)
+        self._outstanding.add(task)
+        task.add_done_callback(self._finish)
+        return task
+
     def _finish(self, task: asyncio.Task) -> None:
         self._outstanding.discard(task)
         name = task.get_name()
@@ -49,5 +59,8 @@ class Jobs:
         self._closed = True
         self.cancel_all()
         pending = self._outstanding.difference({asyncio.current_task()})
+        for task in pending:
+            if not task.cancelling():
+                task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)

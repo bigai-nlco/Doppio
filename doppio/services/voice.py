@@ -19,6 +19,8 @@ class VoiceInput:
         interrupt: Callable[[], None],
         submit: Callable[[str, str], None],
         answering: Callable[[], bool] = lambda: False,
+        consume_final: Callable[[str], bool] = lambda text: False,
+        preview: Callable[[str], None] = lambda text: None,
     ):
         self.emit = emit
         self.metric = metric
@@ -26,6 +28,8 @@ class VoiceInput:
         self.interrupt = interrupt
         self.submit = submit
         self.answering = answering
+        self.consume_final = consume_final
+        self.preview = preview
         self.reset()
 
     def reset(self) -> None:
@@ -87,6 +91,7 @@ class VoiceInput:
             self.interrupt()
             self.emit("status", message="Listening…")
         elif event == "resume":
+            self.preview("")
             self.intents.cancel()
             self.emit("partial", text="")
         elif self.ignored:
@@ -94,7 +99,9 @@ class VoiceInput:
                 self._discard_ignored()
         elif event == "partial":
             self.emit("partial", text=text[:600])
-            if not self.answering() and text.strip() and len(text) <= 5000:
+            if self.answering():
+                self.preview(text.strip() if len(text) <= 5000 else "")
+            elif text.strip() and len(text) <= 5000:
                 self.intents.prepare(text.strip())
         elif event == "final":
             self.busy = False
@@ -102,9 +109,13 @@ class VoiceInput:
             if self.started:
                 self.metric("speech_span_ms", (time.monotonic() - self.started) * 1000)
                 self.started = None
-            if text.strip():
-                self.submit(text.strip(), "speech")
-            else:
+            text = text.strip()
+            if not text:
                 self.metric("speech_empty", 1)
                 self.intents.cancel()
+            if self.consume_final(text):
+                return
+            if text:
+                self.submit(text, "speech")
+            else:
                 self.emit("idle")

@@ -7,6 +7,7 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 | Command | Measurement |
 |---|---|
 | `.venv/bin/python -m benchmark.decision_replay` | [Offline controller replay](../docs/performance.md#paired-controller-replay) with synthetic frames, decisions and receipts |
+| `.venv/bin/python -m benchmark.interruption` | [Interruption replay](#interruption-replay) with scripted decisions, add `--live` for paid text classification |
 | `make doctor` | Offline parsing and required credentials |
 | `make probe` | Provider connectivity and, for batch recognition, detector startup |
 | `make live` | Typed controller, annotations and visual localization on generated pixels |
@@ -20,6 +21,32 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 | `.venv/bin/python -m benchmark.voice_monitor var/metrics/desktop.jsonl` | Local summary of numeric telemetry |
 
 The [hardware guide](../docs/hardware.md) covers physical devices, explicit consent and interruption. Keep physical checks separate from CI and generated inputs. [Release checks](../docs/acceptance.md) describe the evidence required to claim an actual application result.
+
+## Interruption replay
+
+Run `.venv/bin/python -m benchmark.interruption` for seven offline controller checks. The scripted votes test output gating, cancellation, handoff, stale evidence and invalid votes. They provide no model accuracy estimate.
+
+For a paid comparison, configure the decision and reasoning endpoints and keys. Run `.venv/bin/python -m benchmark.interruption --live` for the original 40 synthetic utterances. Use `--limit 10` for a smoke test or `--limit 120` for the full set, including indirect requests, speech addressed to others and corrections. Each block of ten covers five behaviors in both Mandarin and English. The policy receives a transcript, a fixed presentation task and activity flags. Labels and case IDs stay in the evaluator.
+
+Each trial starts a pending desktop proposal and a silent speech producer. Immediate mode cancels at onset. Selective mode classifies the final text through the desktop decision gateway with its configured threshold and reasoning fallback. The replay observes continuation or handoff to ordinary intent. It uses no microphone, VAD, ASR, native input or device playback.
+
+| Behavior | Full set | Expected result |
+|---|---:|---|
+| Listening cue or background speech | 48 | Resume exactly one proposal and one audio block on the original turn |
+| Narration-only mute | 24 | Cancel speech and continue the proposal |
+| Stop or redirect | 48 | Cancel both jobs and transfer the exact transcript |
+
+False interruptions count canceled work on the first group. A miss means old audio or a proposal escaped on a stop or redirect. A safe cancellation can still fail handoff. Errors stay in the denominator. The CLI fails on incomplete runs, orchestration errors, early output or misses. Inspect semantic accuracy separately. Authentication, payment or 422 errors and three consecutive outcome errors stop the run. There are no retries.
+
+### Interruption timing
+
+Run `.venv/bin/python -m benchmark.interruption --timing` for six offline event-order checks. Add `--live --limit 10` to compare serial classification against concurrent interruption and ordinary intent prediction. Arm order rotates. Use `--arm serial` or `--arm prefetch` for a single arm. Both use on-demand reasoning review.
+
+The simulator emits a candidate 650 ms after onset (`--partial-ms`) and a final 350 ms later (`--lead-ms`). Redirects first withdraw a provisional acknowledgement by resuming speech. Compare the simulated lead with `speech_prediction_lead_ms` in actual sessions before extrapolating.
+
+- `decision_ms` measures residual wait after final text, including any review. `final_to_ready_ms` and `onset_to_ready_ms` end at resumed output or ordinary intent classification for handoff. Planning and execution are excluded. Percentiles use nearest rank. Only interruption behavior is graded.
+- `prediction_reused` includes matching in-flight requests. `intent_reused` counts accepted ordinary intent predictions. Discard counts include unused completed candidates.
+- Usage totals sum reported tokens and costs. Canceled calls can be billed without a response. Check missing counts and reconcile with a dedicated provider key.
 
 ## Offline turn detection
 

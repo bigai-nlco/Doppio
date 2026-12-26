@@ -508,6 +508,12 @@ class VoiceSummary(unittest.TestCase):
                 record("session_start", 1),
                 record("turn_commit_ms", 2, 600),
                 record("speech_commit", 3),
+                record("speech_backchannel", 3),
+                record("speech_hold_ms", 3, 720),
+                record("speech_decision_ms", 3, 160),
+                record("speech_prediction_lead_ms", 3, 304),
+                record("speech_prediction_reused", 3),
+                record("speech_prediction_ready", 3),
                 record("proposal_open", 3),
                 record("decision_unavailable", 3),
                 record("reasoning_escalation", 3),
@@ -528,6 +534,12 @@ class VoiceSummary(unittest.TestCase):
         )
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["turn_commit_ms"], 600)
+        self.assertEqual(rows[0]["speech_backchannel"], 1)
+        self.assertEqual(rows[0]["speech_hold_ms"], 720)
+        self.assertEqual(rows[0]["speech_decision_ms"], 160)
+        self.assertEqual(rows[0]["speech_prediction_lead_ms"], 304)
+        self.assertEqual(rows[0]["speech_prediction_reused"], 1)
+        self.assertEqual(rows[0]["speech_prediction_ready"], 1)
         self.assertEqual(rows[0]["first_output_ms"], 250)
         self.assertEqual(rows[0]["decision_unavailable"], 1)
         self.assertEqual(rows[0]["reasoning_escalation"], 1)

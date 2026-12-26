@@ -3,7 +3,7 @@
 import asyncio
 import base64
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 
 from ..core.ports import Emit, Metric, Voice
@@ -11,7 +11,12 @@ from ..domain.decisions import Rejected
 
 
 async def play(
-    voice: Voice, text: str, emit: Emit, metric: Metric, owns_output: Callable[[], bool]
+    voice: Voice,
+    text: str,
+    emit: Emit,
+    metric: Metric,
+    owns_output: Callable[[], bool],
+    before_output: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     started = playhead = time.monotonic()
     first = True
@@ -27,12 +32,16 @@ async def play(
                 delay = playhead - time.monotonic() - 0.4
                 if delay > 0:
                     await asyncio.sleep(delay)
+                if before_output:
+                    await before_output()
                 if not owns_output():
                     return
                 emit("pcm", pcm=base64.b64encode(block).decode())
                 playhead = max(playhead, time.monotonic()) + len(block) / 48000
     if first:
         raise Rejected("No audio received")
+    if before_output:
+        await before_output()
     if owns_output():
         # Device buffers may outlive the producer. Consumers need both this
         # boundary and their own playback completion callback to detect silence.

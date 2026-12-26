@@ -1,7 +1,7 @@
 import asyncio
 import time
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import yaml
 
@@ -148,6 +148,442 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(speaker.cancelled())
         self.assertFalse(self.session.pending)
         self.assertTrue(self.session.active)
+
+    def hold_move(self):
+        self.config.runtime.speech_interruption = "selective"
+        work = self.session.start(
+            "work", self.session.desktop.dispatch({"op": "key", "key": "left"}, self.session.frame)
+        )
+        self.session.heard("start", "")
+        return work
+
+    async def test_backchannel_resumes_once_only_after_final(self):
+        self.models.ask.return_value = {"interruption": "backchannel"}
+        turn = self.session.turn
+        work = self.hold_move()
+        self.session.heard("partial", "mm")
+        self.session.heard("resume", "")
+        await self.settle()
+        self.assertFalse(work.done())
+        self.assertFalse(self.actions())
+        self.models.ask.assert_not_called()
+        self.send("frame", app="Test", window="A", seq=2, image="")
+        self.session.heard("final", "mm hmm")
+        await self.settle()
+        self.assertEqual(self.session.turn, turn)
+        self.assertEqual(len(self.actions()), 1)
+        self.assertFalse(self.session.spans)
+        self.assertFalse(any(m["event"] == "utterance" for m in self.events))
+        self.models.ask.assert_awaited_once()
+        self.assertEqual(self.models.ask.await_args.args[0]["utterance"], "mm hmm")
+        self.models.metric.assert_any_call("speech_backchannel", 1)
+
+    async def test_held_predictions_run_together_and_only_final_can_commit(self):
+        self.session.intents.delay = 0
+        release = asyncio.Event()
+        both = asyncio.Event()
+        seen = []
+
+        async def decide(state, questions):
+            seen.extend(questions)
+            if len(seen) == 2:
+                both.set()
+            await release.wait()
+            return {"interruption": "interrupt"} if "interruption" in questions else {"intent": "stop"}
+
+        self.models.ask.side_effect = decide
+        work = self.hold_move()
+        self.session.heard("partial", "stop")
+        self.session.heard("partial", "stop")
+        await asyncio.wait_for(both.wait(), 1)
+        self.assertCountEqual(seen, ["intent", "interruption"])
+        release.set()
+        await self.settle()
+        self.assertFalse(work.done())
+        self.assertTrue(self.session.active)
+        self.assertFalse(self.actions())
+        self.session.heard("final", "stop")
+        await self.settle()
+        self.assertFalse(self.session.active)
+        self.assertTrue(work.cancelled())
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.models.metric.assert_any_call("speech_prediction_reused", 1)
+        self.models.metric.assert_any_call("intent_reused", 1)
+
+    async def test_resumed_speech_discards_both_late_predictions_even_for_same_words(self):
+        self.session.intents.delay = 0
+        calls = []
+
+        async def decide(state, questions):
+            calls.append(next(iter(questions)))
+            if len(calls) <= 2:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    return {"interruption": "backchannel", "intent": "ignore"}
+            return {"interruption": "interrupt", "intent": "stop"}
+
+        self.models.ask.side_effect = decide
+        work = self.hold_move()
+        self.session.heard("partial", "stop")
+        await self.settle()
+        self.session.heard("resume", "")
+        self.session.heard("final", "stop")
+        await self.settle()
+        self.assertEqual(calls.count("interruption"), 2)
+        self.assertEqual(calls.count("intent"), 2)
+        self.assertTrue(work.cancelled())
+        self.assertFalse(self.session.active)
+        self.assertFalse(self.actions())
+        self.models.metric.assert_any_call("speech_prediction_discarded", 1)
+
+    async def test_context_change_prevents_reuse_of_completed_speech_predictions(self):
+        self.session.intents.delay = 0
+
+        async def decide(state, questions):
+            if state.get("context") == "old":
+                return {"interruption": "background", "intent": "ignore"}
+            return {"interruption": "interrupt", "intent": "stop"}
+
+        self.session.state.memory = "old"
+        self.models.ask.side_effect = decide
+        self.hold_move()
+        self.session.heard("partial", "stop")
+        await self.settle()
+        self.session.state.memory = "new"
+        self.session.heard("final", "stop")
+        await self.settle()
+        self.assertEqual(self.models.ask.await_count, 4)
+        self.assertFalse(self.session.active)
+        self.assertFalse(self.actions())
+
+    async def test_changed_desktop_rechecks_ordinary_intent_before_handoff(self):
+        self.session.intents.delay = 0
+        self.models.ask.side_effect = [
+            {"interruption": "interrupt"},
+            {"intent": "command"},
+            {"intent": "stop"},
+        ]
+        self.hold_move()
+        self.session.heard("partial", "stop")
+        await self.settle()
+        self.send("frame", app="Test", window="A", seq=2, image="different")
+        self.session.heard("final", "stop")
+        await self.settle()
+        self.assertEqual(self.models.ask.await_count, 3)
+        self.assertFalse(self.session.active)
+        self.assertFalse(self.actions())
+        self.models.metric.assert_any_call("speech_intent_discarded", 1)
+
+    async def test_failed_partial_cannot_cancel_work_before_final(self):
+        self.session.intents.delay = 0
+        self.models.ask.side_effect = [TimeoutError(), TimeoutError(), {"interruption": "backchannel"}]
+        work = self.hold_move()
+        self.session.heard("partial", "mm")
+        await self.settle()
+        self.assertFalse(work.done())
+        self.assertFalse(self.actions())
+        self.session.heard("final", "mm")
+        await self.settle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertFalse(any(m["event"] == "error" for m in self.events))
+
+    async def test_revision_replaces_a_completed_backchannel_with_a_stop(self):
+        self.session.intents.delay = 0
+
+        async def decide(state, questions):
+            if state["utterance"] == "mm":
+                return {"interruption": "backchannel", "intent": "ignore"}
+            return {"interruption": "interrupt", "intent": "stop"}
+
+        self.models.ask.side_effect = decide
+        work = self.hold_move()
+        self.session.heard("partial", "mm")
+        await self.settle()
+        self.session.heard("partial", "mm, stop")
+        await self.settle()
+        self.assertFalse(self.actions())
+        self.session.heard("final", "mm, stop")
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertFalse(self.session.active)
+        self.assertFalse(self.actions())
+        self.models.metric.assert_any_call("speech_prediction_discarded", 1)
+        self.models.metric.assert_any_call("speech_prediction_ready", 1)
+
+    async def test_no_early_resume_when_memory_changes_during_the_decision(self):
+        self.session.intents.delay = 0
+        gate = asyncio.Event()
+
+        async def decide(state, questions):
+            await gate.wait()
+            return {"interruption": "backchannel", "intent": "ignore"}
+
+        self.models.ask.side_effect = decide
+        work = self.hold_move()
+        self.session.heard("partial", "mm")
+        await self.settle()
+        self.session.heard("final", "mm")
+        await self.settle()
+        self.session.state.memory = "task changed"
+        gate.set()
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertFalse(self.actions())
+        self.models.metric.assert_any_call("speech_hold_stale", 1)
+
+    async def test_changed_pixels_even_if_restored_revoke_held_move(self):
+        self.models.ask.return_value = {"interruption": "background"}
+        work = self.hold_move()
+        self.send("frame", app="Test", window="A", seq=2, image="changed")
+        self.send("frame", app="Test", window="A", seq=3, image="abc")
+        self.session.heard("final", "side conversation")
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertFalse(self.actions())
+        self.models.metric.assert_any_call("speech_hold_stale", 1)
+
+    async def test_interruption_uses_normal_stop_path(self):
+        self.models.ask.side_effect = [{"interruption": "interrupt"}, {"intent": "stop"}]
+        work = self.hold_move()
+        self.session.heard("final", "stop listening")
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertFalse(self.session.active)
+        self.assertFalse(self.actions())
+
+    async def test_changed_request_replaces_held_turn_once(self):
+        self.models.ask.side_effect = [{"interruption": "interrupt"}, {"intent": "command"}]
+        self.models.reason.return_value = Plan.model_validate(
+            {"alternatives": [{"op": "key", "key": "right"}]}
+        )
+        work = self.hold_move()
+        turn = self.session.turn
+        self.session.heard("partial", "left")
+        self.session.heard("final", "actually right")
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertEqual([m["action"]["key"] for m in self.actions()], ["right"])
+        self.assertEqual(self.session.turn, turn + 1)
+        self.assertEqual(
+            [m["text"] for m in self.events if m["event"] == "utterance"], ["actually right"]
+        )
+
+    async def test_background_preserves_committed_inflight_intent(self):
+        self.config.runtime.speech_interruption = "selective"
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def decide(state, questions):
+            if "interruption" in questions:
+                return {"interruption": "background"}
+            started.set()
+            await release.wait()
+            return {"intent": "command"}
+
+        self.models.ask.side_effect = decide
+        self.session.heard("start", "")
+        self.session.heard("partial", "move left")
+        async with asyncio.timeout(1):
+            await started.wait()
+        self.session.heard("final", "move left")
+        await self.settle()
+        self.session.heard("start", "")
+        release.set()
+        await self.settle()
+        self.assertFalse(self.actions())
+        self.session.heard("final", "other conversation")
+        await self.settle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.models.ask.await_count, 2)
+
+    async def test_invalid_vote_revokes_held_move(self):
+        self.models.ask.return_value = {"interruption": "approve"}
+        work = self.hold_move()
+        self.session.heard("final", "uncertain")
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertFalse(self.actions())
+        self.assertTrue(any(m["event"] == "error" for m in self.events))
+        self.models.reason.assert_not_called()
+
+    async def test_hold_timeout_fences_late_transcript(self):
+        with patch("doppio.services.session.SPEECH_HOLD_SECONDS", 0):
+            work = self.hold_move()
+        await self.settle()
+        self.session.heard("final", "late instruction")
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.models.ask.assert_not_called()
+        self.assertFalse(self.actions())
+        self.models.metric.assert_any_call("speech_hold_timeout", 1)
+
+    async def test_selective_onset_revokes_unconfirmed_dispatch(self):
+        self.config.runtime.speech_interruption = "selective"
+        self.send("say", text="left")
+        await self.settle()
+        token = self.actions()[0]["id"]
+        self.session.heard("start", "")
+        self.assertFalse(self.session.pending)
+        self.send("receipt", id=token, result="ok")
+        self.session.heard("final", "")
+        await self.settle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertTrue(self.session.spans[-1]["unconfirmed_operation"])
+
+    async def test_hold_blocks_window_switch_and_rejects_changed_inventory(self):
+        self.config.runtime.speech_interruption = "selective"
+        self.models.ask.return_value = {"interruption": "background"}
+        target, other = "a" * 16, "b" * 16
+        windows = [
+            dict(key=target, name="First", front=True),
+            dict(key=other, name="Other", front=False),
+        ]
+
+        def frame(seq, entries):
+            self.send(
+                "frame", app="Test", window="A", seq=seq, image="abc", target=target, windows=entries
+            )
+
+        frame(2, windows)
+        work = self.session.start("work", self.session.desktop.target_window(other, present=True))
+        self.session.heard("start", "")
+        await self.settle()
+        self.assertFalse(any(m["event"] == "target_window" for m in self.events))
+        frame(3, windows[:1])
+        frame(4, windows)
+        self.session.heard("final", "other conversation")
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertFalse(any(m["event"] == "target_window" for m in self.events))
+
+    async def test_takeover_during_prediction_cannot_restart_the_old_turn(self):
+        self.session.intents.delay = 0
+        started = asyncio.Event()
+
+        async def late(state, questions):
+            if "interruption" in questions:
+                started.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    return {"interruption": "backchannel"}
+            return {"intent": "ignore"}
+
+        self.models.ask.side_effect = late
+        work = self.hold_move()
+        self.session.heard("partial", "I see")
+        await asyncio.wait_for(started.wait(), 1)
+        self.session.heard("final", "I see")
+        await self.settle()
+        self.send("takeover", serial=1)
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertFalse(self.actions())
+        self.assertFalse(self.session.pending)
+        self.assertFalse(any(event["event"] == "utterance" for event in self.events))
+
+    async def test_new_onset_revokes_hold_while_review_is_pending(self):
+        started = asyncio.Event()
+
+        async def review(state, questions):
+            if "interruption" in questions:
+                started.set()
+                await asyncio.Future()
+            return {"intent": "stop"}
+
+        self.models.ask.side_effect = review
+        work = self.hold_move()
+        self.session.heard("final", "mm")
+        await asyncio.wait_for(started.wait(), 1)
+        self.session.heard("start", "")
+        self.session.heard("final", "stop")
+        await self.settle()
+        self.assertFalse(self.actions())
+        self.assertTrue(work.cancelled())
+        self.assertFalse(self.session.active)
+        self.assertEqual([m["text"] for m in self.events if m["event"] == "utterance"], ["stop"])
+
+    async def test_empty_held_speech_cannot_resume(self):
+        work = self.hold_move()
+        self.session.heard("final", "  ")
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.models.ask.assert_not_called()
+        self.assertFalse(self.actions())
+
+    async def test_cancel_during_interruption_vote_ignores_late_result(self):
+        started = asyncio.Event()
+
+        async def late(*args):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return {"interruption": "interrupt"}
+
+        self.models.ask.side_effect = late
+        work = self.hold_move()
+        self.session.heard("final", "a new task")
+        async with asyncio.timeout(1):
+            await started.wait()
+        self.assertFalse(self.actions())
+        self.send("cancel")
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertCountEqual(
+            [next(iter(call.args[1])) for call in self.models.ask.await_args_list],
+            ["interruption", "intent"],
+        )
+        self.assertFalse(any(m["event"] == "utterance" for m in self.events))
+
+    async def test_background_resumes_speech_only_from_unsent_block(self):
+        first, more = asyncio.Event(), asyncio.Event()
+
+        async def stream(text):
+            yield bytes(32)
+            first.set()
+            await more.wait()
+            yield bytes(64)
+
+        self.config.runtime.speech_interruption = "selective"
+        self.session.speech = Mock(synthesize=Mock(side_effect=stream))
+        self.models.ask.return_value = {"interruption": "background"}
+        self.session.reply("Speaking", spoken=True)
+        async with asyncio.timeout(1):
+            await first.wait()
+        self.session.heard("start", "")
+        more.set()
+        await self.settle()
+        self.assertEqual(sum(m["event"] == "pcm" for m in self.events), 1)
+        self.session.heard("final", "other conversation")
+        await self.settle()
+        audio = [m["event"] for m in self.events if m["event"].startswith("pcm")]
+        self.assertEqual(audio, ["pcm", "pcm", "pcm_end"])
+        self.session.speech.synthesize.assert_called_once()
+
+    async def test_mute_holds_pcm_and_keeps_work(self):
+        async def stream(text):
+            yield bytes(64)
+
+        self.session.speech = Mock(synthesize=stream)
+        self.models.ask.return_value = {"interruption": "mute"}
+        self.session.reply("Working", spoken=True)
+        speaker = self.session.jobs["tts"]
+        self.hold_move()
+        await self.settle()
+        self.assertFalse(speaker.done())
+        self.assertFalse(self.actions())
+        self.session.heard("final", "keep working silently")
+        await self.settle()
+        self.assertTrue(speaker.cancelled())
+        self.assertEqual(len(self.actions()), 1)
+        self.session.reply("Done", spoken=True)
+        await self.settle()
+        self.assertFalse(any(m["event"] == "pcm" for m in self.events))
+        self.send("cancel")
+        self.session.reply("Next turn", spoken=True)
+        await self.settle()
+        self.assertEqual(sum(m["event"] == "pcm" for m in self.events), 1)
 
     async def test_cancel_rejects_recognition_already_underway(self):
         self.session.heard("start", "")

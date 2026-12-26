@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from copy import deepcopy
 from dataclasses import dataclass
 
 from ..core.intent import interpret
@@ -22,6 +23,7 @@ class Candidate:
     evidence: tuple
     started: float
     finished: float | None = None
+    context: tuple | None = None
 
     def completed(self, _task) -> None:
         self.finished = time.monotonic()
@@ -48,8 +50,14 @@ class IntentCache:
         self._current: Candidate | None = None
 
     def cancel(self) -> None:
-        self._current = None
-        self.scheduler.cancel("intent")
+        # Once resolve_turn claims a prediction, its awaiting work owns cancellation.
+        # Discarding speculative speech must not cancel that committed request.
+        if self._current is not None:
+            if self._current.context is None:
+                self.scheduler.cancel("intent")
+            else:
+                self._current.prediction.cancel()
+            self._current = None
 
     async def _interpret(self, text: str, source: str) -> Prediction:
         route = None
@@ -117,7 +125,40 @@ class IntentCache:
             ),
         )
 
+    def _context(self) -> tuple:
+        state = self.state
+        return (
+            state.memory,
+            state.task_window,
+            state.delegation,
+            state.play_until,
+            state.visible(),
+            state.clarification,
+            state.insertion,
+            self.route_applications,
+            self.applications,
+        )
+
+    def preview(self, text: str) -> Candidate:
+        """Private to the hold until an interrupt transfers ownership to the new turn."""
+        candidate = Candidate(
+            text,
+            self.scheduler.speculate(self._interpret(text, "speech")),
+            self.desktop.frame,
+            self._evidence(),
+            time.monotonic(),
+            context=deepcopy(self._context()),
+        )
+        candidate.prediction.add_done_callback(candidate.completed)
+        return candidate
+
+    def adopt(self, candidate: Candidate) -> None:
+        self.cancel()
+        self._current = candidate
+
     def _current_view(self, candidate: Candidate) -> bool:
+        if candidate.context is not None and candidate.context != self._context():
+            return False
         frame = candidate.frame
         if frame is None:
             return self.desktop.frame is None
@@ -179,7 +220,11 @@ class IntentCache:
     async def resolve_turn(self, text: str, source: str) -> Prediction:
         candidate = self._current
         if source == "speech" and candidate and candidate.text == text:
-            if not self._current_view(candidate):
+            if not self._current_view(candidate) or (
+                candidate.context is not None
+                and candidate.prediction.done()
+                and (candidate.prediction.cancelled() or candidate.prediction.exception() is not None)
+            ):
                 self.metric("intent_invalidated", 1)
                 self.cancel()
                 return await self._interpret(text, source)

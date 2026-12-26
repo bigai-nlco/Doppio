@@ -538,6 +538,8 @@ class DesktopModels(Models):
         self.metric("reasoning_escalation", 1)
         started = time.monotonic()
         try:
+            if pending.keys() == {"interruption"}:
+                self.metric("speech_review", 1)
             fallback = await self._reasoning.resolve(state, pending, image, fmt)
         except TimeoutError:
             self.metric("resolution_timeout", 1)

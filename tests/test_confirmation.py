@@ -99,6 +99,17 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.s.accept(dict(event="receipt", epoch=1, id=self.token, result="ok", info="one"))
         self.assertEqual(await self.job, "one")
 
+    async def test_selective_speech_leaves_confirmation_to_native_writer(self):
+        self.s.cfg.runtime.speech_interruption = "selective"
+        self.s.accept(self.request)
+        self.s.heard("start", "")
+        self.s.heard("final", "yes")
+        await asyncio.sleep(0)
+        self.assertEqual(self.output("confirmation_text")[0]["id"], self.token)
+        self.assertFalse(self.job.done())
+        self.policy.ask.assert_not_called()
+        self.s.run.assert_not_called()
+
     async def test_redirect_supersedes_input_once_as_speech(self):
         self.s.accept(self.request)
         self.s.heard("start", "")

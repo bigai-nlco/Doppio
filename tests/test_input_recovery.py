@@ -72,6 +72,28 @@ class RepaintTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(pending, 0.2)
         self.assertEqual(len(self.emitted), 1)
 
+    async def test_changed_button_during_speech_hold_retires_repaint_review(self):
+        ready = asyncio.Event()
+        ready.set()
+        self.desktop.before_input = ready.wait
+        self.desktop.observe(frame(1))
+        self.labels(1, BUTTON)
+        reviewed = self.desktop.frame
+        self.desktop.observe(frame(2))
+        pending = asyncio.create_task(
+            self.desktop.dispatch(dict(op="press", id=BUTTON["id"]), reviewed, routine=True)
+        )
+        await asyncio.sleep(0)
+        ready.clear()
+        self.labels(2, BUTTON)
+        await asyncio.sleep(0)
+        self.assertFalse(self.emitted)
+        ready.set()
+        self.labels(2, COVERED)
+        with self.assertRaises(Rejected):
+            await asyncio.wait_for(pending, 0.2)
+        self.assertFalse(self.emitted)
+
     async def test_incomplete_scan_retires_review_even_if_the_same_button_returns(self):
         self.desktop.observe(frame(1))
         self.labels(1, BUTTON)
@@ -253,6 +275,27 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def drain(self):
         for _ in range(25):
             await asyncio.sleep(0)
+
+    async def test_speech_during_repaint_holds_the_revalidated_press_until_final(self):
+        self.models.config.runtime.speech_interruption = "selective"
+        self.models.ask.return_value = {"interruption": "backchannel"}
+        reviewed = self.session.frame
+        self.session.accept(frame(2))
+        action = dict(op="press", id=BUTTON["id"])
+        work = self.session.start("work", self.session.desktop.dispatch(action, reviewed, routine=True))
+        await self.drain()
+
+        self.session.heard("start", "")
+        self.send("controls", seq=2, window=reviewed.window, items=[BUTTON])
+        await self.drain()
+        self.assertFalse(self.emitted("action"))
+
+        self.session.heard("final", "mm hmm")
+        await self.drain()
+        (press,) = self.emitted("action")
+        self.assertEqual((press["action"], press["seq"]), (action, 2))
+        self.send("receipt", id=press["id"], result="ok")
+        await work
 
     async def test_shared_mac_focus_switch_during_plan_uses_new_background_control(self):
         def reason(state, image, **kwargs):

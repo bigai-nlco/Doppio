@@ -97,6 +97,40 @@ class BatchAudioWatchdog(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("action", self.events)
         self.assertNotIn("intent", self.session.jobs)
 
+    async def test_selective_hold_retracts_a_listening_cue_before_a_spoken_stop(self):
+        # Drive the real batch segmenter through the session, with fake ASR and VAD.
+        self.session.cfg.runtime.speech_interruption = "selective"
+        self.session.cfg.asr.opening_pause_ms = 320
+        self.detector.eot = 0.95
+        self.transcribe.side_effect = ["mm", "mm, stop"]
+        predicted = asyncio.Event()
+        output = asyncio.Event()
+
+        async def decide(state, questions):
+            if state["utterance"] == "mm":
+                predicted.set()
+                return {"interruption": "backchannel", "intent": "ignore"}
+            return {"interruption": "interrupt", "intent": "stop"}
+
+        async def speech(text):
+            await output.wait()
+            yield bytes(64)
+
+        self.session.models.ask.side_effect = decide
+        self.session.speech = MagicMock(synthesize=speech)
+        self.session.reply("First slide", spoken=True)
+        speaker = self.session.jobs["tts"]
+        self.audio(TALKING * 10 + SILENT * 4)
+        await asyncio.wait_for(predicted.wait(), 1)
+        output.set()
+        self.audio(TALKING * 6 + SILENT * 12)
+        self.assertEqual((await self.wait_for_event("utterance"))["text"], "mm, stop")
+        await self.wait_for_event("pause")
+        self.assertTrue(speaker.cancelled())
+        self.assertNotIn("pcm", self.events)
+        self.assertEqual(self.events.count("utterance"), 1)
+        self.session.models.metric.assert_any_call("speech_prediction_discarded", 1)
+
     async def test_frames_stop_before_first_pause(self):
         self.audio(TALKING * 10)
         await self.wait_for_event("status")

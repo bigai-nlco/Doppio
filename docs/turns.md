@@ -1,6 +1,6 @@
 # Voice turns for request-based speech APIs
 
-The example batch profile uses **Qwen3-ASR-1.7B** for transcription and **Qwen3-TTS-12Hz-1.7B-Base** for speech. Both are external HTTP services. Doppio processes microphone blocks continuously. Two smaller models determine when to interrupt and when to submit a completed instruction. The same service can alternatively use realtime Qwen APIs as described in [model services](models.md).
+The example batch profile uses **Qwen3-ASR-1.7B** for transcription and **Qwen3-TTS-12Hz-1.7B-Base** for speech. Both are external HTTP services. Doppio processes microphone blocks continuously. Two smaller models detect voice onset and turn completion. The same service can alternatively use realtime Qwen APIs as described in [model services](models.md).
 
 ## Install and configure
 
@@ -28,7 +28,7 @@ After configuring both services and speakers, the optional `make probe`, `make s
 
 ## Timing and interruption
 
-1. The Mac converts microphone audio to 16 kHz mono PCM16. The controller sends 512-sample blocks to Silero, which keeps its recurrent state and 64 samples of context. Three consecutive positive blocks trigger interruption after 96 ms. The eight-block pre-roll preserves the beginning of speech. Noise can still trigger an interruption.
+1. The Mac converts microphone audio to 16 kHz mono PCM16. The controller sends 512-sample blocks to Silero, which keeps its recurrent state and 64 samples of context. Three consecutive positive blocks signal speech onset after 96 ms. The eight-block pre-roll preserves the beginning of speech. Noise can still trigger an interruption.
 2. Batch ASR defaults to `silence_ms: 200`. The first qualifying block arrives after 224 ms of quiet. Transcription and DoppioTurn scoring start concurrently. The [client](../doppio/providers/detector.py) sends at most the last four seconds of signed PCM16 and the full sample count, including the observed pause. The [worker](../turn/worker.py) runs a bounded DoppioTurn stream on a separate thread so Silero can still detect resumed speech. It reuses encoder work only when the duration advances and all overlapping audio matches the previous request.
 3. After a low score, the controller schedules retries in steps of five quiet frames (160 ms). It skips checks when there is still time for another retry and two frames of voice activity detection before the minimum pause expires. With the default 608 ms clause minimum, the first retry starts at 544 ms of quiet. Each retry allows up to two frames (64 ms) from its start for speech to resume, including time already spent scoring. Resumption cancels the candidate, keeps the original audio and invalidates the partial transcript. Late results cannot commit the old candidate.
 4. The controller accepts a valid score at or above `end_threshold` (0.8 by default) or a valid prediction once it has received `max_silence_ms` of quiet. Both follow the pause floors below. The last retry and its wait for resumed speech require no quiet samples beyond the first full frame that reaches the maximum (1,312 ms for the 1,300 ms default). Speech that resumes while scoring or transcription is still in progress can still cancel the candidate. The threshold is a controller setting. Calibrate it on representative audio before interpreting interruption rates. DoppioTurn supplies no separate invalid-audio score, so short directions use the same timing rules as other requests.
@@ -39,6 +39,33 @@ Keep sending PCM during pauses. Only received quiet samples count toward a pause
 `prewarm: true` loads the worker and scores silence while sensors stay off. Leave it off for lazy loading. The default ASR `language: auto` omits a language hint on the HTTP request and preserves mixed-script transcripts.
 
 For a short opening (up to 1.4 seconds including pre-roll), `opening_pause_ms` defaults to 704 ms of silence. For all other utterances, the minimum quiet period is 1.5 times the elapsed speech span, capped at `clause_pause_ms` (608 ms by default). The span excludes pre-roll and trailing quiet. A 416 ms correction followed by a half-second pause can continue into a replacement request. Very short utterances can still settle sooner. Both floors include silence already observed while ASR, intent prediction and turn scoring ran. Each is bounded by `max_silence_ms`. Resumed speech cancels the candidate and extends the original segment. Neither floor delays interruption at onset. Set either to zero to disable it. A longer floor can increase end-of-turn latency when the detector is confident early.
+
+## Selective interruption
+
+The default `runtime.speech_interruption: immediate` cancels work and playback on speech onset. To try selective interruption, set the following field under the existing `runtime` section of your private `config/credentials.yaml` and restart the service.
+
+```yaml
+runtime:
+  speech_interruption: selective
+```
+
+During an eligible active turn, speech onset immediately blocks new desktop proposals, window changes requested by the assistant and outgoing audio blocks. Planning, text replies and annotations may continue. Audio already delivered to the device can still play. The service normally queues about 400 ms ahead. Native Stop and physical takeover retain their immediate cancellation paths.
+
+During a hold, `runtime.interruption_prefetch` (default `true`) starts the interruption vote and ordinary intent prediction together on a batch candidate or after 85 ms of stable realtime text. With no usable candidate both start at commit. Resumed speech, changed text or changed task memory discards the preview. Only a matching final can release output. Normal intent is consumed only on handoff, with fresh context and desktop checks. A native confirmation stays on its separate path.
+
+Set `runtime.interruption_prefetch` to `false` to wait for final text and resolve ordinary intent only on handoff. The reasoner reviews uncertain votes on demand. Discarded provider calls can still incur charges.
+
+The interruption classifier uses a separate text-only request. The decision service receives the utterance, up to 500 characters of task memory and two flags describing work and speech activity. The usual confidence threshold and reasoning fallback apply. This adds a decision request and can add latency and provider cost. The classifier receives no screenshot or raw audio. Ordinary intent prediction can also include window and control context. Partial and discarded predictions may reach the configured model services.
+
+| Decision | Result |
+|---|---|
+| Listening cue or unrelated background speech | Continue the same turn if its screen evidence and window list stayed valid. Keep the utterance out of task history. |
+| Explicit request to silence narration while continuing the same work | Stop synthesis and suppress ordinary narration for the rest of this turn. Native confirmation questions retain their own handling. |
+| Stop, correction, new instruction or ambiguous speech | Cancel the old turn. Send the complete utterance through normal speech intent handling, which distinguishes ending the session from canceling one task. |
+
+A pending native question keeps its own answer path. An outstanding desktop receipt, unsettled effect or clarification prevents a hold. Changed evidence, empty recognition, an unresolved decision or a 45-second hold deadline prevents automatic continuation. A second onset during classification revokes the old turn. No partial transcript, acknowledgement or interruption decision grants approval.
+
+With `runtime.metrics_path` configured, run `.venv/bin/python -m benchmark.voice_monitor var/metrics.jsonl` using your log path. The per-turn summary counts `speech_backchannel`, `speech_background`, `speech_mute`, `speech_interrupt`, `speech_hold_stale` and `speech_hold_timeout`. It reports the first hold duration (`speech_hold_ms`, from onset through release or cancellation) and first residual decision duration (`speech_decision_ms`, from final to decision). Compare `speech_prediction_lead_ms` with the started, reused, ready-at-commit and discarded prediction counts. The `speech_review` counter records interruption choices referred to the reasoner. These numeric measurements do not assess classification accuracy.
 
 ## Local replay
 
