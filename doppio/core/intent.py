@@ -2,6 +2,7 @@
 
 from ..domain.actions import CAPTION_ID, Mark, Open, Overlay
 from ..domain.decisions import Uncertain, question
+from ..domain.tasks import TASK_INTENTS
 from .ports import Decisions
 from .scope import button_name
 
@@ -47,6 +48,7 @@ async def classify(
     windows=None,
     direct=None,
     non_editing_page=False,
+    interrupted=None,
 ):
     routes = {
         "command": "An instruction, question or correction, including a request to type text into a field",
@@ -147,6 +149,15 @@ async def classify(
                 for color in ("red", "green", "blue", "white", "cream", "yellow", "black")
             }
         )
+    if source == "speech":
+        routes.update(TASK_INTENTS)
+        if interrupted:
+            context["interrupted_task"] = interrupted
+            hint += (
+                "Use the interrupted task only to interpret the new utterance. An unrelated conversation "
+                "is ignore. A factual addition is supplement_task. A changed goal or scope for that "
+                "task is revise_task. Only an explicit handback or resume grants a request to continue. "
+            )
     if "content" in routes:
         hint += (
             "Distinguish an edit instruction from the words to be recorded. A request to enter "
@@ -216,7 +227,15 @@ async def classify(
         # Outside an active game lease, a brief command shares the usual
         # intent batch. Directions are local to the current surface and
         # still need independent board verification before any input.
-        if result["intent"] in {"left", "right", "up", "down", "stop", "ignore", "cancel"}:
+        if result["intent"] in TASK_INTENTS or result["intent"] in {
+            "left",
+            "right",
+            "up",
+            "down",
+            "stop",
+            "ignore",
+            "cancel",
+        }:
             return result["intent"]
         if (
             direct
@@ -303,6 +322,7 @@ async def interpret(
     windows=None,
     direct=None,
     non_editing_page=False,
+    interrupted=None,
 ) -> str:
     """Resolve a direct operation when possible. General typed requests need no classification."""
     manual = state.delegation == "play"
@@ -322,6 +342,7 @@ async def interpret(
             False,
             [],
             state.clarification,
+            interrupted=interrupted,
             continuous=continuous,
             windows=windows,
             direct=direct,
@@ -333,6 +354,7 @@ async def interpret(
         state.memory,
         manual,
         visible,
+        interrupted=interrupted,
         continuous=continuous,
         windows=windows,
         direct=direct,

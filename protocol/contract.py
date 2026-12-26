@@ -11,6 +11,7 @@ from doppio.adapters.stdio import MAX_LINE
 from doppio.domain import actions as a
 from doppio.domain.events import MESSAGES, Epoch, Window, WindowKey
 from doppio.domain.schema import Strict
+from doppio.domain.tasks import TASK_LIMIT, ReceiptState, Status
 
 ROOT = Path(__file__).resolve().parent
 VERSION = 2
@@ -107,6 +108,44 @@ class Reply(Envelope):
     spoken: bool
 
 
+class Milestone(Strict):
+    step: Counter
+    operation: str = Field(pattern="^[a-z_]{1,32}$")
+    outcome: Literal["pending", "unconfirmed", "acknowledged", "observed"]
+
+
+class TaskRow(Strict):
+    parent: int | None = Field(default=None, gt=0, le=2**63 - 1)
+    bookmark: str | None = Field(default=None, pattern="^[0-9a-f]{32}$")
+    handoff: bool = False
+    resumable: bool = False
+    progress: list[Milestone] = Field(default_factory=list, max_length=12)
+    id: int = Field(gt=0, le=2**63 - 1)
+    title: str = Field(max_length=72)
+    status: Status
+    steps: Counter
+    proposals: Counter
+    receipt: ReceiptState
+
+
+class TaskSnapshot(Envelope):
+    revised: int | None = Field(default=None, gt=0, le=2**63 - 1)
+    automatic: bool = False
+    event: Literal["tasks"]
+    items: list[TaskRow] = Field(max_length=TASK_LIMIT)
+
+    @model_validator(mode="after")
+    def check_revision(self):
+        if self.revised is not None and not any(
+            row.id == self.revised
+            and not row.bookmark
+            and row.status in {"paused", "waiting", "review", "running"}
+            for row in self.items
+        ):
+            raise ValueError("Revision requires a live task")
+        return self
+
+
 class ConfirmationOnset(Envelope):
     event: Literal["confirmation_onset"]
     id: str = Field(min_length=1, max_length=128)
@@ -192,6 +231,7 @@ OUTBOUND = TypeAdapter(
         | Notice
         | Text
         | Reply
+        | TaskSnapshot
         | ConfirmationOnset
         | ConfirmationText
         | Invalidate

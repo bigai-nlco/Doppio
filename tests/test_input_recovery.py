@@ -456,6 +456,74 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.models.reason.assert_not_called()
         self.assertIn("other app", self.emitted("error")[-1]["message"])
 
+    async def test_checklist_replans_after_proven_refusal_and_records_only_delivered_input(self):
+        self.models.reason.side_effect = [
+            Plan(alternatives=[{"op": "key", "key": "tab"}], subgoals=["Show totals", "hide notes"]),
+            plan("key", key="tab"),
+        ]
+        self.models.ask.side_effect = [
+            self.models.ask.return_value,
+            {"progress": "remaining", "g1": "remaining", "g2": "remaining"},
+            {"progress": "done", "g1": "visible", "g2": "visible"},
+        ]
+        self.send("say", text="Show totals and hide notes")
+        await self.drain()
+        (first,) = self.emitted("action")
+        task = self.session.tasks.current
+        self.observe(2, True)
+        self.send("receipt", id=first["id"], result="Input refused", reason="repaint", delivery="none")
+        self.assertFalse(task.needs_review)
+        self.assertEqual(task.snapshot()["progress"], [])
+        self.assertEqual(task.receipt, "none")
+        await self.drain()
+        _, second = self.emitted("action")
+        self.send("receipt", id=second["id"], result="ok")
+        self.observe(3, True)
+        await self.drain()
+        self.assertEqual(task.status, "finished")
+        self.assertEqual(task.proposals, 2)
+        self.assertEqual([m.outcome for m in task.progress], ["observed"])
+        self.assertEqual(len(self.emitted("action")), 2)
+
+    async def test_late_refusal_cannot_erase_an_uncertain_delivery(self):
+        self.models.reason.return_value = plan("key", key="tab")
+        self.send("say", text="Advance one field")
+        await self.drain()
+        (first,) = self.emitted("action")
+        task = self.session.tasks.current
+        self.send(
+            "receipt", id=first["id"], result="Input refused", reason="interrupted", delivery="unknown"
+        )
+        self.send("receipt", id=first["id"], result="Input refused", reason="repaint", delivery="none")
+        await self.drain()
+        self.assertTrue(task.needs_review)
+        self.assertEqual(task.receipt, "unconfirmed")
+        self.assertEqual(len(self.emitted("action")), 1)
+
+    async def test_refused_proposal_cannot_evict_an_older_effect_or_weaken_replay_checks(self):
+        task = self.session.tasks.begin("Review entries", self.session.frame)
+        for i in range(12):
+            task.propose({"op": "press", "id": str(i)}, False)
+            task.acknowledge(True)
+            task.observed()
+        original = task.snapshot()["progress"]
+        refused = {"op": "key", "key": "tab"}
+        task.propose(refused, True)
+        self.assertEqual(len(task.snapshot()["progress"]), 12)
+        self.assertTrue(task.needs_review)
+        task.acknowledge(False, not_delivered=True)
+        self.assertFalse(task.needs_review)
+        self.assertEqual(task.snapshot()["progress"], original)
+        task.check_new_action(refused, self.session.frame)
+        with self.assertRaises(Rejected):
+            task.check_new_action({"op": "press", "id": "0"}, self.session.frame)
+        task.propose(refused, False)
+        task.acknowledge(False)
+        task.propose({"op": "click"}, False)
+        task.acknowledge(False, not_delivered=True)
+        self.assertTrue(task.verification_blocked)
+        self.assertEqual(task.receipt, "unconfirmed")
+
     async def test_refused_write_does_not_consume_the_write_or_loop(self):
         self.models.reason.side_effect = [plan("type", text="x"), plan("type", text="x")]
         self.send("say", text="Type one letter")
@@ -475,6 +543,26 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.history)
         self.assertEqual(self.models.reason.await_count, 2)
         self.assertIn("changed again", self.emitted("error")[-1]["message"])
+
+    async def test_legacy_button_preflight_preserves_one_retry_but_a_timed_failure_blocks(self):
+        proposal = plan("press", id=BUTTON["id"])
+        proposal._goal = "outcome"
+        self.models.reason.return_value = proposal
+        self.send("say", text="Advance one page")
+        await self.drain()
+        (first,) = self.emitted("action")
+        task = self.session.tasks.current
+        self.observe(2, True, BUTTON)
+        self.send("receipt", id=first["id"], result="View changed before dispatch")
+        self.assertEqual(task.receipt, "none")
+        await self.drain()
+        _, second = self.emitted("action")
+        self.send("receipt", id=second["id"], result="View changed before dispatch", posted_at_ns=10)
+        await self.drain()
+        self.assertTrue(task.needs_review)
+        self.assertEqual(task.receipt, "unconfirmed")
+        self.assertEqual(len(task.progress), 1)
+        self.assertEqual(len(self.emitted("action")), 2)
 
     async def test_outcome_repaint_rechecks_only_the_original_button_once(self):
         proposal = plan("press", id=BUTTON["id"])

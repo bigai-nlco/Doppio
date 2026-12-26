@@ -513,3 +513,12 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         fake._json = AsyncMock(return_value='{"pick":"none"}')
         await Responses.resolve(fake, {}, self.questions, "", "jpg")
         self.assertIn("JSON", fake._json.await_args.args[1])
+
+    async def test_watch_uses_visual_resolution_when_decision_service_is_text_only(self):
+        self.gateway.config.decision.images = False
+        self.gateway._reasoning.resolve.return_value = {"w0": "no"}
+        watch = {"watch_conditions": {"w0": "Download complete"}}
+        questions = {"w0": question("Visible?", {"yes": "Visible", "no": "Unclear"})}
+        self.assertEqual(await self.gateway.ask(watch, questions, "frame"), {"w0": "no"})
+        self.gateway._decision.ask.assert_not_awaited()
+        self.gateway._reasoning.resolve.assert_awaited_once_with(watch, questions, "frame", "jpg")

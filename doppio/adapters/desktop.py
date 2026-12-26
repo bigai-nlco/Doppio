@@ -4,7 +4,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ..core.candidates import workspace_controls
 from ..core.ports import Emit, Metric
@@ -138,6 +138,33 @@ _RECEIPT_ERRORS = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class _Pending:
+    future: asyncio.Future[tuple[Receipt, int]]
+    text: bool = False
+    button: bool = False
+    field: bool = False
+    board: bool = False
+
+    def preflight(self, receipt: Receipt) -> type[Rejected] | None:
+        """Use the same dispatch-time evidence for recovery and the task journal."""
+        if receipt.delivery == "none":
+            return InputRefused
+        if receipt.posted_at_ns is not None or receipt.delivery is not None:
+            return None
+        # Legacy results are specific to the original operation. A generic view
+        # change on a field, for example, could follow a focus click.
+        if self.text and receipt.result == "Text target unavailable before input":
+            return ViewNotPosted
+        if self.button and receipt.result == "View changed before dispatch":
+            return ButtonNotPosted
+        if self.field and receipt.result == "Field changed or unavailable":
+            return FieldNotPosted
+        if self.board and receipt.result == "Expired permission or changed board":
+            return BoardNotPosted
+        return None
+
+
 class NativeDesktop:
     """One latest observation and up to one unacknowledged input per work item."""
 
@@ -148,12 +175,17 @@ class NativeDesktop:
         ensure_current: Callable[[], None],
         permitted: Callable[[], bool],
         before_input: Callable[[], Awaitable[None]] | None = None,
+        *,
+        observed: Callable[[], None] | None = None,
+        check_action: Callable[[dict], None] | None = None,
     ):
         self.emit = emit
         self.metric = metric
         self.ensure_current = ensure_current
         self.permitted = permitted
         self.before_input = before_input
+        self.observed = observed
+        self.check_action = check_action
         self.frame: Frame | None = None
         self.windows: tuple[WindowEntry, ...] = ()
         self.controls: list[dict] = []
@@ -166,7 +198,7 @@ class NativeDesktop:
         self.image_seq = -1
         self._labels_seq = -1
         self.changed = asyncio.Event()
-        self.pending: dict[str, asyncio.Future[tuple[Receipt, int]]] = {}
+        self.pending: dict[str, _Pending] = {}
         self._timing: DispatchTiming | None = None
         self._attempt = 0
         self._settling = False
@@ -203,8 +235,8 @@ class NativeDesktop:
         self._settling = False
         self.changed.set()
         self._controls_changed.set()
-        for future in self.pending.values():
-            future.cancel()
+        for pending in self.pending.values():
+            pending.future.cancel()
         self.pending.clear()
 
     def _clear_controls(self) -> None:
@@ -322,7 +354,7 @@ class NativeDesktop:
             raise MissingTarget("The requested window is no longer available.")
         token = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
-        self.pending[token] = future
+        self.pending[token] = _Pending(future)
         start = time.monotonic()
         try:
             self.emit(
@@ -500,10 +532,10 @@ class NativeDesktop:
         self.ensure_current()
 
     def receive(self, msg: Receipt) -> None:
-        future = self.pending.get(msg.id)
-        if future and not future.done():
+        pending = self.pending.get(msg.id)
+        if pending and not pending.future.done():
             # A frame can arrive after this callback but before dispatch() resumes.
-            future.set_result((msg, self.frame.seq if self.frame else -1))
+            pending.future.set_result((msg, self.frame.seq if self.frame else -1))
 
     async def next_frame(self, after: int, window: str | None = None) -> Frame:
         async with asyncio.timeout(4):
@@ -616,6 +648,8 @@ class NativeDesktop:
                                 continue
                         if current.image != before.image:
                             self.metric("observed_change", 1)
+                            if self.observed and before.same_surface(current):
+                                self.observed()
                         return current
                     # Single event loop. Register without yielding between the scan and wait.
                     self.changed.clear()
@@ -727,6 +761,8 @@ class NativeDesktop:
         current = self.frame
         if not self.permitted() or not frame or not current or not frame.same_surface(current):
             raise Rejected("Control requires an approved, current window")
+        if self.check_action:
+            self.check_action(action)
         if approval is not None and (
             approval not in {"purchase", "admin"}
             or routine
@@ -804,7 +840,17 @@ class NativeDesktop:
         self.metric("dispatch_attempt", self._attempt)
         token = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
-        self.pending[token] = future
+        named = action["op"] == "insert" or (
+            action["op"] == "fill" and len(action.get("fields", ())) == 1
+        )
+        pending = self.pending[token] = _Pending(
+            future,
+            text=action["op"] in {"drag", "key", "type"}
+            or (action["op"] == "click" and action.get("button") == "double"),
+            button=action["op"] == "press" and routine and approval is None and current.foreground,
+            field=named and routine and current.app == "com.google.Chrome" and current.foreground,
+            board=action["op"] == "move",
+        )
         try:
             if action["op"] in {"open", "search"}:
                 self.metric("active_service", int(self.service is not None))
@@ -835,6 +881,7 @@ class NativeDesktop:
         self.ensure_current()
         self.metric("dispatch_ms", (time.monotonic() - sent) * 1000)
         if receipt.result != "ok":
+            refusal = pending.preflight(receipt)
             if receipt.reason:
                 self.metric("input_" + receipt.reason, 1)
                 self.metric("delivery_" + receipt.delivery, 1)
@@ -847,7 +894,7 @@ class NativeDesktop:
                         f"Verified {receipt.completed_fields} of {len(action['fields'])} fields. "
                         "Check the remaining fields before continuing."
                     )
-                if receipt.delivery != "none":
+                if refusal is not InputRefused:
                     raise UnverifiedReaction(
                         "Input may have started. Check for partial changes before continuing."
                     )
@@ -863,20 +910,10 @@ class NativeDesktop:
                 else:
                     self.metric("receipt_stale", 1)
                 raise Rejected(message)
-            if receipt.result == "Text target unavailable before input" and receipt.posted_at_ns is None:
+            if refusal is ViewNotPosted:
                 self.metric("binding_failed", 1)
                 raise ViewNotPosted(_RECEIPT_ERRORS[receipt.result])
-            # The native gate emits this exact result before posting any input.
-            # A missing timestamp, an AX error or a generic stale receipt alone
-            # cannot prove non-delivery.
-            if (
-                action["op"] == "press"
-                and routine
-                and approval is None
-                and current.foreground
-                and receipt.result == "View changed before dispatch"
-                and receipt.posted_at_ns is None
-            ):
+            if refusal is ButtonNotPosted:
                 self.metric("receipt_stale", 1)
                 self.metric("button_preflight", 1)
                 raise ButtonNotPosted(_RECEIPT_ERRORS[receipt.result])
@@ -894,27 +931,11 @@ class NativeDesktop:
                 raise UnverifiedReaction(_RECEIPT_ERRORS[receipt.result])
             if receipt.result == "Editor focus changed before the shortcut":
                 self.metric("editor_focus_unavailable", 1)
-            named = action["op"] == "insert" or (
-                action["op"] == "fill" and len(action.get("fields", ())) == 1
-            )
-            # Older hosts have a dedicated pre-focus lookup failure. Their generic
-            # view-change error could follow a focus click and cannot be replayed.
-            if (
-                named
-                and routine
-                and current.app == "com.google.Chrome"
-                and current.foreground
-                and receipt.posted_at_ns is None
-                and receipt.result == "Field changed or unavailable"
-            ):
+            if refusal is FieldNotPosted:
                 self.metric("receipt_stale", 1)
                 self.metric("field_unavailable", 1)
                 raise FieldNotPosted(_RECEIPT_ERRORS[receipt.result])
-            if (
-                action["op"] == "move"
-                and receipt.result == "Expired permission or changed board"
-                and receipt.posted_at_ns is None
-            ):
+            if refusal is BoardNotPosted:
                 self.metric("manual_not_posted", 1)
                 raise BoardNotPosted("Board changed before the key was sent.")
             if name := _FIELD_METRICS.get(receipt.result):

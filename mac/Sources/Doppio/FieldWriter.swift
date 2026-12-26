@@ -261,8 +261,9 @@ enum FieldWriter {
     starting: () -> Void = {},
     completed: (Int) -> Void = { _ in },
     valid: () -> Bool
-  ) async throws -> (info: String, proof: FieldRevision.Proof?) {
+  ) async throws -> (info: String, proof: FieldRevision.Proof?, postedAtNS: UInt64) {
     guard fields.count == entries.count else { throw Failure("Missing field") }
+    var lastPost: UInt64?
     for (index, pair) in zip(entries, fields).enumerated() {
       let (entry, field) = pair
       let node = field.element
@@ -280,7 +281,10 @@ enum FieldWriter {
       else {
         throw Failure("Field focus changed. Check for partial input.")
       }
-      _ = try await Input.text(entry.text, target) { valid() && focused(node, target: target) }
+      // Readback may finish after the last visible change. Keep the final key-up
+      // on the capture clock, including the last field of a multi-field fill.
+      let posted = try await Input.text(entry.text, target) { valid() && focused(node, target: target) }
+      lastPost = posted
       let span = entry.insertion ? FieldRevision.Span(start: caret, text: entry.text) : nil
       var checked = false
       var nextRead = 0
@@ -292,7 +296,7 @@ enum FieldWriter {
         if entries.count == 1, !entry.insertion, caret == 0, attempt == 0 || attempt == 4,
           completedFill(entry, in: field, target: target, valid: valid)
         {
-          return ("Verified filled text. Nothing submitted.", nil)
+          return ("Verified filled text. Nothing submitted.", nil, posted)
         }
         guard focused(node, target: target) else {
           if entries.count == 1, !entry.insertion, caret == 0, attempt < 4 { continue }
@@ -306,9 +310,9 @@ enum FieldWriter {
             span, field: field, target: target, valid: valid)
           {
             if ChromeRevisionEditor(proof: proof).supported {
-              return ("Verified inserted range. Nothing submitted.", proof)
+              return ("Verified inserted range. Nothing submitted.", proof, posted)
             }
-            return ("Verified inserted text. Nothing submitted.", nil)
+            return ("Verified inserted text. Nothing submitted.", nil, posted)
           }
           nextRead = nextRead == 0 ? attempt + 2 : 19
         }
@@ -324,9 +328,10 @@ enum FieldWriter {
       guard checked else { throw Failure("Field length unconfirmed. Inspect before continuing.") }
       if index + 1 < entries.count { completed(index + 1) }
     }
+    guard let lastPost else { throw Failure("Missing field") }
     return (
       "Inserted plain text in \(entries.count) fields. Caret movement checked. Nothing submitted.",
-      nil
+      nil, lastPost
     )
   }
 }

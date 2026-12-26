@@ -395,6 +395,9 @@ class Plan(Strict):
     _approval: Approval | None = PrivateAttr(default=None)
     _goal: Literal["gesture", "outcome", "sequence"] | None = PrivateAttr(default=None)
     alternatives: list[Action] = Field(min_length=1, max_length=4)
+    subgoals: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
+        default=None, min_length=2, max_length=6, repr=False
+    )
     say: str = Field(default="", max_length=500)
     memory: str = Field(default="", max_length=1100)
     more: bool = False

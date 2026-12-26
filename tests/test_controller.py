@@ -352,6 +352,66 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.active)
         self.assertFalse(self.actions())
 
+    async def test_task_context_changes_while_committing_a_prefetched_intent(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        session = self.session
+        item = session.tasks.begin("Check the report", session.frame)
+        session.tasks.interrupt(session.state, session.epoch, session.frame, manual=False)
+
+        async def decide(state, questions):
+            if not state["interrupted_task"]["revision"]:
+                started.set()
+                await release.wait()
+                return {"intent": "ignore"}
+            return {"intent": "supplement_task"}
+
+        self.models.ask.side_effect = decide
+        session.intents.delay = 0
+        session.intents.prepare("In euros")
+        await asyncio.wait_for(started.wait(), 1)
+        pending = asyncio.create_task(session.intents.resolve_turn("In euros", "speech"))
+        await self.settle()
+        item.amend("Check the budget", "")
+        release.set()
+        self.assertEqual((await pending)[0], "supplement_task")
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.assertFalse(self.actions())
+
+    async def test_ignored_preview_is_reinterpreted_against_the_interrupted_task(self):
+        self.config.runtime.speech_interruption = "selective"
+        self.config.runtime.interruption_prefetch = True
+        self.session.intents.delay = 0
+        planning = asyncio.Event()
+        contexts = []
+
+        async def reason(*args, **kwargs):
+            if not planning.is_set():
+                planning.set()
+                await asyncio.Event().wait()
+            return Plan(alternatives=[{"op": "done"}])
+
+        async def decide(state, questions, *args):
+            if "interruption" in questions:
+                return {"interruption": "interrupt"}
+            contexts.append(state.get("interrupted_task"))
+            return {"intent": "supplement_task" if contexts[-1] else "ignore"}
+
+        self.models.reason.side_effect = reason
+        self.models.ask.side_effect = decide
+        self.send("say", text="Summarize the report")
+        await asyncio.wait_for(planning.wait(), 1)
+        self.session.heard("start", "")
+        self.session.heard("partial", "Amounts are in euros")
+        await self.settle()
+        self.assertEqual(contexts, [None])
+        self.session.heard("final", "Amounts are in euros")
+        await self.settle()
+        self.assertEqual(len(contexts), 2)
+        self.assertEqual(contexts[-1]["goal"], "Summarize the report")
+        self.assertEqual(self.session.tasks.records[1].supplements, ["Amounts are in euros"])
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertFalse(self.actions())
+
     async def test_changed_request_replaces_held_turn_once(self):
         self.models.ask.side_effect = [{"interruption": "interrupt"}, {"intent": "command"}]
         self.models.reason.return_value = Plan.model_validate(

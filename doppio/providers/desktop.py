@@ -8,6 +8,7 @@ import aiohttp
 
 from ..domain.actions import Click, Plan
 from ..domain.decisions import Rejected, Uncertain, question
+from ..domain.tasks import TASK_INTENTS
 from .choices import Abstained
 from .gateway import Models
 from .vision import TextDetail, target_detail
@@ -197,6 +198,7 @@ class DesktopModels(Models):
         # advisory votes, even when the planner already proposed the action.
         verify_view = (
             "selection_verified" in state
+            or "watch_conditions" in state
             or bool(state.get("workspace_command"))
             or state.get("modal_target") is True
             or state.get("indexed_buttons") is True
@@ -262,6 +264,7 @@ class DesktopModels(Models):
             and intent
             in {
                 "stop",
+                *TASK_INTENTS,
                 "cancel",
                 "ignore",
                 "left",

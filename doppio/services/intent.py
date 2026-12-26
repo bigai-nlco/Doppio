@@ -10,6 +10,7 @@ from ..core.ports import Decisions, Desktop, Metric
 from ..core.shortcuts import DirectChoices
 from ..core.workflows.windows import WindowRoute
 from ..domain.context import Conversation, Frame
+from ..domain.tasks import TASK_INTENTS, TaskBook
 from .jobs import Jobs
 
 Prediction = tuple[str, WindowRoute | None, DirectChoices | None]
@@ -22,6 +23,7 @@ class Candidate:
     frame: Frame | None
     evidence: tuple
     started: float
+    task: tuple | None
     finished: float | None = None
     context: tuple | None = None
 
@@ -38,9 +40,11 @@ class IntentCache:
         metric: Metric,
         batch: bool,
         desktop: Desktop,
+        tasks: TaskBook | None = None,
     ):
         self.models = models
         self.desktop = desktop
+        self.tasks = tasks
         self.state = state
         self.scheduler = scheduler
         self.metric = metric
@@ -88,6 +92,7 @@ class IntentCache:
             text,
             source,
             continuous=self.route_applications,
+            interrupted=self.tasks.intent_context() if self.tasks and source == "speech" else None,
             windows=route,
             direct=direct,
             non_editing_page=(
@@ -98,7 +103,7 @@ class IntentCache:
                 and not any(item["role"].endswith("Field") for item in self.desktop.controls)
             ),
         )
-        if intent in {"ignore", "cancel", "stop", "clarify"}:
+        if intent in TASK_INTENTS or intent in {"ignore", "cancel", "stop", "clarify"}:
             return intent, None, None
         return intent, route, direct if direct and direct.attempted else None
 
@@ -125,6 +130,12 @@ class IntentCache:
             ),
         )
 
+    def _task_context(self) -> tuple | None:
+        item = self.tasks.interrupted if self.tasks else None
+        if not item or item.bookmark:
+            return None
+        return item.id, item.goal, item.revision, item.handoff
+
     def _context(self) -> tuple:
         state = self.state
         return (
@@ -147,6 +158,7 @@ class IntentCache:
             self.desktop.frame,
             self._evidence(),
             time.monotonic(),
+            self._task_context(),
             context=deepcopy(self._context()),
         )
         candidate.prediction.add_done_callback(candidate.completed)
@@ -157,6 +169,8 @@ class IntentCache:
         self._current = candidate
 
     def _current_view(self, candidate: Candidate) -> bool:
+        if candidate.task != self._task_context():
+            return False
         if candidate.context is not None and candidate.context != self._context():
             return False
         frame = candidate.frame
@@ -181,6 +195,7 @@ class IntentCache:
             self.desktop.frame,
             self._evidence(),
             time.monotonic(),
+            self._task_context(),
         )
         self._current.prediction.add_done_callback(self._current.completed)
 
@@ -238,7 +253,10 @@ class IntentCache:
             # Preserve a stop or abstention. Never reuse stale action candidates.
             if not self._current_view(candidate):
                 self.metric("intent_invalidated", 1)
-                if prediction[0] in {"ignore", "cancel", "stop", "clarify"}:
+                if prediction[0] == "stop" or (
+                    candidate.task == self._task_context()
+                    and prediction[0] in {"ignore", "cancel", "clarify"}
+                ):
                     return prediction[0], None, None
                 return await self._interpret(text, source)
             self.metric("intent_reused", 1)

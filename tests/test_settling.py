@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from doppio.adapters.desktop import NativeDesktop
 from doppio.core.workflows.observation import Observation as ReviewedView
 from doppio.core.workflows.observation import read_current
-from doppio.domain.decisions import ButtonNotPosted, Rejected, UnverifiedReaction
+from doppio.domain.decisions import ButtonNotPosted, Rejected, UnverifiedReaction, ViewNotPosted
 from doppio.domain.events import MESSAGES, Controls, Observation, Receipt
 from doppio.runtime import Session
 from tests.test_backend import config, plan
@@ -155,6 +155,8 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
                 isinstance(err.exception, ButtonNotPosted),
                 result == "View changed before dispatch" and posted is None and routine,
             )
+            if result == "Text target unavailable before input":
+                self.assertNotIsInstance(err.exception, ViewNotPosted)
 
     async def test_result_recheck_shares_one_budget_with_the_latest_scan(self):
         metric = Mock()

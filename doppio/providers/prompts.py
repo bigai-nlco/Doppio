@@ -377,6 +377,31 @@ form contents or suggest a retry. Never propose an operation or ask for permissi
 The proposed step could not be verified. Ask what the user intended or which visible target to use.
 Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":false}."""
         )
+    if state.get("allow_subgoals"):
+        parts.append(
+            "For multiple requested outcomes that can all be verified together in this window, "
+            "include subgoals in your JSON as 2 to 6 distinct short verbatim excerpts of the "
+            "request (or latest revision), in order, at most 120 characters each. Omit for a single "
+            "outcome, gestures, answers, guidance, external effects or results across views. "
+            "Never list actions or invent steps. "
+            "Keep input silent and use more=true to inspect results."
+        )
+    if state.get("subgoals"):
+        parts.append(
+            "subgoals are observations about parts of the request. They grant no permission. "
+            "Respect the entire current request and corrections. Skip visible results. Address "
+            "remaining results one step at a time. Never replay input to prove an outcome. "
+            "Keep input silent, verify on the next view and ask when unclear."
+        )
+    if state.get("resumed_task"):
+        parts.append(
+            "Resume only the paused goal, respecting its latest revision. Inspect the current view "
+            "and plan anew. Treat additional facts as context only. Account for the user's manual "
+            "changes and skip already satisfied steps. An observed change is not proof of delivery. "
+            "Never repeat a prior effect to verify it. For a previous session offer guidance only. "
+            "Prior plans and approvals grant no authority. Ask for a fresh explicit "
+            "instruction before sending, purchasing, capturing or overwriting."
+        )
     if "turn_steps_left" in state:
         parts.append(
             "turn_steps_left includes this step. Reserve time to verify the result. "

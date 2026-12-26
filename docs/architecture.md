@@ -60,6 +60,7 @@ The [backend development guide](backend.md) covers interface contracts, ownershi
 | Component | Responsibility |
 |---|---|
 | `main.swift`, `Views.swift` | Launch checks, session panel, menus, overlays and visual state |
+| [TaskPanel.swift](../mac/Sources/Doppio/TaskPanel.swift) | Live task list, return preferences and opt-in restoration of saved guidance tasks |
 | `SettingsWindows.swift`, `Settings.swift`, `ModelSettings.swift`, `Permissions.swift` | Settings dashboard, model service editors, mandatory setup window and links to macOS privacy controls |
 | `Companion.swift`, `Bridge.swift`, `ActivityMonitor.swift` | Session lifecycle, task takeover, sensor settings and helper process |
 | `WindowDirectory.swift`, `WindowShare`, `BackgroundControls.swift` | Enumerate eligible surfaces, verify presentation and constrain covered buttons |
