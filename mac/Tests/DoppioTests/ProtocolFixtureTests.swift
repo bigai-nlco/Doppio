@@ -279,6 +279,34 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertEqual(defaults.data(forKey: "taskNotes.v1"), Data([0]))
   }
 
+  func testRevisionBindsOnlyTheCommittedInstructionToItsLiveTask() throws {
+    let message = try XCTUnwrap(fixtures("scenarios")["revised_task"] as? Message)
+    XCTAssertEqual(ServiceEvent(record: message), .tasks)
+    let paused = try XCTUnwrap(TaskRow.decode(message))
+    var rows = try XCTUnwrap(message["items"] as? [Message])
+    rows[0]["status"] = "running"
+    let active = try XCTUnwrap(TaskRow.decode(["items": rows]))
+    var requests = TaskRequests()
+    requests.update(active, previous: [], turn: 1, submitted: "Underline Heading")
+    requests.update(paused, previous: active, turn: 2, submitted: nil)
+    requests.update(
+      paused, previous: paused, turn: 3, submitted: "/revise Underline Summary",
+      revised: message["revised"] as? Int)
+    requests.update(paused, previous: paused, turn: 4, submitted: "/detail Heading")
+    requests.update(active, previous: paused, turn: 5, submitted: "/resume 1")
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 5), "Underline Summary")
+    XCTAssertEqual(requests.resolve("/resume 2", turn: 5), "")
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 6), "")
+    requests.update(paused, previous: active, turn: 6, submitted: nil, revised: 1)
+    requests.update(active, previous: paused, turn: 7, submitted: "/resume 1")
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 7), "")
+    for invalid in [false, 0, 2, "1"] as [Any] {
+      var bad = message
+      bad["revised"] = invalid
+      XCTAssertNil(ServiceEvent(record: bad))
+    }
+  }
+
   func testMalformedServiceEnvelopesAreRejected() throws {
     let invalid = try XCTUnwrap(fixtures("messages")["invalid_envelopes"] as? [Message])
     XCTAssertFalse(invalid.isEmpty)

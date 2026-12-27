@@ -94,6 +94,17 @@ class ProtocolContract(unittest.TestCase):
             ["Observation.required", "Observation.captured_at_ns", "Receipt.id", "service.pcm_end"],
         )
 
+    def test_revision_identifies_a_live_task_without_echoing_the_request(self):
+        message = CASES["revised_task"]
+        adapter = ADAPTERS["service"]
+        adapter.validate_python(message)
+        for invalid in (False, 0, 2, "1"):
+            with self.assertRaises(ValidationError):
+                adapter.validate_python(message | {"revised": invalid})
+        for change in ({"status": "finished"}, {"bookmark": "a" * 32}):
+            with self.assertRaises(ValidationError):
+                adapter.validate_python(message | {"items": [message["items"][0] | change]})
+
     def test_shared_examples_and_rejections(self):
         for side, adapter in ADAPTERS.items():
             known = set(events(side))

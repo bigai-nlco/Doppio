@@ -334,6 +334,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         async def vote(state, questions, *_):
             if "routing" in questions:
                 return dict(
+                    intent="command",
                     routing="general",
                     direct_target="edit",
                     direct_scope="single",

@@ -49,6 +49,7 @@ from ..domain.decisions import (
     UnverifiedReaction,
     ViewNotPosted,
 )
+from ..domain.tasks import surface as task_surface
 from .candidates import OperationTable, range_editor
 from .intent import control_candidate, edit_mark
 from .scope import asks_for_instructions, may_have_more_steps, names_button
@@ -628,6 +629,9 @@ async def plan_steps(
     selected: SelectText | None = None
     selected_view: SelectionView | None = None
     answered = work.state.clarification if source in {"typed", "speech"} else None
+    # The planner also sees generated labels, prior goals and supplemental facts.
+    # Only the effective instruction can supply a literal or authorize navigation follow-up.
+    effective_request = (resumed_task["revision"] or resumed_task["goal"]) if resumed_task else text
 
     async def recover(before: Frame | None, reason: str = "") -> bool:
         nonlocal initial, table, observed_input
@@ -660,6 +664,7 @@ async def plan_steps(
         work.ui.check_current()
         recovery.check()
         frame = work.desktop.frame
+        step_view = frame if resumed_task else None
         work.desktop.metric("turn_step", step + 1)
         if work.task:
             work.task.steps += 1
@@ -708,10 +713,22 @@ async def plan_steps(
         ):
             if await recover(frame, "background"):
                 frame = work.desktop.frame
+        if resumed_task and (
+            not step_view
+            or not step_view.same_view(frame)
+            or frame.surface_seq > step_view.seq
+            or frame.incomplete_seq != step_view.incomplete_seq
+            or work.desktop.image_revision > step_view.seq
+            or frame.controls_incomplete
+            or work.desktop.modal_active
+            or not work.task
+            or work.task.target != task_surface(frame)
+        ):
+            raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         image = frame.image if frame else ""
         observation = (
             Observation.capture(work.desktop, frame)
-            if (proactive or intent == "screen_reply") and frame
+            if (resumed_task or proactive or intent == "screen_reply") and frame
             else None
         )
         allowed = available(frame.app if frame else None, guide, work.settings.assisted, source)
@@ -1229,9 +1246,10 @@ async def plan_steps(
         if intent == "screen_reply" and (not observation or not observation.current(work.desktop)):
             raise Rejected("The shared view changed. Ask again on a current view.")
         if resumed_task and (
-            not frame
-            or not frame.same_view(work.desktop.frame)
-            or work.desktop.frame.surface_seq > frame.seq
+            not observation
+            or not observation.current(work.desktop)
+            or work.desktop.frame.controls_incomplete
+            or work.desktop.modal_active
         ):
             raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         stage = state.get("navigation_progress")
@@ -1335,7 +1353,7 @@ async def plan_steps(
             if not frame or not frame.same_surface(work.desktop.frame):
                 raise MissingTarget("The editor changed before review completed.")
             if isinstance(action, SelectText):
-                if action.text not in text or (action.then and step + 1 >= work.max_steps):
+                if action.text not in effective_request or (action.then and step + 1 >= work.max_steps):
                     raise MissingTarget("Exact text requires a verifiable request.")
                 plan.more = action.then is not None
             elif not selected or selected.then != action or not selected_view:
@@ -1429,6 +1447,13 @@ async def plan_steps(
         if work.task and not await check_plan(work, plan, action, state, checklist_view):
             work.state.clarification = None
             return
+        if resumed_task and (
+            not observation
+            or not observation.current(work.desktop)
+            or work.desktop.frame.controls_incomplete
+            or work.desktop.modal_active
+        ):
+            raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         if frame and not frame.foreground and isinstance(action, Press) and plan._routine is not action:
             raise MissingTarget("This control requires a foreground window.")
         if quick is plan and isinstance(action, (Fill, Insert, Revise)):
@@ -1535,10 +1560,10 @@ async def plan_steps(
                         raise MissingTarget("Please open the requested page first.")
                     if action.target in opened_views:
                         raise MissingTarget("Please check the existing editor before opening another.")
-                    await open_editor(work, text, action, frame)
+                    await open_editor(work, effective_request, action, frame)
                     opened_views.add(action.target)
                     if check_remaining:
-                        plan.more = await needs_follow_up(work, text, action)
+                        plan.more = await needs_follow_up(work, effective_request, action)
                     if plan.more:
                         navigation_progress = "opened_editor"
                         continue
@@ -1720,13 +1745,15 @@ async def plan_steps(
                 if isinstance(action, (Open, Search)):
                     work.state.destination = ""
                     if check_remaining:
-                        plan.more = await needs_follow_up(work, text, action)
+                        plan.more = await needs_follow_up(work, effective_request, action)
                     if plan.more or work.desktop.timed_input:
                         current = await landing_frame(
                             work, action, frame, work.settings.pace if plan.more else 0
                         )
                         if plan.more and isinstance(action, Search):
-                            followed = await open_result(work, text, source, action, current)
+                            followed = await open_result(
+                                work, effective_request, source, action, current
+                            )
                             navigation_progress = "opened_result" if followed else "searched"
                     if isinstance(action, Open):
                         work.state.destination = action.target
@@ -1735,7 +1762,7 @@ async def plan_steps(
                 elif plan is link or (was_result and plan.more):
                     landed = await work.desktop.settle(frame, response_budget=8)
                     current = await result_page(
-                        work, landed, origin=state.get("controls", []), request=text
+                        work, landed, origin=state.get("controls", []), request=effective_request
                     )
                     work.state.task_window = current.target
                     navigation_progress = "opened_result"

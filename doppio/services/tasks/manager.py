@@ -12,11 +12,12 @@ from ...domain.tasks import Task, TaskBook, surface
 from . import admission, lifecycle
 from .admission import Request, Resume, Start
 from .lifecycle import Continuation
-from .monitoring import review_pending
+from .monitoring import review_pending, visual_watches
+from .references import spoken_task
 
 
 class TaskManager:
-    def __init__(self, publish: Callable[[], None]):
+    def __init__(self, publish: Callable[..., None]):
         self.book = TaskBook()
         self._last_reply = ""
         self._publish = publish
@@ -24,6 +25,7 @@ class TaskManager:
         self._suggestion: tuple[int, int, float, str] | None = None
         self._routing: tuple[str, Frame | None] | None = None
         self._speech_interruption: Task | None = None
+        self._reviewing: Resume | None = None
 
     @property
     def guidance_only(self) -> bool:
@@ -38,23 +40,25 @@ class TaskManager:
             ],
         }
 
-    def check_action(self, action: dict, frame: Frame | None) -> None:
+    def check_action(self, action: dict, frame: Frame | None) -> bool:
         item = self.book.current
         if item and item.resumed:
             item.check_new_action(action, frame)
+            return True
+        return False
 
     def record_proposal(self, token: str, action: dict, protected: bool) -> None:
         if item := self.book.current:
             item.propose(action, protected)
             self._proposal = (item, token)
 
-    def record_receipt(self, token: str, ok: bool) -> None:
+    def record_receipt(self, token: str, ok: bool, *, not_delivered: bool = False) -> None:
         if not self._proposal:
             return
         item, expected = self._proposal
         if item is self.book.current and token == expected and item.receipt == "pending":
             self._proposal = None
-            item.acknowledge(ok)
+            item.acknowledge(ok, not_delivered=not_delivered)
             self._publish()
 
     def record_observation(self) -> None:
@@ -81,6 +85,9 @@ class TaskManager:
         self._proposal = None
         self._routing = None
         current = self.book.current
+        if manual and self._reviewing:
+            self._reviewing.task.interrupt_at(epoch, frame, True)
+        self._reviewing = None
         self.book.interrupt(state, epoch, frame, manual=manual)
         if speech_onset and current and current is self.book.interrupted:
             self._speech_interruption = current
@@ -167,16 +174,45 @@ class TaskManager:
             self._routing = (request.text, desktop.frame)
         return request
 
+    async def resume(self, work: Work, epoch: int, source: str, request: Resume) -> Continuation | None:
+        self._reviewing = request
+        try:
+            return await lifecycle.resume(self.book, work, epoch, source, request)
+        finally:
+            if self._reviewing is request:
+                self._reviewing = None
+
     async def admit(
         self, work: Work, epoch: int, request: Request, intent: str
     ) -> Start | Continuation | None:
         work.ui.check_current()
         self._routing = None
         interrupted, self._speech_interruption = self._speech_interruption, None
+        if intent == "watch_task" and not visual_watches(work):
+            work.ui.reply("Visual review is unavailable for watches.", spoken=False)
+            return None
+        current = self.book.current
+        if intent == "clarify" and current and current.status == "waiting" and current.question:
+            work.ui.reply(current.question["question"], spoken=False)
+            work.ui.emit("question")
+            return None
         if intent == "ignore" and interrupted and interrupted is self.book.interrupted:
             decision = lifecycle.offer(self.book, interrupted, "")
         else:
             try:
+                named = None
+                if request.source == "speech" and intent in {
+                    "resume_task",
+                    "handback_task",
+                    "pause_task",
+                    "cancel",
+                    "revise_task",
+                    "supplement_task",
+                }:
+                    named = await spoken_task(work.models, self.book, request.text, intent)
+                    work.ui.check_current()
+                revised = self.book.focus() if intent == "revise_task" else None
+                previous = revised.spec.version if revised else None
                 decision = admission.admit(
                     self.book,
                     work.state,
@@ -185,14 +221,18 @@ class TaskManager:
                     intent,
                     proactive=work.settings.proactive,
                     control=work.settings.control,
+                    named=named,
                 )
+                if revised and revised.spec.version != previous:
+                    self._publish(revised=revised.id)
             except Rejected as exc:
+                work.ui.check_current()
                 decision = str(exc)
         if isinstance(decision, str):
             work.ui.reply(decision, spoken=False)
             return None
         if isinstance(decision, Resume):
-            return await lifecycle.resume(self.book, work, epoch, request.source, decision)
+            return await self.resume(work, epoch, request.source, decision)
         if decision.task:
             decision.task.guidance_only |= not work.settings.control
             self._publish()
@@ -205,7 +245,7 @@ class TaskManager:
             if isinstance(decision, str):
                 work.ui.reply(decision, spoken=False)
                 return None
-            continuation = await lifecycle.resume(self.book, work, epoch, source, decision)
+            continuation = await self.resume(work, epoch, source, decision)
             if continuation:
                 return continuation
             # A parent already satisfied on screen may itself have a parent.
@@ -225,6 +265,6 @@ class TaskManager:
             if work.visual_decisions
             else []
         )
-        if pending or self.book.watches(frame):
+        if pending or (visual_watches(work) and self.book.watches(frame)):
             return review_pending(work, self.book, frame, pending)
         return None

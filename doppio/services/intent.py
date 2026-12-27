@@ -28,6 +28,7 @@ class Candidate:
     frame: Frame | None
     evidence: tuple
     started: float
+    task: tuple | None
     hypothesis: int = field(default_factory=identifier)
     committed: asyncio.Event = field(default_factory=asyncio.Event)
     finished: float | None = None
@@ -196,6 +197,14 @@ class IntentCache:
             ),
         )
 
+    def _task_context(self) -> tuple | None:
+        if self.tasks is None:
+            return None
+        item = self.tasks.focus()
+        if not item:
+            return (self.tasks.intent_context(),)
+        return item.id, item.spec, item.status, item.handoff, item is self.tasks.current
+
     def _context(self) -> tuple:
         state = self.state
         return (
@@ -219,6 +228,7 @@ class IntentCache:
             self.desktop.frame,
             self._evidence(),
             time.monotonic(),
+            self._task_context(),
             hypothesis=index,
             committed=gate,
             context=deepcopy(self._context()),
@@ -231,6 +241,8 @@ class IntentCache:
         self._current = candidate
 
     def _current_view(self, candidate: Candidate) -> bool:
+        if candidate.task != self._task_context():
+            return False
         if candidate.context is not None and candidate.context != self._context():
             return False
         frame = candidate.frame
@@ -257,6 +269,7 @@ class IntentCache:
             self.desktop.frame,
             self._evidence(),
             time.monotonic(),
+            self._task_context(),
             hypothesis=index,
             committed=gate,
         )
@@ -320,7 +333,10 @@ class IntentCache:
             if not self._current_view(candidate):
                 self.metric("intent_invalidated", 1)
                 self.metric("prediction_late_change", candidate.hypothesis)
-                if prediction[0] in {"ignore", "cancel", "stop", "clarify"}:
+                if prediction[0] == "stop" or (
+                    candidate.task == self._task_context()
+                    and prediction[0] in {"ignore", "cancel", "clarify"}
+                ):
                     return prediction[0], None, None
                 return await self._interpret(text, source)
             self.metric("intent_reused", 1)

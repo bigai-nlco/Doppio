@@ -24,15 +24,21 @@ async def resume(
 ) -> Continuation | None:
     """Bind only after review. No previous action, shortcut or permission is restored."""
     item = request.task
-    update = request.amended or request.answer
+    update = request.amended or request.answer or item.pending_answer
     try:
         if blocked := book.blockers(item):
             raise Rejected(f"Waiting for {blocked}.")
         if request.answer:
+            if item.needs_review:
+                raise Rejected(
+                    f"#{item.id} needs review. Inspect the result before giving a new instruction."
+                )
             if not item.target or surface(work.desktop.frame) != item.target:
                 raise Rejected("Return to the original foreground window before updating this task.")
             item.amend("", request.answer)
+            item.guidance_only |= not work.settings.control or asks_for_instructions(request.answer)
             if item.handoff:
+                item.pending_answer = request.answer
                 work.ui.reply(
                     f"Updated #{item.id}. You have control. Use /resume {item.id} when ready.",
                     spoken=False,
@@ -50,6 +56,7 @@ async def resume(
         work.desktop.frame,
         guidance=not work.settings.control or asks_for_instructions(item.goal),
     )
+    item.pending_answer = ""
     if result == "done":
         item.proof = "visual"
         work.ui.reply(f"#{item.id} · The requested result is already visible.", spoken=False)

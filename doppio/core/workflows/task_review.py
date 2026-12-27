@@ -31,7 +31,12 @@ async def reconcile(work: Work, item: Task, *, epoch: int, automatic: bool) -> s
             raise Rejected("Waiting for a fresh view. Resume when the window is ready.") from None
         work.ui.check_current()
         frame = work.desktop.frame
-    if not surface(frame) or frame.controls_incomplete or time.monotonic() - frame.received > 12:
+    if (
+        not surface(frame)
+        or work.desktop.modal_active
+        or frame.controls_incomplete
+        or time.monotonic() - frame.received > 12
+    ):
         raise Rejected("Resume requires a verified foreground window.")
     if item.target is not None and item.target != surface(frame):
         raise Rejected("Return to the original foreground window before resuming.")
@@ -41,7 +46,12 @@ async def reconcile(work: Work, item: Task, *, epoch: int, automatic: bool) -> s
         item.handoff or item.progress or (item.checklist or item.plan or automatic) and not item.question
     ):
         return "remaining"
-    if not item.fresh(epoch, frame):
+    if not item.fresh(epoch, frame) or (
+        item.handoff
+        and item.fence
+        and item.fence[0] == epoch
+        and work.desktop.image_seq <= item.fence[1]
+    ):
         raise Rejected("Wait for a fresh view after the interruption and resume again.")
     if not work.visual_decisions:
         raise Rejected("Visual review is unavailable. Inspect and give a fresh instruction.")
@@ -75,6 +85,8 @@ async def reconcile(work: Work, item: Task, *, epoch: int, automatic: bool) -> s
         or work.desktop.frame.surface_seq > frame.seq
         or revision != (work.desktop.image_revision, work.desktop.control_revision)
         or work.desktop.frame.controls_incomplete
+        or work.desktop.modal_active
+        or time.monotonic() - frame.received >= 12
     ):
         raise Rejected("View changed during task review. Check the window and resume again.")
     if votes.get("progress") == "obsolete":

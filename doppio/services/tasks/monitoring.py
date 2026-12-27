@@ -8,12 +8,16 @@ from ...domain.decisions import question
 from ...domain.tasks import Task, TaskBook
 
 
+def visual_watches(work: Work) -> bool:
+    return work.visual_decisions or getattr(work.models, "visual_watch_fallback", False) is True
+
+
 async def review_pending(work: Work, book: TaskBook, frame: Frame, pending: list[Task]) -> None:
     """One visual choice batch. Results may notify but can never authorize input."""
     work.ui.check_current()
     if not frame.same_view(work.desktop.frame) or work.desktop.frame.surface_seq > frame.seq:
         return
-    watches = book.watches(frame)
+    watches = book.watches(frame) if visual_watches(work) else []
     binding = Observation.capture(work.desktop, frame)
     if not binding.current(work.desktop):
         return

@@ -481,8 +481,11 @@ class ContinuousSession(unittest.IsolatedAsyncioTestCase):
         self.models.ask.return_value = {"intent": "command"}
         self.session.heard("final", "The first one")
         await self.settle()
-        self.assertIn("pending_question", self.models.reason.await_args.args[0])
-        self.assertEqual(len(self.output("action")), 2)
+        self.models.reason.assert_awaited_once()
+        self.assertTrue(self.session.tasks.interrupted.handoff)
+        self.assertTrue(self.session.tasks.interrupted.needs_review)
+        self.assertIn("needs review", self.output("reply")[-1]["text"])
+        self.assertEqual(len(self.output("action")), 1)
         self.assertFalse(self.session.history)
 
     async def test_changed_image_rejects_late_accessibility_labels(self):

@@ -57,7 +57,7 @@ Use the command field to manage tasks within this session. Submitting **any** co
 | `/after 2 1 3` | Make queued task 2 wait for tasks 1 and 3 to finish. Use `/after 2 none` to clear. |
 | `/next` | Start one eligible queued task in this window, highest priority first and oldest first within each priority. |
 | `/new Explain this chart` | Set aside the previous goal and start a separate request with a fresh task context. |
-| `/resume 1` | Recheck task 1 in the original foreground window. Omit the number to accept the offered return or choose the only unfinished non-watch task. |
+| `/resume 1` | Recheck task 1 in its last verified foreground window. Omit the number to accept the offered return or choose the only unfinished non-watch task. |
 | `/detail Figures are in euros` | Supply an additional fact for the interrupted task. |
 | `/revise Only check the totals` | Change the scope of the interrupted task. |
 | `/auto on` or `/auto off` | Enable or disable automatic return for this session. Pausing the session turns it off. |
@@ -69,13 +69,15 @@ The queue never starts itself. A failed or cancelled prerequisite continues to b
 
 For a request such as “Show totals and hide notes”, Doppio can track both results when they can be checked together in the same window. Use `/tasks 1` to see which results were visible, retained, remaining, unknown or unchecked. A retained result was visible earlier in this turn and a fresh comparison found it unaffected after changing panels. These labels describe the last check. Opening the list does not refresh them. A revision discards the previous checklist. The Mac panel still shows recent operations. Checklist details are available through the command field and stay in the current session.
 
-If Doppio asks which sheet to review, type `/new Explain this chart`. When ready, return to the workbook and use `/tasks` followed by `/resume 1` with the actual number. Doppio repeats the pending question. If planning was interrupted before input, it can plan again on the current view. A task marked **review** may have unfinished outcomes or uncertain input. Inspect the result. When resume is available, Doppio checks the current view before planning remaining work. Give a fresh instruction for an unconfirmed operation.
+With the microphone enabled, you can say “Resume task two” even when Doppio has offered to return to task one. An unclear or unavailable number prompts you to check `/tasks`. Type `/resume 2` to choose the task directly. When the task opens an app or runs a search, use the verified destination window for later resumes.
+
+If Doppio asks which sheet to review, type `/new Explain this chart`. When ready, return to the workbook and use `/tasks` followed by `/resume 1` with the actual number. Doppio repeats the pending question. If planning was interrupted before input, it can plan again on the current view. A task marked **review** may have unfinished outcomes or uncertain input. Inspect the result. When resume is available, Doppio checks the current view before planning remaining work. If an operation is unconfirmed, inspect the result and use `/new TEXT` for a fresh instruction. Answering a question cannot authorize a retry.
 
 If you interrupt a task with another request, use `/new` or explicitly ask Doppio to do that request first. When the child finishes, Doppio offers to return to its parent. Nested requests unwind one level at a time. A failed or cancelled child does not start another task.
 
 By default, Doppio also offers to return after recognizing unrelated speech that interrupted work. **Return automatically after interruptions** allows it to recheck and replan on your behalf. Silence alone never starts a task. A changed window, uncertain outcome or unresolved visual check stops the return. A pending clarification can be repeated without dispatching input.
 
-After you take control with the mouse or keyboard, Doppio waits for an explicit handback. Use **Hand back**, `/resume 1` or a spoken handback. A correction or extra detail alone leaves you in control. Doppio checks a fresh view for changes you made and can finish a visibly complete task without repeating it. After a handback, hidden results, past timing and unchanged settings may require a fresh instruction. Task titles and alerts can reveal request text to people looking at the screen.
+After you take control with the mouse or keyboard, Doppio waits for an explicit handback. Use **Hand back**, `/resume 1` or a spoken handback. A correction or extra detail alone leaves you in control. If you were answering a question, Doppio keeps your latest answer for handback. Use `/new TEXT` for an independent task. Doppio checks a fresh view for changes you made and can finish a visibly complete task without repeating it. Task titles and alerts can reveal request text to people looking at the screen.
 
 With **Proactive hints** enabled, Doppio can also recheck visible results of unfinished tasks on a changed shared view. Verified goals can finish silently. If a goal appears obsolete, check the task and revise or cancel it. These checks cannot restart actions. An offered hint creates no task until you accept it.
 

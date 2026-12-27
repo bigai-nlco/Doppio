@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from ...core.scope import asks_for_instructions
 from ...domain.context import Conversation, Frame
 from ...domain.decisions import Rejected
 from ...domain.tasks import TASK_INTENTS, TERMINAL, Task, TaskBook, surface
@@ -60,6 +61,7 @@ def amend_task(
     attached = item is book.current or item is book.interrupted
     ongoing = attached and item.status != "review" and not item.needs_review
     item.amend(text if intent == "revise_task" else "", text if intent == "supplement_task" else "")
+    item.guidance_only |= asks_for_instructions(text)
     if grouped or item.handoff or not (explicit or ongoing):
         return f"Updated #{item.id}. Use /resume {item.id} when ready."
     return Resume(item, amended=text)
@@ -74,6 +76,7 @@ def admit(
     *,
     proactive: bool,
     control: bool = True,
+    named: Task | None = None,
 ) -> Start | Resume | str:
     """Return an execution request, a resume requiring review, or a local reply."""
     text, local = request.text, request.local
@@ -86,11 +89,17 @@ def admit(
         book.detach(state)
         intent = "command"
     if request.source == "proactive" or intent in {"ignore", "cancel", "stop"}:
-        if intent == "cancel":
-            book.cancel_current()
+        if intent == "cancel" and (item := named or book.current or book.interrupted):
+            attached = item is book.current or item is book.interrupted
+            book.cancel(item, state)
+            if not attached:
+                return item.label()
         return Start(intent)
     if intent in {"revise_task", "supplement_task", "handback_task"}:
         item = book.focus()
+        if named and named is not item and intent != "handback_task":
+            return "That task is not active. Choose it with /resume NUMBER first."
+        item = named or item
         if local:
             try:
                 item = item or book.select("")
@@ -108,7 +117,9 @@ def admit(
         return Start("command", book.insert(state, text, frame))
     if local or intent in TASK_INTENTS:
         arg = local[1] if local else text if intent == "watch_task" else ""
-        if intent == "resume_task" and not arg and book.offered:
+        if named:
+            arg = str(named.id)
+        elif intent == "resume_task" and not arg and book.offered:
             arg = str(book.offered)
         try:
             result = manage(book, state, frame, intent, arg, proactive, control)
@@ -119,8 +130,17 @@ def admit(
     if (
         current
         and current.status == "waiting"
-        and (current.resumed or current.checklist or current.plan)
+        and (current.resumed or current.checklist or current.plan or current.needs_review)
     ):
         # A restored question cannot confer authority to take a desktop shortcut.
         return Resume(current, answer=text)
+    held = book.interrupted
+    if held and held.handoff:
+        if held.question:
+            if held.needs_review:
+                return f"#{held.id} needs review. Inspect the result before giving a new instruction."
+            if intent == "clarify":
+                return f"You have control. Use /resume {held.id} to return to the question."
+            return Resume(held, answer=text)
+        book.detach(state)
     return Start(intent, book.begin(text, frame))

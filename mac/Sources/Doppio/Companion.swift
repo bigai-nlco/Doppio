@@ -4,14 +4,30 @@ import SwiftUI
 
 /// Session-only, never derived from a task title or a model response.
 struct TaskRequests {
-  private var originals: [Int: String] = [:]
+  private var instructions: [Int: String] = [:]
   private var resumed: (id: Int, turn: Int)?
 
-  mutating func update(_ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?) {
-    let live = rows.filter {
-      $0.bookmark == nil && [.running, .paused, .waiting, .review].contains($0.status)
+  mutating func update(
+    _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil
+  ) {
+    let live = rows.filter(\.liveRequest)
+    instructions = instructions.filter { id, _ in live.contains { $0.id == id } }
+    if let revised {
+      // The service identifies the task. Only this turn's local submission supplies text.
+      resumed = nil
+      guard live.contains(where: { $0.id == revised }),
+        previous.contains(where: { $0.id == revised && $0.liveRequest })
+      else { return }
+      instructions[revised] = nil
+      guard let submitted else { return }
+      let parts = submitted.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
+      if parts.first == "/revise", parts.count == 2 {
+        instructions[revised] = String(parts[1])
+      } else if let first = parts.first, !first.hasPrefix("/") {
+        instructions[revised] = submitted
+      }
+      return
     }
-    originals = originals.filter { id, _ in live.contains { $0.id == id } }
     let running = live.filter { $0.status == .running }
     guard running.count == 1, let row = running.first, let submitted else {
       resumed = nil
@@ -33,9 +49,9 @@ struct TaskRequests {
     resumed = nil
     guard prior == nil, !submitted.isEmpty else { return }
     if command.first == "/new", command.count == 2 {
-      originals[row.id] = String(command[1])
+      instructions[row.id] = String(command[1])
     } else if !submitted.hasPrefix("/") {
-      originals[row.id] = submitted
+      instructions[row.id] = submitted
     }
   }
 
@@ -44,7 +60,7 @@ struct TaskRequests {
     guard command.first == "/resume" else { return submitted }
     guard let resumed, resumed.turn == turn, command.count == 2, command[1] == String(resumed.id)
     else { return "" }
-    return originals[resumed.id] ?? ""
+    return instructions[resumed.id] ?? ""
   }
 }
 
@@ -1131,7 +1147,8 @@ struct TaskRequests {
       if let rows = TaskRow.decode(msg) {
         taskRequests.update(
           rows, previous: taskRows, turn: turn,
-          submitted: request?.epoch == epoch && request?.turn == turn ? request?.text : nil)
+          submitted: request?.epoch == epoch && request?.turn == turn ? request?.text : nil,
+          revised: msg["revised"] as? Int)
         taskRows = rows
         automaticReturn = msg["automatic"] as? Bool ?? false
         taskNotes.update(rows)

@@ -524,6 +524,7 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         item = (await self.admit("Inspect document")).task
         self.manager.interrupt(self.work.state, 1, self.frame, manual=True)
         self.work.desktop.frame = Frame(2, "window", "editor", "changed", time.monotonic())
+        self.work.desktop.image_seq = 2
         self.work.models.ask.return_value = {"progress": "obsolete"}
         await self.admit("/resume 1")
         self.assertTrue(item.obsolete)
@@ -534,3 +535,33 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(item.obsolete)
         self.assertTrue(item.handoff)
         self.assertIsNone(self.manager.book.current)
+
+    async def test_refused_protected_step_preserves_prior_stage_evidence(self):
+        item = (await self.admit("Show totals and hide notes")).task
+        item.set_subgoals(["Show totals", "hide notes"])
+        item.choose_focus([1])
+        self.manager.record_proposal("original", {"op": "click", "x": 0.3}, False)
+        self.manager.record_receipt("original", True)
+        self.manager.record_observation()
+        previous = item.progress[0]
+        self.manager.record_proposal("refused", {"op": "send"}, True)
+        self.assertTrue(item.needs_review)
+        self.manager.record_receipt("refused", False, not_delivered=True)
+        self.manager.record_receipt("refused", True)
+        self.assertFalse(item.needs_review or item.external)
+        self.assertEqual(item.proposals, 2)
+        self.assertEqual(item.progress, [previous])
+        self.assertEqual(previous.outcomes, (1,))
+        self.assertEqual(item.receipt, "acknowledged")
+
+    async def test_rejected_revision_never_rebinds_the_native_request(self):
+        item = (await self.admit("Inspect the report")).task
+        self.manager.interrupt(self.work.state, 1, self.frame, manual=True)
+        await self.admit("/revise Inspect the title")
+        self.publish.assert_called_with(revised=item.id)
+        self.publish.reset_mock()
+        self.work.desktop.frame = Frame(2, "other", "editor", "other", time.monotonic())
+        await self.admit("/revise Inspect the footer")
+        self.publish.assert_not_called()
+        self.assertEqual(item.revision, "Inspect the title")
+        self.assertTrue(item.handoff)

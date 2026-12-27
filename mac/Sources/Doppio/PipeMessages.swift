@@ -34,6 +34,10 @@ struct TaskRow: Identifiable, Equatable {
   let resumable: Bool
   let progress: [String]
 
+  var liveRequest: Bool {
+    bookmark == nil && [.running, .paused, .waiting, .review].contains(status)
+  }
+
   private static func milestones(_ value: Any?) -> [String]? {
     guard let value else { return [] }
     guard let items = value as? [Message], items.count <= 12 else { return nil }
@@ -131,8 +135,13 @@ enum ServiceEvent: String, CaseIterable {
       }
     case .tasks:
       guard record["automatic"] == nil || Self.flag(record["automatic"]),
-        TaskRow.decode(record) != nil
+        let rows = TaskRow.decode(record)
       else { return nil }
+      if let revised = record["revised"], !(revised is NSNull) {
+        guard Self.counter(revised), let id = revised as? Int,
+          rows.contains(where: { $0.id == id && $0.liveRequest })
+        else { return nil }
+      }
     case .frameAck:
       guard Self.counter(record["seq"]) else { return nil }
     case .action, .targetWindow:

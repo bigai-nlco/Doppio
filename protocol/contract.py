@@ -129,9 +129,21 @@ class TaskRow(Strict):
 
 
 class TaskSnapshot(Envelope):
+    revised: int | None = Field(default=None, gt=0, le=2**63 - 1)
     automatic: bool = False
     event: Literal["tasks"]
     items: list[TaskRow] = Field(max_length=TASK_LIMIT)
+
+    @model_validator(mode="after")
+    def check_revision(self):
+        if self.revised is not None and not any(
+            row.id == self.revised
+            and not row.bookmark
+            and row.status in {"paused", "waiting", "review", "running"}
+            for row in self.items
+        ):
+            raise ValueError("Revision requires a live task")
+        return self
 
 
 class ConfirmationOnset(Envelope):

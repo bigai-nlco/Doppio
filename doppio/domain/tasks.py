@@ -48,6 +48,7 @@ class Milestone:
     stage: int | None = None
     outcome: Literal["pending", "acknowledged", "unconfirmed", "observed"] = "pending"
     order_view: int | None = None
+    protected: bool = False
 
     def snapshot(self) -> dict:
         return {"step": self.step, "operation": self.operation, "outcome": self.outcome}
@@ -85,7 +86,8 @@ class Task:
     question: Clarification | None = None
     steps: int = 0
     proposals: int = 0
-    receipt: ReceiptState = "none"
+    pending: Milestone | None = None
+    pending_answer: str = field(default="", repr=False)
     changes: list[tuple[str, str]] = field(default_factory=list)
     incomplete: bool = False
     parent: int | None = None
@@ -257,6 +259,43 @@ class Task:
         if self.plan:
             self.plan.checked = None
         op = action["op"]
+        self.proposals += 1
+        stage = (
+            next((s.id for s in self.plan.stages if set(self.focus) <= set(s.outcomes)), None)
+            if self.plan and self.focus
+            else None
+        )
+        self.pending = Milestone(
+            self.steps,
+            op,
+            self.signature(action),
+            self.proposals,
+            self.spec.version,
+            self.focus,
+            stage,
+            protected=protected,
+        )
+        if self.order_check:
+            step, signature, seq = self.order_check
+            if step == self.steps and signature == self.pending.signature:
+                self.pending.order_view = seq
+            self.order_check = None
+
+    @property
+    def receipt(self) -> ReceiptState:
+        if self.pending:
+            return "pending"
+        if not self.progress:
+            return "none"
+        return "unconfirmed" if self.progress[-1].outcome == "unconfirmed" else "acknowledged"
+
+    def acknowledge(self, ok: bool, *, not_delivered: bool = False) -> None:
+        # Refused preflight consumes one proposal without displacing earlier evidence.
+        pending, self.pending = self.pending, None
+        if not pending or (not_delivered and not ok):
+            return
+        op, protected = pending.operation, pending.protected
+        pending.outcome = "acknowledged" if ok else "unconfirmed"
         self.external |= protected or op in {"send", "send_visible"}
         # Never let an older, unresolved effect disappear when the journal rolls over.
         if self.progress and self.progress[-1].outcome != "observed":
@@ -277,34 +316,8 @@ class Task:
             "fill",
             "type",
         }
-        self.proposals += 1
-        self.receipt = "pending"
-        stage = (
-            next((s.id for s in self.plan.stages if set(self.focus) <= set(s.outcomes)), None)
-            if self.plan and self.focus
-            else None
-        )
-        self.progress.append(
-            Milestone(
-                self.steps,
-                op,
-                self.signature(action),
-                self.proposals,
-                self.spec.version,
-                self.focus,
-                stage,
-            )
-        )
-        if self.order_check:
-            step, signature, seq = self.order_check
-            if step == self.steps and signature == self.progress[-1].signature:
-                self.progress[-1].order_view = seq
-            self.order_check = None
+        self.progress.append(pending)
         del self.progress[:-12]
-
-    def acknowledge(self, ok: bool) -> None:
-        self.receipt = "acknowledged" if ok else "unconfirmed"
-        self.progress[-1].outcome = self.receipt
 
     def observed(self) -> None:
         if self.progress and self.progress[-1].outcome == "acknowledged":
@@ -317,7 +330,8 @@ class Task:
     @property
     def verification_blocked(self) -> bool:
         return (
-            self.blocked
+            self.pending is not None
+            or self.blocked
             or self.obsolete
             or bool(self.checklist and self.checklist.obsolete)
             or bool(self.progress and self.progress[-1].outcome != "observed")
@@ -337,6 +351,8 @@ class Task:
         if not self.fence or epoch != self.fence[0]:
             return True
         _, seq, captured = self.fence
+        if not self.handoff:
+            return frame.seq > seq
         return frame.seq > seq and (
             captured is None or frame.captured_at_ns is not None and frame.captured_at_ns > captured
         )
@@ -360,6 +376,7 @@ class Task:
         self.order_check = None
         self.changes.extend(updates)
         if revision:
+            self.pending_answer = ""
             self.obsolete = False
             self.checklist = None
             self.plan = None
@@ -437,6 +454,7 @@ class Task:
         return self.proposals > 0
 
     def snapshot(self) -> dict:
+        progress = [*self.progress, self.pending] if self.pending else self.progress
         return {
             "id": self.id,
             "title": " ".join(self.goal.split())[:72],
@@ -444,7 +462,7 @@ class Task:
             "steps": self.steps,
             "proposals": self.proposals,
             "receipt": self.receipt,
-            "progress": [m.snapshot() for m in self.progress],
+            "progress": [m.snapshot() for m in progress[-12:]],
             "handoff": self.handoff,
             "resumable": self.status in {"paused", "review"}
             and not self.needs_review
@@ -657,8 +675,11 @@ class TaskBook:
 
     def interrupt(self, state: Conversation, epoch: int, frame: Frame | None, *, manual: bool) -> None:
         task = self.current
-        if manual and not task and self.interrupted:
-            self.interrupted.interrupt_at(epoch, frame, True)
+        if manual:
+            # A second physical edit retires evidence even for a detached handback.
+            for item in self.records.values():
+                if item.status in {"paused", "review"} and (item.handoff or item is self.interrupted):
+                    item.interrupt_at(epoch, frame, True)
         if task and (task.status == "running" or manual and task.status == "waiting"):
             task.interrupt_at(epoch, frame, manual)
             task.checkpoint(state)
@@ -729,12 +750,15 @@ class TaskBook:
         self.current = None
         return item
 
-    def select(self, number: str, *, cancel=False) -> Task:
-        candidates = [
+    def candidates(self, *, cancel=False) -> list[Task]:
+        return [
             t
             for t in self.records.values()
             if t.status not in TERMINAL and (cancel or t.status != "watching")
         ]
+
+    def select(self, number: str, *, cancel=False) -> Task:
+        candidates = self.candidates(cancel=cancel)
         if number:
             candidates = [t for t in candidates if str(t.id) == number]
         if len(candidates) != 1:
@@ -812,12 +836,6 @@ class TaskBook:
             return False
         item.status = "finished"
         return True
-
-    def cancel_current(self) -> None:
-        task = self.current or self.interrupted
-        if task:
-            task.status = "cancelled"
-            self.current = self.interrupted = None
 
     def stop_watches(self) -> None:
         for item in self.records.values():

@@ -996,7 +996,7 @@ struct Lease {
         throw Failure("Typing interrupted")
       }
       insertionOwnership.remember(insertion.proof)
-      return (insertion.info, nil)
+      return (insertion.info, insertion.postedAtNS)
     case "revise":
       guard r.validation == .bound, let proof = r.revision,
         proof.field.title == r.binding

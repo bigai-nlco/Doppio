@@ -99,6 +99,8 @@ def manage(
         focus = book.current or book.interrupted
         if not focus:
             return "No task to pause."
+        if arg and arg != str(focus.id):
+            raise Rejected("Only the active task can be paused. Use /tasks to check the number.")
         book.detach(state)
         return focus.label()
     if operation == "cancel_task":

@@ -99,7 +99,7 @@ class SessionController:
             lambda: self.active and self.settings.control and not self.task_manager.guidance_only,
             self._wait_for_output,
             observed=self.task_manager.record_observation,
-            check_action=lambda action: self.task_manager.check_action(action, self.frame),
+            check_action=self.task_manager.check_action,
         )
         self.intents = IntentCache(
             policy,
@@ -147,10 +147,15 @@ class SessionController:
         """The session's task book, also used for read-only intent context."""
         return self.task_manager.book
 
-    def _publish_tasks(self) -> None:
+    def _publish_tasks(self, *, revised: int | None = None) -> None:
         if self.task_updates and self.active:
             snapshot = self.task_manager.snapshot()
-            self.emit("tasks", automatic=snapshot["automatic"], items=snapshot["items"])
+            self.emit(
+                "tasks",
+                automatic=snapshot["automatic"],
+                items=snapshot["items"],
+                **({"revised": revised} if revised is not None else {}),
+            )
 
     def emit(self, event: str, **fields) -> None:
         if event == "action":
@@ -434,7 +439,7 @@ class SessionController:
         pending = self.desktop.pending.get(token)
         return (
             pending is not None
-            and not pending.done()
+            and not pending.future.done()
             and len(self.desktop.pending) == 1
             and "work" in self.jobs
             and not self.jobs["work"].done()
@@ -571,8 +576,10 @@ class SessionController:
                 if self.confirmation and msg.id == self.confirmation.id:
                     self._close_question()
                 pending = self.desktop.pending.get(msg.id)
-                if pending is not None and not pending.done():
-                    self.task_manager.record_receipt(msg.id, msg.result == "ok")
+                if pending is not None and not pending.future.done():
+                    self.task_manager.record_receipt(
+                        msg.id, msg.result == "ok", not_delivered=pending.preflight(msg) is not None
+                    )
                 self.desktop.receive(msg)
             case events.Confirmation():
                 self._confirmation(msg)

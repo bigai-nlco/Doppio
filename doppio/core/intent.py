@@ -57,7 +57,7 @@ async def classify(
         "content": "Only the words being dictated for an existing task, with no instruction to the assistant",
         "ignore": "Background or quoted speech, not addressing the assistant",
         "stop": "Stop listening, end the entire session or an unqualified stop with no new task.",
-        "cancel": "Only stop the current task or game, but keep listening for a new goal.",
+        "cancel": "Only cancel an assistant task or reminder by number, or stop the current task or game. Keep listening.",
     }
     context = {"utterance": text, "source": source, "context": memory[-500:]}
     if not memory:
