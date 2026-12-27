@@ -7,6 +7,7 @@
     {"event":"reply","epoch":1,"turn":2,"text":"Two steps","spoken":false}
   ],
   "retained_literal": {"event":"action","epoch":1,"turn":3,"id":"s1","seq":2,"window":"scope","literal_task":1,"action":{"op":"select_text","text":"Summary","then":null}},
+  "queued_task": {"event":"tasks","epoch":1,"turn":2,"queued":{"id":1,"start":6,"end":23},"items":[{"id":1,"title":"Screen label","status":"paused","steps":0,"proposals":0,"receipt":"none","resumable":true}]},
   "resumed_task": {"event":"tasks","epoch":1,"turn":3,"resumed":1,"items":[{"id":1,"title":"Screen label","status":"running","steps":1,"proposals":0,"receipt":"none","resumable":false}]},
   "revised_task": {"event":"tasks","epoch":1,"turn":3,"revised":1,"items":[{"id":1,"title":"Original title","status":"paused","steps":1,"proposals":0,"receipt":"none","resumable":true,"handoff":true}]},
   "restored_tasks": {"event":"tasks","epoch":1,"turn":1,"automatic":true,"items":[{"id":2,"title":"Check totals","status":"paused","steps":2,"proposals":1,"receipt":"none","resumable":true,"bookmark":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent":1}]},

@@ -128,7 +128,14 @@ class TaskRow(Strict):
     receipt: ReceiptState
 
 
+class QueuedSpan(Strict):
+    id: int = Field(gt=0, le=2**63 - 1)
+    start: int = Field(ge=0, lt=20000)
+    end: int = Field(gt=0, le=20000)
+
+
 class TaskSnapshot(Envelope):
+    queued: QueuedSpan | None = None
     resumed: int | None = Field(default=None, gt=0, le=2**63 - 1)
     revised: int | None = Field(default=None, gt=0, le=2**63 - 1)
     automatic: bool = False
@@ -137,6 +144,24 @@ class TaskSnapshot(Envelope):
 
     @model_validator(mode="after")
     def check_task_bindings(self):
+        if self.queued is not None:
+            span = self.queued
+            rows = [row for row in self.items if row.id == span.id]
+            if (
+                self.resumed is not None
+                or self.revised is not None
+                or span.start >= span.end
+                or len(rows) != 1
+                or rows[0].status != "paused"
+                or rows[0].bookmark
+                or rows[0].parent
+                or rows[0].handoff
+                or rows[0].steps
+                or rows[0].proposals
+                or rows[0].receipt != "none"
+                or rows[0].progress
+            ):
+                raise ValueError("A queued span requires a newly paused task")
         if self.resumed is not None:
             running = [row for row in self.items if row.status == "running"]
             if (

@@ -807,13 +807,44 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item.status, "paused")
         self.assertIsNone(self.s.tasks.current)
 
-    async def test_local_query_does_not_disturb_outstanding_receipt(self):
+    async def test_local_query_retires_outstanding_native_receipt(self):
         _, job = await self.running("progress")
-        outstanding = list(self.s.pending)
+        self.assertTrue(self.s.pending)
         self.send("say", text="/tasks 1")
+        await self.settle()
         self.assertIn("#1", self.replies()[-1])
-        self.assertEqual(list(self.s.pending), outstanding)
-        self.assertIs(self.s.jobs["work"], job)
+        self.assertTrue(job.cancelled())
+        self.assertFalse(self.s.pending)
+        self.assertFalse(self.s.desktop.awaiting_evidence)
+        self.assertEqual(len([e for e in self.events if e["event"] == "action"]), 1)
+
+    async def test_transport_failure_during_semantic_routing_blocks_resume(self):
+        task = self.paused("Select the old heading")
+        self.parse.side_effect = TimeoutError()
+        self.send("say", text="Use the new heading instead")
+        await self.settle()
+        self.parse.assert_awaited_once()
+        self.assertTrue(task.revision_pending)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.reason.assert_not_awaited()
+        self.assertIn("/revise", self.replies()[-1])
+
+    async def test_semantic_resume_publishes_the_live_task(self):
+        self.s.task_updates = True
+        task = self.paused("Underline the heading")
+        self.send("frame", app="editor", window="one", image="fresh", seq=2)
+        await self.say(dict(kind="resume_task", text="Resume that one", reference="focus"))
+        self.assertEqual([e["resumed"] for e in self.events if "resumed" in e], [task.id])
+
+    async def test_queued_spans_are_offsets_into_the_committed_utf8_request(self):
+        self.s.task_updates = True
+        clauses = ["稍后标记标题，", "then underline Summary"]
+        await self.say(*(dict(kind="create_task", schedule="queue", text=t) for t in clauses))
+        raw = "".join(clauses).encode()
+        spans = [e["queued"] for e in self.events if "queued" in e]
+        self.assertEqual([span["id"] for span in spans], [1, 2])
+        self.assertEqual([raw[s["start"] : s["end"]].decode() for s in spans], clauses)
 
     async def test_rejected_revision_cannot_resume_the_last_committed_goal(self):
         task = self.paused("Use the old heading")

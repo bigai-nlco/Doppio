@@ -147,6 +147,8 @@ final class ModelSettingsTests: XCTestCase {
     model.reloadModels()
     XCTAssertFalse(model.active || model.mic || capture.started || audio.recording)
     XCTAssertTrue(model.paused)
+    model.prepareDesktopLaunch()
+    XCTAssertFalse(model.automaticStartPending)
     XCTAssertEqual(model.draft, "unsent")
     old.onMessage(["event": "ready", "endpoints": ["tts": "stale"]])
     XCTAssertFalse(model.ready)
@@ -155,6 +157,7 @@ final class ModelSettingsTests: XCTestCase {
     while !model.ready && clock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
     old.onExit()
     XCTAssertTrue(model.ready)
+    XCTAssertTrue(model.paused)
     XCTAssertTrue(model.endpoints["tts"]?.contains(form.modelID) == true)
     XCTAssertTrue(model.missing.contains("reasoning"))
     XCTAssertFalse(model.missing.contains("tts"))
