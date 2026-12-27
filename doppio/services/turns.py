@@ -454,11 +454,7 @@ class Turns:
                 item = decision.task
                 continuation = await s.task_manager.resume(s._work(), s.epoch, request.source, decision)
                 if continuation:
-                    await s._continue(
-                        continuation,
-                        request.source,
-                        explicit_resume=k in {"resume_task", "handback_task"},
-                    )
+                    await s._continue(continuation, request.source)
                 elif s.tasks.current is not item:
                     if n + 1 < len(turn.intents):
                         s.reply("Remaining operations stopped. Resume needs review.", spoken=False)

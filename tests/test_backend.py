@@ -683,6 +683,29 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.revision, "")
         self.assertEqual(task.supplements, ["First", "Left"])
         self.assertEqual([r["action"]["text"] for r in self.output("action")], ["Heading"])
+        self.assert_task_binding_before_action(task.id)
+
+    def assert_task_binding_before_action(self, task_id):
+        (action,) = self.output("action")
+        bindings = [
+            event["resumed"]
+            for event in self.events[: self.events.index(action)]
+            if event["turn"] == action["turn"] and "resumed" in event
+        ]
+        self.assertEqual(bindings, [task_id])
+
+    async def test_detail_continuation_binds_the_task_before_selecting(self):
+        self.session.task_updates = True
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which column?")
+        self.send("say", text="Underline Heading")
+        await self.settle()
+        item = self.session.tasks.records[1]
+        self.assertEqual(item.status, "waiting")
+        self.policy.reason.return_value = plan("select_text", text="Heading")
+        self.send("say", text="/detail Left")
+        await self.settle()
+        self.assertEqual(item.supplements, ["Left"])
+        self.assert_task_binding_before_action(item.id)
 
     async def test_verified_style_can_finish_a_checklist(self):
         self.policy.reason.return_value = Plan(
