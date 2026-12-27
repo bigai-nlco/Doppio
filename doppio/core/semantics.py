@@ -1,7 +1,7 @@
 """Turn semantics independent of provider, execution and task lifecycle."""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..domain.decisions import Rejected
 from ..domain.intents import Intent, Interpretation, Snapshot, Turn
@@ -113,5 +113,10 @@ class Clarify:
             raise Rejected("The task selection expired. Please restate the request.")
         slot = self.turn.missing[0]
         self.answers[slot.index, slot.field] = number
-        self.turn = Turn.bind(self.draft, current, self.answers)
+        # Choices resolve the original clauses. Keep their original native turn
+        # and only the holds this specific clarification acquired.
+        self.turn = replace(
+            Turn.bind(self.draft, self.turn.snapshot, self.answers),
+            held_revisions=self.turn.held_revisions,
+        )
         return self.turn

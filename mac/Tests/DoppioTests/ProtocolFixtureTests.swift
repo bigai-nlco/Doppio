@@ -280,13 +280,32 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertEqual(defaults.data(forKey: "taskNotes.v1"), Data([0]))
   }
 
+  func testClarificationSelectsTheOriginalLocalCorrection() throws {
+    let cases = try fixtures("scenarios")
+    let message = try XCTUnwrap(cases["clarified_task"] as? Message)
+    let paused = try XCTUnwrap(TaskRow.decode(message))
+    let active = try XCTUnwrap(TaskRow.decode(try XCTUnwrap(cases["resumed_task"] as? Message)))
+    let span = try XCTUnwrap(TaskSpan(message["amendment"]))
+    XCTAssertEqual(ServiceEvent(record: message), .tasks)
+    for retain in [true, false] {
+      var requests = TaskRequests()
+      requests.update(active, previous: [], turn: 1, submitted: "Use East")
+      requests.update(
+        paused, previous: active, turn: 2, submitted: "Use Title", clarifying: retain)
+      requests.update(
+        paused, previous: paused, turn: 3, submitted: "#1", revised: 1, amendment: span)
+      requests.update(active, previous: paused, turn: 4, submitted: "/resume 1", resumedID: 1)
+      XCTAssertEqual(requests.resolve("/resume 1", turn: 4), retain ? "Use Title" : "")
+    }
+  }
+
   func testQueueBindsOnlyTheCommittedClause() throws {
     let cases = try fixtures("scenarios")
     let message = try XCTUnwrap(cases["queued_task"] as? Message)
     let paused = try XCTUnwrap(TaskRow.decode(message))
     let active = try XCTUnwrap(TaskRow.decode(try XCTUnwrap(cases["resumed_task"] as? Message)))
     XCTAssertEqual(ServiceEvent(record: message), .tasks)
-    let span = try XCTUnwrap(QueuedSpan(message["queued"]))
+    let span = try XCTUnwrap(TaskSpan(message["queued"]))
     XCTAssertNil(span.text(in: "too short"))
     XCTAssertNil(span.text(in: "先，" + String(repeating: "字", count: 8)))
     var requests = TaskRequests()
@@ -298,7 +317,7 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertEqual(requests.resolve("/resume 1", turn: 3), "Underline Summary")
     for invalid in [false, 0, 6, 20_001] as [Any] {
       var bad = message
-      bad["queued"] = ["id": 1, "start": 6, "end": invalid] as Message
+      bad["queued"] = ["id": 1, "turn": 2, "start": 6, "end": invalid] as Message
       XCTAssertNil(ServiceEvent(record: bad))
     }
   }

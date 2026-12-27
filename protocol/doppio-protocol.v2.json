@@ -1831,36 +1831,6 @@
       "title": "Proposal",
       "type": "object"
     },
-    "QueuedSpan": {
-      "additionalProperties": false,
-      "properties": {
-        "end": {
-          "exclusiveMinimum": 0,
-          "maximum": 20000,
-          "title": "End",
-          "type": "integer"
-        },
-        "id": {
-          "exclusiveMinimum": 0,
-          "maximum": 9223372036854775807,
-          "title": "Id",
-          "type": "integer"
-        },
-        "start": {
-          "exclusiveMaximum": 20000,
-          "minimum": 0,
-          "title": "Start",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "id",
-        "start",
-        "end"
-      ],
-      "title": "QueuedSpan",
-      "type": "object"
-    },
     "Ready": {
       "additionalProperties": false,
       "properties": {
@@ -2797,9 +2767,25 @@
     "TaskSnapshot": {
       "additionalProperties": false,
       "properties": {
+        "amendment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskSpan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "automatic": {
           "default": false,
           "title": "Automatic",
+          "type": "boolean"
+        },
+        "clarifying": {
+          "default": false,
+          "title": "Clarifying",
           "type": "boolean"
         },
         "epoch": {
@@ -2824,7 +2810,7 @@
         "queued": {
           "anyOf": [
             {
-              "$ref": "#/$defs/QueuedSpan"
+              "$ref": "#/$defs/TaskSpan"
             },
             {
               "type": "null"
@@ -2874,6 +2860,43 @@
         "items"
       ],
       "title": "TaskSnapshot",
+      "type": "object"
+    },
+    "TaskSpan": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "exclusiveMinimum": 0,
+          "maximum": 20000,
+          "title": "End",
+          "type": "integer"
+        },
+        "id": {
+          "exclusiveMinimum": 0,
+          "maximum": 9223372036854775807,
+          "title": "Id",
+          "type": "integer"
+        },
+        "start": {
+          "exclusiveMaximum": 20000,
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        },
+        "turn": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turn",
+        "id",
+        "start",
+        "end"
+      ],
+      "title": "TaskSpan",
       "type": "object"
     },
     "Text": {

@@ -6,7 +6,7 @@ offline after setup. They need no credentials, desktop permissions or live model
 
 ## What the checks cover
 
-The `queued_task` scenario checks the optional `tasks.queued` binding. Python validates the row and byte range. Swift checks UTF-8 boundaries against the local submission and preserves only the admitted clause across resume.
+The `queued_task` and `clarified_task` scenarios check queue and revision bindings to the original submission. Python validates the row and byte range. Swift checks UTF-8 boundaries against the local submission and preserves only the admitted clause across resume.
 
 
 The [v2 schema](doppio-protocol.v2.json) describes one JSON record on either inherited

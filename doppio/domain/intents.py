@@ -358,6 +358,7 @@ class Turn:
     resolution: Literal["resolved", "needs_clarification", "no_request"]
     missing: tuple[Missing, ...] = ()
     legacy: str | None = None
+    held_revisions: frozenset[int] = frozenset()
 
     @classmethod
     def bind(
