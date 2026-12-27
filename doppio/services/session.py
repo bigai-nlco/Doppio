@@ -894,12 +894,10 @@ class SessionController:
                 self.task_manager.fail(work, self.epoch, error)
             raise
 
-    async def _continue(self, plan: Continuation, source: str, *, explicit_resume: bool = False) -> None:
-        self._publish_tasks(
-            resumed=plan.task.id
-            if (explicit_resume or plan.automatic) and not plan.task.bookmark
-            else None
-        )
+    async def _continue(self, plan: Continuation, source: str) -> None:
+        # Every admitted continuation needs the same local instruction, including
+        # answers and supplemental details that are not themselves the target.
+        self._publish_tasks(resumed=None if plan.task.bookmark else plan.task.id)
         await plan_steps(
             replace(self._work(), task=plan.task),
             plan.text,
@@ -990,9 +988,7 @@ class SessionController:
         text, source = request.text, request.source
         decision = await self.task_manager.admit(work, self.epoch, request, intent)
         if isinstance(decision, Continuation):
-            await self._continue(
-                decision, source, explicit_resume=intent in {"resume_task", "handback_task"}
-            )
+            await self._continue(decision, source)
         elif isinstance(decision, Start):
             if decision.intent in {"reply_only", "screen_reply"}:
                 # An aside must not answer a pending question or inherit a desktop shortcut.
