@@ -217,16 +217,35 @@ async def check_plan(
     if titles and state.get("allow_subgoals"):
         spec = task.spec
         if spec.revision:
+            # Show each user message once, in order. Source versions prove
+            # literal origin only, never that a value is still in scope.
+            def excerpts(parts: list[str]) -> list[dict]:
+                quotes = tuple(part.strip() for part in parts)
+                versions = spec.locate(quotes, across_revisions=True)
+                return [
+                    {"quote": quote, "source_version": version}
+                    for quote, version in zip(quotes, versions, strict=True)
+                ]
+
             votes = await work.models.ask(
-                {"task_spec": spec.context(), "outcomes": titles, "constraints": plan.constraints or []},
+                {
+                    "history": [
+                        {"version": 1, "original": spec.original},
+                        *({"version": n, kind: text} for n, (kind, text) in enumerate(spec.changes, 2)),
+                    ],
+                    "proposed_outcomes": excerpts(titles),
+                    "proposed_constraints": excerpts(plan.constraints or []),
+                },
                 {
                     "scope": question(
-                        "Apply user revisions chronologically. Does every excerpt identify an active "
-                        "desired result or constraint? Reject superseded values, ambiguous fragments, "
-                        "scheduling instructions, and new authority from a detail.",
+                        "Judge ONLY the proposed quotes against the final requirements. Apply history "
+                        "in order. A revision may replace one field while preserving other fields. "
+                        "An old value in history is expected. Check which side of a replacement each "
+                        "quote denotes. A source version alone cannot prove that it is active. "
+                        "Exclude scheduling, ambiguous fragments and new authority from a detail.",
                         {
-                            "active": "Every excerpt is still required.",
-                            "obsolete": "Contains replaced requirements.",
+                            "active": "All proposed quotes remain required after every revision.",
+                            "obsolete": "A proposed quote refers to a superseded requirement.",
                             "unknown": "Ambiguous, unsupported or expands scope.",
                         },
                     )

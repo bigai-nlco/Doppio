@@ -185,6 +185,23 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
             await check_plan(work, plan, plan.alternatives[0], {"allow_subgoals": True}, None)
         )
         self.assertEqual(task.checklist.origins, (2, 3))
+        evidence = work.models.ask.await_args_list[-2].args[0]
+        self.assertEqual(
+            evidence["proposed_outcomes"],
+            [
+                {"quote": "Blue", "source_version": 2},
+                {"quote": "Large", "source_version": 3},
+            ],
+        )
+        self.assertEqual(
+            evidence["history"],
+            [
+                {"version": 1, "original": "Set title Red and size Small"},
+                {"version": 2, "revision": "Change Red to Blue"},
+                {"version": 3, "revision": "Change Small to Large"},
+                {"version": 4, "detail": "Use the preview"},
+            ],
+        )
         self.assertEqual(task.completion, "checklist")
 
     async def test_silent_initial_finish_needs_a_visual_vote_and_safety(self):
