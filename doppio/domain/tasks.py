@@ -51,6 +51,11 @@ class Milestone:
     outcome: Literal["pending", "acknowledged", "unconfirmed", "observed"] = "pending"
     order_view: int | None = None
     protected: bool = False
+    readback: bool = False
+
+    @property
+    def verified(self) -> bool:
+        return self.outcome == "observed" or (self.readback and self.outcome == "acknowledged")
 
     def snapshot(self) -> dict:
         return {"step": self.step, "operation": self.operation, "outcome": self.outcome}
@@ -142,12 +147,15 @@ class Task:
                 return "checklist"
             return None
         if self.proof == "gesture":
-            if (
-                self.receipt != "acknowledged"
-                or not self.progress
-                or self.progress[-1].operation not in {"press", "click", "scroll", "key", "open", "drag"}
-                or len(self.progress) > 1
+            # A manual arrow may first acquire a play lease. The lease posts no
+            # input, so its acknowledgement needs no intervening screen change.
+            operations = tuple(step.operation for step in self.progress)
+            if operations != ("play", "move") and not (
+                len(operations) == 1
+                and operations[0] in {"press", "click", "scroll", "key", "open", "drag", "move"}
             ):
+                return None
+            if any(step.outcome not in {"acknowledged", "observed"} for step in self.progress):
                 return None
         elif self.proof in {"guidance", "response"} and self.progress:
             return None
@@ -311,10 +319,10 @@ class Task:
         pending.outcome = "acknowledged" if ok else "unconfirmed"
         self.external |= protected or op in {"send", "send_visible"}
         # Never let an older, unresolved effect disappear when the journal rolls over.
-        if self.progress and self.progress[-1].outcome != "observed":
+        if self.progress and not self.progress[-1].verified:
             self.blocked = True
         # Observed gestures can be checked visually without authorizing a restart.
-        self.resume_blocked |= op in {"key", "canvas_text", "drag"}
+        self.resume_blocked |= op in {"key", "canvas_text", "drag", "style_text"}
         self.blocked |= protected or op not in {
             "key",
             "canvas_text",
@@ -323,6 +331,7 @@ class Task:
             "click",
             "scroll",
             "select_text",
+            "style_text",
             "open",
             "search",
             "insert",
@@ -331,6 +340,17 @@ class Task:
         }
         self.progress.append(pending)
         del self.progress[:-12]
+
+    def confirm_text(self, operation: str) -> None:
+        """A native readback verifies this step without claiming a visible pixel change."""
+        if self.progress and not self.pending:
+            last = self.progress[-1]
+            if (
+                last.operation == operation
+                and operation in {"select_text", "style_text"}
+                and last.outcome == "acknowledged"
+            ):
+                last.readback = True
 
     def observed(self) -> None:
         if self.progress and self.progress[-1].outcome == "acknowledged":
@@ -348,7 +368,7 @@ class Task:
             or self.blocked
             or self.obsolete
             or bool(self.checklist and self.checklist.obsolete)
-            or bool(self.progress and self.progress[-1].outcome != "observed")
+            or bool(self.progress and not self.progress[-1].verified)
         )
 
     def interrupt_at(self, epoch: int, frame: Frame | None, manual: bool) -> None:

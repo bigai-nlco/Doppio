@@ -17,6 +17,7 @@ class Continuation:
     task: Task
     text: str
     context: dict
+    automatic: bool = False
 
 
 async def resume(
@@ -71,7 +72,7 @@ async def resume(
     # Never forward a child's words or ignored speech as a parent's new instruction.
     text = update or "Resume the paused task."
     work.state.remember(work.ui.turn, source, text, task_id=item.id)
-    return Continuation(item, text, context)
+    return Continuation(item, text, context, automatic=request.automatic)
 
 
 def offer(book: TaskBook, item: Task, previous_reply: str) -> Resume | str:

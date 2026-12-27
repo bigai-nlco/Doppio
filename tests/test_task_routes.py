@@ -47,6 +47,137 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         self.session.heard("final", text)
         await self.settle()
 
+    async def test_failed_correction_blocks_old_goal_until_explicit_revision(self):
+        self.session.task_updates = True
+        item = self.book.begin("Select East", self.session.frame)
+        self.send("say", text="/pause")
+        await self.settle()
+        self.models.ask.side_effect = Uncertain("No agreement")
+        self.send("say", text="Use West instead")
+        await self.settle()
+        self.models.ask.assert_awaited()
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(self.output("tasks")[-1]["items"][0]["resumable"])
+        self.models.ask.side_effect = None
+        for command in ("/detail Another page", "/resume 1"):
+            self.send("say", text=command)
+            await self.settle()
+        self.assertFalse(self.output("action"))
+        self.models.reason.assert_not_awaited()
+        self.assertFalse(item.changes)
+        self.assertFalse(item.resumed)
+        self.send("say", text="/revise Select West")
+        await self.settle()
+        self.assertFalse(item.revision_pending)
+        self.assertEqual(item.revision, "Select West")
+
+    async def test_disconnected_provider_cannot_restore_the_old_goal(self):
+        item = self.paused("Select East")
+        self.models.ask.side_effect = ConnectionError()
+        self.send("say", text="Use West instead")
+        await self.settle()
+        self.assertTrue(item.revision_pending)
+        self.assertIn("/revise", self.output("error")[-1]["message"])
+        self.assertFalse(self.output("action"))
+
+    async def test_failed_spoken_routing_also_holds_the_paused_goal(self):
+        item = self.paused("Select East")
+        await self.speak("Use West instead", TimeoutError())
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(self.output("action"))
+
+    async def test_failed_spoken_revision_reference_cannot_resume_an_old_goal(self):
+        item = self.paused("Select East")
+        await self.speak("Use West instead", {"intent": "revise_task"}, Uncertain("No agreement"))
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(self.output("action"))
+
+    async def test_wrong_spoken_task_id_does_not_hold_an_unrelated_goal(self):
+        item = self.paused("Select East")
+        await self.speak(
+            "Change task 9 to West",
+            {"intent": "revise_task"},
+            {"task_number": "t1", "numeric_reference": "n0"},
+        )
+        self.assertFalse(item.revision_pending)
+        self.assertFalse(item.changes)
+        self.assertFalse(self.output("action"))
+
+    async def test_failed_route_after_leaving_and_returning_cannot_hold_the_goal(self):
+        item = self.paused("Select East")
+
+        async def switch_window(*args, **kwargs):
+            self.send("frame", app="other", window="B", seq=2, image="other")
+            self.send("frame", app="source", window="A", seq=3, image="first")
+            raise Uncertain("Stale routing result")
+
+        self.models.ask.side_effect = switch_window
+        self.send("say", text="Use West instead")
+        await self.settle()
+        self.models.ask.assert_awaited()
+        self.assertFalse(item.revision_pending)
+        self.assertFalse(self.output("action"))
+
+    async def test_queue_does_not_hide_a_failed_correction_to_the_foreground_goal(self):
+        item = self.paused("Select East")
+        self.send("say", text="/queue Review totals")
+        await self.settle()
+        self.models.ask.side_effect = Uncertain("No agreement")
+        self.send("say", text="Use West instead")
+        await self.settle()
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(self.book.records[2].revision_pending)
+
+    async def test_failed_routing_cannot_guess_between_paused_tasks(self):
+        first, second = self.paused("Read a chart"), self.paused("Inspect a table")
+        self.models.ask.side_effect = Uncertain("No agreement")
+        self.send("say", text="Only review the title")
+        await self.settle()
+        self.models.ask.assert_awaited()
+        self.assertFalse(first.revision_pending or second.revision_pending)
+
+    async def test_queued_task_is_announced_before_idle_and_bound_before_input(self):
+        self.session.task_updates = True
+        original = "Review the document. " * 5 + "Underline Orbit"
+        self.events.clear()
+        self.send("say", text="/queue " + original)
+        await self.settle()
+        idle = self.events.index(self.output("idle")[0])
+        queued = next(e for e in self.events[:idle] if e["event"] == "tasks" and e["items"])
+        self.assertNotIn("Orbit", str(queued))
+        (row,) = queued["items"]
+        self.assertTrue(row["resumable"])
+        self.assertEqual(row["status"], "paused")
+        self.send("say", text="/next")
+        await self.settle()
+        action = self.output("action")[0]
+        snapshots = [e for e in self.events[: self.events.index(action)] if e["event"] == "tasks"]
+        (current,) = snapshots[-1]["items"]
+        self.assertEqual((current["id"], current["status"]), (row["id"], "running"))
+        self.assertEqual(self.models.reason.await_args.args[0]["resumed_task"]["goal"], original)
+
+    async def test_first_manual_arrow_finishes_only_after_both_receipts(self):
+        self.session.settings = replace(self.session.settings, continuous=True)
+        self.models.ask.side_effect = [{"intent": "right"}, {"board": "ready"}]
+        self.send("say", text="Move right")
+        await self.settle()
+        (lease,) = self.output("action")
+        self.assertEqual(lease["action"]["op"], "play")
+        self.assertFalse(lease["action"]["autonomous"])
+        self.send("receipt", id=lease["id"], result="ok")
+        await self.settle()
+        self.send("frame", app="source", window="A", seq=2, image="board")
+        await self.settle()
+        item = self.book.records[1]
+        self.assertEqual(item.status, "running")
+        _, arrow = self.output("action")
+        self.assertEqual(arrow["action"], {"op": "move", "direction": "right"})
+        self.send("receipt", id=arrow["id"], result="ok")
+        await self.settle()
+        self.assertEqual(item.status, "finished")
+
     async def check_guidance_amendment(self, command, text):
         item = self.book.begin("Update the report", self.session.frame)
         self.send("takeover", serial=1)
@@ -75,7 +206,45 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
     async def test_detail_without_control_stays_guidance_only_after_handback(self):
         await self.check_guidance_amendment("/detail", "The report has three pages")
 
+    async def test_typed_number_overrides_an_offer_and_is_published_before_dispatch(self):
+        self.session.task_updates = True
+        first = self.paused("Read the title")
+        second = self.paused("Select a page")
+        self.book.offered = first.id
+        self.models.ask.side_effect = [{"intent": "resume_task"}, {"task_number": "t2"}]
+        self.send("say", text="Resume task 2")
+        await self.settle()
+        self.assertIs(self.book.current, second)
+        self.assertFalse(first.resumed)
+        (action,) = self.output("action")
+        self.assertEqual(
+            [e["resumed"] for e in self.events[: self.events.index(action)] if "resumed" in e],
+            [second.id],
+        )
+
+    async def test_typed_disputed_reference_cannot_accept_the_offer(self):
+        first = self.paused("First")
+        self.book.offered = first.id
+        for choice in ("implicit", "t1", "unclear"):
+            self.models.ask.side_effect = [{"intent": "resume_task"}, {"task_number": choice}]
+            self.send("say", text="Resume task 2")
+            await self.settle()
+            self.assertFalse(first.resumed)
+            self.assertFalse(self.output("action"))
+
+    async def test_unnumbered_local_resume_uses_offered_id_without_a_model(self):
+        self.session.task_updates = True
+        self.paused("First")
+        item = self.paused("Second")
+        self.book.offered = item.id
+        self.send("say", text="/resume")
+        await self.settle()
+        self.assertIs(self.book.current, item)
+        self.assertEqual([e["resumed"] for e in self.output("tasks") if "resumed" in e], [item.id])
+        self.models.ask.assert_not_awaited()
+
     async def test_spoken_number_overrides_offer_on_same_surface(self):
+        self.session.task_updates = True
         first = self.paused("Read the title")
         second = self.paused("Select a page")
         self.book.offered = first.id
@@ -83,6 +252,7 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.book.current, second)
         self.assertFalse(first.resumed)
         self.assertEqual(len(self.output("action")), 1)
+        self.assertEqual([e["resumed"] for e in self.output("tasks") if "resumed" in e], [second.id])
         state, questions = self.models.ask.await_args.args[:2]
         self.assertNotIn(first.goal, str(state))
         self.assertNotIn(second.goal, str(questions))
@@ -231,7 +401,9 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         second = self.paused("Second request")
         self.book.interrupted = first
         await self.speak(
-            "Revise task 2 to include the footer", {"intent": "revise_task"}, {"task_number": "t2"}
+            "Revise task 2 to include the footer",
+            {"intent": "revise_task"},
+            {"task_number": "t2", "numeric_reference": "n0"},
         )
         self.assertEqual(first.revision, "")
         self.assertEqual(second.revision, "")
@@ -295,13 +467,61 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertIn("number", self.output("reply")[-1]["text"])
         self.models.reason.assert_not_awaited()
 
+    async def test_amendment_reference_is_distinct_from_numeric_content(self):
+        item = self.paused("Read the report")
+        await self.speak(
+            "Change task 1 to use the 2024 figures",
+            {"intent": "revise_task"},
+            {"task_number": "t1", "numeric_reference": "n0"},
+        )
+        self.assertEqual(item.revision, "Change task 1 to use the 2024 figures")
+        await self.speak(
+            "For task one also include 2025",
+            {"intent": "supplement_task"},
+            {"task_number": "t1", "numeric_reference": "words"},
+        )
+        self.assertEqual(item.supplements, ["For task one also include 2025"])
+        self.assertFalse(self.output("action"))
+
+    async def test_disputed_number_in_amendment_cannot_change_another_goal(self):
+        item = self.paused("Read the report")
+        for span in ("n0", "unclear", "none", None):
+            await self.speak(
+                "Change task 9 to use 1 chart",
+                {"intent": "revise_task"},
+                {"task_number": "t1", "numeric_reference": span},
+            )
+            self.assertFalse(item.changes)
+
+    async def test_automatic_return_identifies_parent_before_literal_selection(self):
+        self.session.task_updates = True
+        parent = self.book.begin("Underline Orbit", self.session.frame)
+        self.book.automatic = True
+        self.models.ask.return_value = {"intent": "command", "progress": "remaining"}
+        self.models.reason.side_effect = [
+            Plan(alternatives=[{"op": "done"}], say="Hello"),
+            plan("select_text", text="Orbit"),
+        ]
+        self.send("say", text="/new Say hello")
+        await self.settle()
+        self.send("frame", app="source", window="A", seq=2, image="fresh")
+        await self.settle()
+        (action,) = self.output("action")
+        self.assertEqual(action["action"]["text"], "Orbit")
+        self.assertEqual(
+            [e["resumed"] for e in self.events[: self.events.index(action)] if "resumed" in e],
+            [parent.id],
+        )
+
     async def test_number_in_a_supplement_is_not_an_implicit_task_switch(self):
         item = self.paused("Read the report")
         self.paused("Second task")
         self.book.interrupted = item
         self.models.reason.return_value = plan()
         await self.speak(
-            "Use the 2024 figures", {"intent": "supplement_task"}, {"task_number": "content"}
+            "Use the 2024 figures",
+            {"intent": "supplement_task"},
+            {"task_number": "content", "numeric_reference": "none"},
         )
         self.assertEqual(item.supplements, ["Use the 2024 figures"])
         self.assertFalse(self.book.records[2].resumed)

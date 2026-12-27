@@ -830,6 +830,8 @@ async def launch_destination(work: Work, text: str, action: Open, frame: Frame) 
     work.state.destination = key
     work.state.clarification = None
     work.state.summarize("")
+    if work.task:
+        work.task.proof = "gesture"
     return True
 
 
