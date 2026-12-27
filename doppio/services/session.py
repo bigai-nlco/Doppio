@@ -147,7 +147,7 @@ class SessionController:
         """The session's task book, also used for read-only intent context."""
         return self.task_manager.book
 
-    def _publish_tasks(self, *, revised: int | None = None) -> None:
+    def _publish_tasks(self, *, revised: int | None = None, resumed: int | None = None) -> None:
         if self.task_updates and self.active:
             snapshot = self.task_manager.snapshot()
             self.emit(
@@ -155,6 +155,7 @@ class SessionController:
                 automatic=snapshot["automatic"],
                 items=snapshot["items"],
                 **({"revised": revised} if revised is not None else {}),
+                **({"resumed": resumed} if resumed is not None else {}),
             )
 
     def emit(self, event: str, **fields) -> None:
@@ -685,8 +686,8 @@ class SessionController:
                 self.task_manager.fail(work, self.epoch, error)
             raise
 
-    async def _continue(self, plan: Continuation, source: str) -> None:
-        self._publish_tasks()
+    async def _continue(self, plan: Continuation, source: str, *, explicit_resume: bool = False) -> None:
+        self._publish_tasks(resumed=plan.task.id if explicit_resume and not plan.task.bookmark else None)
         await plan_steps(
             replace(self._work(), task=plan.task),
             plan.text,
@@ -741,7 +742,9 @@ class SessionController:
             raise Rejected("Window changed before the move. No key was sent.")
         decision = await self.task_manager.admit(work, self.epoch, request, intent)
         if isinstance(decision, Continuation):
-            await self._continue(decision, source)
+            await self._continue(
+                decision, source, explicit_resume=intent in {"resume_task", "handback_task"}
+            )
         elif isinstance(decision, Start):
             if decision.intent in {"reply_only", "screen_reply"}:
                 # An aside must not answer a pending question or inherit a desktop shortcut.

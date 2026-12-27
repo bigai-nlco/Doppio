@@ -7,15 +7,17 @@ from ...domain.decisions import Rejected, Uncertain, question
 from ...domain.tasks import Task, TaskBook
 
 
-async def spoken_task(models: Decisions, book: TaskBook, text: str, intent: str) -> Task | None:
-    """Resolve committed speech against live IDs without disclosing goals or saved notes."""
+async def resolve_task_reference(
+    models: Decisions, book: TaskBook, text: str, intent: str
+) -> Task | None:
+    """Resolve committed controls against live IDs without disclosing goals or saved notes."""
     options = {f"t{t.id}": t for t in book.candidates(cancel=intent == "cancel")}
     if not options:
         return None
     digits = re.findall(r"\d+", text)
     # Even a single live task may be the wrong target for a spoken number.
     prompt = question(
-        "Which assistant task number did the user explicitly address? Read spoken numbers in "
+        "Which assistant task number did the user explicitly address? Read numbers and number words in "
         "the utterance's language. Never infer the nearest ID or a task from its position. "
         "Numbers in task content are not identifiers. Choose unclear for an unavailable ID, "
         "multiple references, a description without an ID, or uncertainty.",

@@ -121,11 +121,29 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         self.manager.hold_revision(self.frame)
         self.assertFalse(task.revision_pending or second.revision_pending)
 
+    def test_style_readback_needs_matching_receipts_and_never_grants_resume(self):
+        for confirmed, protected in [(True, False), (True, True), (False, False)]:
+            task = self.manager.book.create("Bold heading", self.frame)
+            task.set_subgoals(["Bold heading"])
+            task.propose({"op": "select_text"}, False)
+            task.acknowledge(True)
+            task.confirm_text("select_text")
+            task.propose({"op": "style_text"}, protected)
+            task.acknowledge(confirmed)
+            task.confirm_text("select_text")
+            self.assertTrue(task.verification_blocked)
+            task.confirm_text("style_text")
+            self.assertEqual(task.verification_blocked, protected or not confirmed)
+            self.assertTrue(task.needs_review)
+            self.assertIsNone(task.completion)
+            self.assertNotEqual(task.progress[-1].outcome, "observed")
+
     async def test_review_does_not_grant_automatic_continuation_after_a_revision(self):
         task = (await self.admit("Review the draft")).task
         task.obsolete = True
         self.manager.interrupt(self.work.state, 1, self.frame, manual=False)
         self.assertEqual(task.status, "review")
+        self.work.models.ask.return_value = {"task_number": "implicit"}
         self.assertIsNone(await self.admit("Only check references", "revise_task"))
         self.assertEqual(task.changes, [("revision", "Only check references")])
         self.assertIsNone(self.manager.book.current)

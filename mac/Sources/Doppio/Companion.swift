@@ -8,10 +8,11 @@ struct TaskRequests {
   private var queued: Set<Int> = []
   private var pausedAdmissionTurn: Int?
   private var routing: (turn: Int, text: String)?
-  private var resumed: (id: Int, turn: Int, viaNext: Bool)?
+  private var resumed: (id: Int, turn: Int, submission: String)?
 
   mutating func update(
-    _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil
+    _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil,
+    resumedID: Int? = nil
   ) {
     let previousRouting = routing
     routing = nil
@@ -73,17 +74,26 @@ struct TaskRequests {
       return
     }
     let prior = previous.first { $0.id == row.id }
+    if let active = resumed, active.turn == turn, active.id == row.id,
+      active.submission.utf8.elementsEqual(submitted.utf8),
+      resumedID == nil || resumedID == row.id
+    {
+      return
+    }
     let viaNext = command.first == "/next"
-    if viaNext || command.first == "/resume" {
-      let repeated = resumed?.id == row.id && resumed?.turn == turn && resumed?.viaNext == viaNext
-      let eligible = prior?.resumable == true && (!viaNext || pending.contains(row.id))
-      guard viaNext ? command.count == 1 : (command.count == 2 && command[1] == String(row.id)),
-        repeated || (eligible && resumed?.turn != turn)
+    let viaResume = command.first == "/resume"
+    if viaNext || viaResume || resumedID != nil {
+      let explicitID = viaResume && command.count == 2 && command[1] == String(row.id)
+      let natural = command.first.map { !$0.hasPrefix("/") } == true
+      let identified = resumedID == row.id && (natural || (viaResume && command.count == 1))
+      guard resumed?.turn != turn, prior?.liveRequest == true, prior?.resumable == true,
+        resumedID == nil || resumedID == row.id,
+        explicitID || identified || (viaNext && command.count == 1 && pending.contains(row.id))
       else {
         resumed = nil
         return
       }
-      resumed = (row.id, turn, viaNext)
+      resumed = (row.id, turn, submitted)
       return
     }
     resumed = nil
@@ -96,13 +106,11 @@ struct TaskRequests {
   }
 
   func resolve(_ submitted: String, turn: Int) -> String {
-    let command = submitted.split(whereSeparator: { $0.isWhitespace })
-    let viaNext = command.first == "/next"
-    guard viaNext || command.first == "/resume" else { return submitted }
-    guard let resumed, resumed.turn == turn, resumed.viaNext == viaNext,
-      viaNext ? command.count == 1 : (command.count == 2 && command[1] == String(resumed.id))
-    else { return "" }
-    return instructions[resumed.id] ?? ""
+    if let resumed, resumed.turn == turn, resumed.submission.utf8.elementsEqual(submitted.utf8) {
+      return instructions[resumed.id] ?? ""
+    }
+    let first = submitted.split(whereSeparator: { $0.isWhitespace }).first
+    return first == "/resume" || first == "/next" ? "" : submitted
   }
 }
 
@@ -1190,7 +1198,7 @@ struct TaskRequests {
         taskRequests.update(
           rows, previous: taskRows, turn: turn,
           submitted: request?.epoch == epoch && request?.turn == turn ? request?.text : nil,
-          revised: msg["revised"] as? Int)
+          revised: msg["revised"] as? Int, resumedID: msg["resumed"] as? Int)
         taskRows = rows
         automaticReturn = msg["automatic"] as? Bool ?? false
         taskNotes.update(rows)

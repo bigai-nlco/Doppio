@@ -202,7 +202,45 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
     async def test_detail_without_control_stays_guidance_only_after_handback(self):
         await self.check_guidance_amendment("/detail", "The report has three pages")
 
+    async def test_typed_number_overrides_an_offer_and_is_published_before_dispatch(self):
+        self.session.task_updates = True
+        first = self.paused("Read the title")
+        second = self.paused("Select a page")
+        self.book.offered = first.id
+        self.models.ask.side_effect = [{"intent": "resume_task"}, {"task_number": "t2"}]
+        self.send("say", text="Resume task 2")
+        await self.settle()
+        self.assertIs(self.book.current, second)
+        self.assertFalse(first.resumed)
+        (action,) = self.output("action")
+        self.assertEqual(
+            [e["resumed"] for e in self.events[: self.events.index(action)] if "resumed" in e],
+            [second.id],
+        )
+
+    async def test_typed_disputed_reference_cannot_accept_the_offer(self):
+        first = self.paused("First")
+        self.book.offered = first.id
+        for choice in ("implicit", "t1", "unclear"):
+            self.models.ask.side_effect = [{"intent": "resume_task"}, {"task_number": choice}]
+            self.send("say", text="Resume task 2")
+            await self.settle()
+            self.assertFalse(first.resumed)
+            self.assertFalse(self.output("action"))
+
+    async def test_unnumbered_local_resume_uses_offered_id_without_a_model(self):
+        self.session.task_updates = True
+        self.paused("First")
+        item = self.paused("Second")
+        self.book.offered = item.id
+        self.send("say", text="/resume")
+        await self.settle()
+        self.assertIs(self.book.current, item)
+        self.assertEqual([e["resumed"] for e in self.output("tasks") if "resumed" in e], [item.id])
+        self.models.ask.assert_not_awaited()
+
     async def test_spoken_number_overrides_offer_on_same_surface(self):
+        self.session.task_updates = True
         first = self.paused("Read the title")
         second = self.paused("Select a page")
         self.book.offered = first.id
@@ -210,6 +248,7 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.book.current, second)
         self.assertFalse(first.resumed)
         self.assertEqual(len(self.output("action")), 1)
+        self.assertEqual([e["resumed"] for e in self.output("tasks") if "resumed" in e], [second.id])
         state, questions = self.models.ask.await_args.args[:2]
         self.assertNotIn(first.goal, str(state))
         self.assertNotIn(second.goal, str(questions))

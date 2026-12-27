@@ -2767,6 +2767,20 @@
           "title": "Items",
           "type": "array"
         },
+        "resumed": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resumed"
+        },
         "revised": {
           "anyOf": [
             {

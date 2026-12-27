@@ -534,10 +534,12 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
             ("supplement_task", "For investors"),
             ("revise_task", "Limit to two pages"),
         ):
-            self.policy.ask.return_value = {"intent": kind}
+            self.policy.ask.side_effect = [{"intent": kind}, {"task_number": "implicit"}]
             self.send("say", text=value)
             await self.settle()
-            state, questions = self.policy.ask.await_args.args[:2]
+            self.policy.ask.side_effect = None
+            self.assertIn("task_number", self.policy.ask.await_args.args[1])
+            state, questions = self.policy.ask.await_args_list[-2].args[:2]
             self.assertEqual(state["interrupted_task"]["goal"], "Draft a report")
             self.assertIn(kind, questions["intent"]["criteria"])
         self.assertEqual(self.session.tasks.records[1].status, "paused")
@@ -681,6 +683,35 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.revision, "")
         self.assertEqual(task.supplements, ["First", "Left"])
         self.assertEqual([r["action"]["text"] for r in self.output("action")], ["Heading"])
+
+    async def test_verified_style_can_finish_a_checklist(self):
+        self.policy.reason.return_value = Plan(
+            alternatives=[
+                {
+                    "op": "select_text",
+                    "text": "Heading",
+                    "then": {"op": "style_text", "style": "bold", "enabled": True},
+                }
+            ],
+            subgoals=["Make Heading bold"],
+        )
+        self.policy.ask.return_value = {"intent": "command", "progress": "done", "g1": "visible"}
+        self.send("say", text="Make Heading bold")
+        await self.settle()
+        item = self.session.tasks.records[1]
+        (selection,) = self.output("action")
+        self.send("receipt", id=selection["id"], result="ok", info="Exact selection verified.")
+        await self.settle()
+        self.send("frame", app="a", window="scope", seq=2, image="selected")
+        await self.settle()
+        _, style = self.output("action")
+        self.assertEqual(style["action"]["op"], "style_text")
+        self.send("receipt", id=style["id"], result="ok", info="Style verified.")
+        await self.settle()
+        self.assertIsNone(item.completion)
+        self.send("frame", app="a", window="scope", seq=3, image="formatted")
+        await self.settle()
+        self.assertEqual((item.status, item.completion), ("finished", "checklist"))
 
     async def test_resume_selects_a_literal_from_the_original_request(self):
         item = self.session.tasks.begin("Make Heading bold", self.session.frame)

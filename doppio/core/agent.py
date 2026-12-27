@@ -592,6 +592,20 @@ async def _execute(
     )
 
 
+async def _confirm_text(work: Work, frame: Frame, operation: str) -> None:
+    task = work.task
+    if not task:
+        return
+    if task.checklist or task.plan:
+        # Readback verifies the local edit. The checklist still needs post-input evidence.
+        after = await work.desktop.settle(frame, require_change=False)
+        work.ui.check_current()
+        if not frame.same_surface(after) or after.surface_seq > frame.seq:
+            raise MissingTarget("The editor changed during verification.")
+    task.confirm_text(operation)
+    task.proof = "readback"
+
+
 async def plan_steps(
     work: Work,
     text: str,
@@ -1723,8 +1737,7 @@ async def plan_steps(
                     # a nested effect as part of the completed operation.
                     record["action"] = data | {"then": None}
                     if not action.then:
-                        if work.task:
-                            work.task.proof = "readback"
+                        await _confirm_text(work, frame, action.op)
                         work.desktop.metric("goal_native_readback", 1)
                         return
                     selected = action.model_copy(deep=True)
@@ -1732,6 +1745,8 @@ async def plan_steps(
                     work.ui.check_current()
                     if not frame.same_surface(after):
                         raise MissingTarget("The editor changed.")
+                    if work.task:
+                        work.task.confirm_text(action.op)
                     selected_view = SelectionView(
                         after, range_editor(state.get("controls", ())), edit_binding
                     )
@@ -1741,8 +1756,7 @@ async def plan_steps(
                         raise UnverifiedReaction("Check the formatting before continuing.")
                     work.desktop.metric("goal_native_readback", 1)
                     work.desktop.metric("goal_done", 1)
-                    if work.task:
-                        work.task.proof = "readback"
+                    await _confirm_text(work, frame, action.op)
                     return
                 if action.op in {"send", "send_visible"}:
                     return

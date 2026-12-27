@@ -14,7 +14,7 @@ from . import admission, lifecycle
 from .admission import Request, Resume, Start
 from .lifecycle import Continuation
 from .monitoring import review_pending, visual_watches
-from .references import spoken_task
+from .references import resolve_task_reference
 
 
 class TaskManager:
@@ -261,16 +261,23 @@ class TaskManager:
         else:
             try:
                 named = None
-                if request.source == "speech" and intent in {
-                    "resume_task",
-                    "handback_task",
-                    "pause_task",
-                    "cancel",
-                    "revise_task",
-                    "supplement_task",
-                }:
+                if (
+                    not request.local
+                    and request.source in {"speech", "typed"}
+                    and intent
+                    in {
+                        "resume_task",
+                        "handback_task",
+                        "pause_task",
+                        "cancel",
+                        "revise_task",
+                        "supplement_task",
+                    }
+                ):
                     with self.resolving(work, request, work.desktop.frame, reference=intent):
-                        named = await spoken_task(work.models, self.book, request.text, intent)
+                        named = await resolve_task_reference(
+                            work.models, self.book, request.text, intent
+                        )
                     work.ui.check_current()
                 revised = self.book.focus() if intent == "revise_task" else None
                 previous = revised.spec.version if revised else None
