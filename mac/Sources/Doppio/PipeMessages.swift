@@ -13,6 +13,31 @@ enum PipeRecord {
   }
 }
 
+/// Byte offsets into the locally committed submission. The service supplies no literal.
+struct QueuedSpan {
+  let id: Int
+  let start: Int
+  let end: Int
+
+  init?(_ value: Any?) {
+    guard let span = value as? Message, span.count == 3,
+      ServiceEvent.counter(span["id"]), let id = span["id"] as? Int, id > 0,
+      ServiceEvent.counter(span["start"]), let start = span["start"] as? Int,
+      ServiceEvent.counter(span["end"]), let end = span["end"] as? Int,
+      start < end, end <= 20_000
+    else { return nil }
+    self.id = id
+    self.start = start
+    self.end = end
+  }
+
+  func text(in submission: String) -> String? {
+    let bytes = submission.utf8
+    guard end <= bytes.count else { return nil }
+    return String(bytes: bytes.dropFirst(start).prefix(end - start), encoding: .utf8)
+  }
+}
+
 struct TaskRow: Identifiable, Equatable {
   enum Status: String {
     case running, waiting, paused, watching, finished, cancelled, failed, review
@@ -138,6 +163,16 @@ enum ServiceEvent: String, CaseIterable {
       guard record["automatic"] == nil || Self.flag(record["automatic"]),
         let rows = TaskRow.decode(record)
       else { return nil }
+      if let value = record["queued"], !(value is NSNull) {
+        guard let span = QueuedSpan(value),
+          record["revised"] == nil || record["revised"] is NSNull,
+          record["resumed"] == nil || record["resumed"] is NSNull,
+          rows.filter({ $0.id == span.id }).count == 1,
+          let row = rows.first(where: { $0.id == span.id }),
+          row.liveRequest, row.status == .paused, row.parent == nil, !row.handoff,
+          row.steps == 0, row.proposals == 0, row.receipt == .none, row.progress.isEmpty
+        else { return nil }
+      }
       if let revised = record["revised"], !(revised is NSNull) {
         guard Self.counter(revised), let id = revised as? Int,
           rows.contains(where: { $0.id == id && $0.liveRequest })

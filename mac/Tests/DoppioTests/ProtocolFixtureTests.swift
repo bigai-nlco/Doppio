@@ -279,6 +279,29 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertEqual(defaults.data(forKey: "taskNotes.v1"), Data([0]))
   }
 
+  func testQueueBindsOnlyTheCommittedClause() throws {
+    let cases = try fixtures("scenarios")
+    let message = try XCTUnwrap(cases["queued_task"] as? Message)
+    let paused = try XCTUnwrap(TaskRow.decode(message))
+    let active = try XCTUnwrap(TaskRow.decode(try XCTUnwrap(cases["resumed_task"] as? Message)))
+    XCTAssertEqual(ServiceEvent(record: message), .tasks)
+    let span = try XCTUnwrap(QueuedSpan(message["queued"]))
+    XCTAssertNil(span.text(in: "too short"))
+    XCTAssertNil(span.text(in: "先，" + String(repeating: "字", count: 8)))
+    var requests = TaskRequests()
+    requests.update(
+      paused, previous: [], turn: 2, submitted: "先，Underline Summary", queuedSpan: span)
+    requests.update(
+      paused, previous: paused, turn: 2, submitted: "先，Underline another", queuedSpan: span)
+    requests.update(active, previous: paused, turn: 3, submitted: "/resume 1", resumedID: 1)
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 3), "Underline Summary")
+    for invalid in [false, 0, 6, 20_001] as [Any] {
+      var bad = message
+      bad["queued"] = ["id": 1, "start": 6, "end": invalid] as Message
+      XCTAssertNil(ServiceEvent(record: bad))
+    }
+  }
+
   func testResumeBindsTheServiceSelectedTaskToOnlyThisSubmission() throws {
     let message = try XCTUnwrap(fixtures("scenarios")["resumed_task"] as? Message)
     XCTAssertEqual(ServiceEvent(record: message), .tasks)

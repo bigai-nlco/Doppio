@@ -106,6 +106,22 @@ class ProtocolContract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 adapter.validate_python(message | change)
 
+    def test_queue_binding_requires_a_fresh_row_and_bounded_span(self):
+        message = CASES["queued_task"]
+        adapter = ADAPTERS["service"]
+        adapter.validate_python(message)
+        row = message["items"][0]
+        for change in (
+            {"queued": message["queued"] | {"start": False}},
+            {"queued": message["queued"] | {"end": 6}},
+            {"queued": message["queued"] | {"id": 2}},
+            {"items": [row | {"steps": 1}]},
+            {"items": [row | {"status": "running"}]},
+            {"revised": 1},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                adapter.validate_python(message | change)
+
     def test_resume_identifies_one_running_task(self):
         message = CASES["resumed_task"]
         adapter = ADAPTERS["service"]
