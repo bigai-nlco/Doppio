@@ -17,6 +17,7 @@ def visual_watches(work: Work) -> bool:
 class ReviewResult(Enum):
     APPLIED = auto()
     STALE = auto()
+    DEFERRED = auto()
     INCONCLUSIVE = auto()
 
 
@@ -52,7 +53,7 @@ async def review_pending(work: Work, book: TaskBook, frame: Frame, pending: list
             questions.update(votes_for_goal)
             checks[prefix] = task
     if not questions:
-        return ReviewResult.INCONCLUSIVE
+        return ReviewResult.DEFERRED if pending else ReviewResult.INCONCLUSIVE
     votes = await work.models.ask(state, questions, frame.image)
     work.ui.check_current()
     # An idle result belongs to the entire observed interval, including
