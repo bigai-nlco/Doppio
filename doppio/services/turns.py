@@ -269,6 +269,33 @@ class Turns:
                 return
         s.reply(f"Mode: {value}", spoken=False)
 
+    def _hold_bound_revisions(self, turn: Turn) -> None:
+        """An unresolved sibling clause cannot make an old goal safe to resume."""
+        s = self.owner
+        held = set(turn.held_revisions)
+        for entry in turn.intents:
+            if entry.intent.kind != "revise_task" or not entry.target:
+                continue
+            item = s.tasks.records.get(entry.target)
+            if (
+                item
+                and not item.revision_pending
+                and not item.queued
+                and not item.bookmark
+                and item.status in {"paused", "review", "running", "waiting"}
+                and item.target
+                and item.target == surface(s.frame)
+            ):
+                item.revision_pending = True
+                held.add(item.id)
+        if self.pending and self.pending.turn is turn and held != turn.held_revisions:
+            # Only the holds changed. Keep the original referents and version
+            # checks, so a subsequent external change still expires the choice.
+            stamp = replace(turn.snapshot, signature=self.capture().signature)
+            self.pending.turn = replace(turn, snapshot=stamp, held_revisions=frozenset(held))
+            if self.reference and self.reference.same_tasks(turn.snapshot):
+                self.reference = replace(self.reference, signature=stamp.signature)
+
     async def execute(self, work, request: Request, turn: Turn):
         s = self.owner
         s.check_current()
@@ -277,6 +304,8 @@ class Turns:
         if turn.resolution == "no_request":
             return
         if turn.resolution == "needs_clarification":
+            self._hold_bound_revisions(turn)
+            s._publish_tasks(clarifying=bool(self.pending and turn.snapshot.turn == s.turn))
             question = (
                 self.pending.question()
                 if self.pending
@@ -293,9 +322,9 @@ class Turns:
         if any(entry.intent.mode in {"mute_turn", "mute"} for entry in turn.intents):
             s.set_narration("mute_turn")
         return_to = None
-        # A clarification may select operations from an older utterance. Never
-        # bind those to the current answer or use a model-generated title.
-        owns_text = "".join(e.intent.text for e in turn.intents) == request.text
+        # The native side checks offsets against its own committed submission.
+        # A clarification answer selects a clause but never supplies its text.
+        origin = turn.snapshot.turn
         end = 0
         for n, entry in enumerate(turn.intents):
             start = end
@@ -316,12 +345,15 @@ class Turns:
                 return_to = None
             decision = batch.apply(entry)
             if k == "revise_task":
-                s._publish_tasks(revised=entry.target)
+                s._publish_tasks(
+                    revised=entry.target,
+                    amendment={"id": entry.target, "turn": origin, "start": start, "end": end},
+                )
             if isinstance(decision, str):
                 s.reply(decision, spoken=False)
                 queued = None
-                if owns_text and k == "create_task" and op.schedule == "queue" and batch.previous:
-                    queued = {"id": batch.previous, "start": start, "end": end}
+                if k == "create_task" and op.schedule == "queue" and batch.previous:
+                    queued = {"id": batch.previous, "turn": origin, "start": start, "end": end}
                 s._publish_tasks(queued=queued)
                 if k == "query_tasks" and op.view in {None, "list"} and not entry.target:
                     self.remember(listed=True)
@@ -404,4 +436,6 @@ class Turns:
         if item.status != "finished":
             s.reply("Remaining operations stopped until this result is verified.", spoken=False)
             return False
+        # Close the native binding before admitting another task in this turn.
+        s._publish_tasks()
         return True

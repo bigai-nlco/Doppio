@@ -14,18 +14,21 @@ enum PipeRecord {
 }
 
 /// Byte offsets into the locally committed submission. The service supplies no literal.
-struct QueuedSpan {
+struct TaskSpan {
+  let turn: Int
   let id: Int
   let start: Int
   let end: Int
 
   init?(_ value: Any?) {
-    guard let span = value as? Message, span.count == 3,
+    guard let span = value as? Message, span.count == 4,
+      ServiceEvent.counter(span["turn"]), let turn = span["turn"] as? Int,
       ServiceEvent.counter(span["id"]), let id = span["id"] as? Int, id > 0,
       ServiceEvent.counter(span["start"]), let start = span["start"] as? Int,
       ServiceEvent.counter(span["end"]), let end = span["end"] as? Int,
       start < end, end <= 20_000
     else { return nil }
+    self.turn = turn
     self.id = id
     self.start = start
     self.end = end
@@ -163,8 +166,21 @@ enum ServiceEvent: String, CaseIterable {
       guard record["automatic"] == nil || Self.flag(record["automatic"]),
         let rows = TaskRow.decode(record)
       else { return nil }
+      guard let turn = record["turn"] as? Int else { return nil }
+      if let flag = record["clarifying"] {
+        guard Self.flag(flag) else { return nil }
+        if flag as? Bool == true,
+          ["revised", "queued", "resumed"].contains(where: {
+            record[$0] != nil && !(record[$0] is NSNull)
+          })
+        { return nil }
+      }
+      if let value = record["amendment"], !(value is NSNull) {
+        guard let span = TaskSpan(value), span.turn <= turn, span.id == record["revised"] as? Int
+        else { return nil }
+      }
       if let value = record["queued"], !(value is NSNull) {
-        guard let span = QueuedSpan(value),
+        guard let span = TaskSpan(value), span.turn <= turn,
           record["revised"] == nil || record["revised"] is NSNull,
           record["resumed"] == nil || record["resumed"] is NSNull,
           rows.filter({ $0.id == span.id }).count == 1,

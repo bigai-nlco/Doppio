@@ -128,14 +128,17 @@ class TaskRow(Strict):
     receipt: ReceiptState
 
 
-class QueuedSpan(Strict):
+class TaskSpan(Strict):
+    turn: Counter
     id: int = Field(gt=0, le=2**63 - 1)
     start: int = Field(ge=0, lt=20000)
     end: int = Field(gt=0, le=20000)
 
 
 class TaskSnapshot(Envelope):
-    queued: QueuedSpan | None = None
+    queued: TaskSpan | None = None
+    amendment: TaskSpan | None = None
+    clarifying: bool = False
     resumed: int | None = Field(default=None, gt=0, le=2**63 - 1)
     revised: int | None = Field(default=None, gt=0, le=2**63 - 1)
     automatic: bool = False
@@ -144,13 +147,19 @@ class TaskSnapshot(Envelope):
 
     @model_validator(mode="after")
     def check_task_bindings(self):
+        if self.clarifying and any((self.revised, self.queued, self.resumed)):
+            raise ValueError("A clarification cannot apply a task binding")
+        for clause in (self.amendment, self.queued):
+            if clause and (clause.turn > self.turn or clause.start >= clause.end):
+                raise ValueError("Invalid source range for task binding")
+        if self.amendment and self.amendment.id != self.revised:
+            raise ValueError("An amendment must name the revised row")
         if self.queued is not None:
             span = self.queued
             rows = [row for row in self.items if row.id == span.id]
             if (
                 self.resumed is not None
                 or self.revised is not None
-                or span.start >= span.end
                 or len(rows) != 1
                 or rows[0].status != "paused"
                 or rows[0].bookmark
