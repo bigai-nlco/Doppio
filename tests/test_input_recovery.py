@@ -370,6 +370,32 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.send("receipt", id=press["id"], result="ok")
         await work
 
+    async def test_bound_window_can_become_covered_during_control_discovery(self):
+        app = "com.google.Chrome"
+        self.session.accept(frame(2).model_copy(update={"app": app}))
+        self.models.reason.return_value = plan("press", id=COVERED["id"])
+        self.send("say", text="Advance one page")
+        await self.drain()
+        self.models.reason.assert_not_awaited()
+        view = frame(3, A, foreground=False, windows=OTHER_FRONT)
+        self.session.accept(
+            view.model_copy(
+                update={
+                    "app": app,
+                    "rebound_from": A,
+                    "binding_turn": self.session.turn,
+                }
+            )
+        )
+        self.send("controls", seq=3, window=view.window, items=[COVERED])
+        await self.drain()
+        (action,) = self.emitted("action")
+        self.assertEqual((action["seq"], action["action"]["id"]), (3, COVERED["id"]))
+        self.assertTrue(self.models.reason.await_args.args[0]["background"])
+        self.send("receipt", id=action["id"], result="ok")
+        await self.drain()
+        self.assertFalse(self.emitted("error"))
+
     async def test_shared_mac_focus_switch_during_plan_uses_new_background_control(self):
         def reason(state, image, **kwargs):
             if self.models.reason.await_count == 1:

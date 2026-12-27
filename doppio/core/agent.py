@@ -739,21 +739,28 @@ async def plan_steps(
             and (step or intent == "command")
             and source in {"typed", "speech"}
         ):
-            if goal.surface and navigation_progress == "activated_button":
-                # The first transition can expose an unmarked prompt late.
-                # On return we need a current scan, not another new button.
-                if goal.inspect_first(work.desktop.controls):
-                    await work.desktop.visible_controls(budget=0.35)
+            try:
+                if goal.surface and navigation_progress == "activated_button":
+                    # The first transition can expose an unmarked prompt late.
+                    # On return we need a current scan, not another new button.
+                    if goal.inspect_first(work.desktop.controls):
+                        await work.desktop.visible_controls(budget=0.35)
+                    else:
+                        await work.desktop.visible_controls(
+                            budget=0.45, after_buttons=goal.previous_buttons | goal.consumed, quiet=0.12
+                        )
+                elif navigation_progress in {"opened_result", "activated_button"} or (
+                    frame.foreground and not work.desktop.controls and work.desktop.editor
+                ):
+                    await work.desktop.visible_controls(budget=1.0)
                 else:
-                    await work.desktop.visible_controls(
-                        budget=0.45, after_buttons=goal.previous_buttons | goal.consumed, quiet=0.12
-                    )
-            elif navigation_progress in {"opened_result", "activated_button"} or (
-                frame.foreground and not work.desktop.controls and work.desktop.editor
-            ):
-                await work.desktop.visible_controls(budget=1.0)
-            else:
-                await work.desktop.visible_controls()
+                    await work.desktop.visible_controls()
+            except Rejected:
+                # A native rebound may interrupt the AX wait itself. Only the verified
+                # transition below can recover it, after discarding the prior review.
+                work.ui.check_current()
+                if frame.same_surface(work.desktop.frame):
+                    raise
             work.ui.check_current()
             if not frame.same_surface(work.desktop.frame):
                 if not await recover(frame):
@@ -771,6 +778,38 @@ async def plan_steps(
         ):
             if await recover(frame, "background"):
                 frame = work.desktop.frame
+        # Finish optional image analysis before building the planning snapshot.
+        # A scan of these same pixels can complete while the decoder runs.
+        prior_scene, previous_scene = previous_scene, None
+        attention = None
+        if frame and frame.foreground and not frame.desktop and source in {"typed", "speech"}:
+            scene = work.desktop.perception.snapshot()
+            if scene and scene.frame is frame:
+                previous_scene = scene
+                if (
+                    frame.image
+                    and prior_scene
+                    and prior_scene.revision != scene.revision
+                    and prior_scene.frame.surface_seq == frame.surface_seq
+                ):
+                    try:
+                        attention = await attend(work.desktop.perception, prior_scene, scene)
+                    except Rejected:
+                        current = work.desktop.perception.snapshot()
+                        if (
+                            not current
+                            or current.revision.generation is not scene.revision.generation
+                            or current.revision.paint != scene.revision.paint
+                            or current.revision.scan == scene.revision.scan
+                            or current.frame.surface_seq != frame.surface_seq
+                            or not frame.same_view(current.frame)
+                            or current.frame.review_blocked
+                            or current.frame.incomplete_seq != frame.incomplete_seq
+                            or not current.controls_complete
+                        ):
+                            raise
+                        frame, previous_scene = current.frame, current
+                    work.ui.check_current()
         if resumed_task and (
             not step_view
             or not step_view.same_view(frame)
@@ -782,13 +821,6 @@ async def plan_steps(
             or work.task.target != task_surface(frame)
         ):
             raise Rejected("The view changed during resumed planning. Inspect before continuing.")
-        # Keep only the preceding step for a possible visual planning request.
-        # Direct choices and explicit outcome comparisons do not need a second decode.
-        prior_scene, previous_scene = previous_scene, None
-        if frame and frame.foreground and not frame.desktop and source in {"typed", "speech"}:
-            scene = work.desktop.perception.snapshot()
-            if scene and scene.frame is frame:
-                previous_scene = scene
         image = frame.image if frame else ""
         observation = (
             Observation.capture(work.desktop, frame)
@@ -1055,17 +1087,7 @@ async def plan_steps(
         if (initialized or traversal) and not plan:
             raise MissingTarget("The selected field could not be verified.")
         if not plan:
-            if (
-                image
-                and prior_scene
-                and previous_scene
-                and prior_scene.revision != previous_scene.revision
-                and prior_scene.frame.surface_seq == previous_scene.frame.surface_seq
-                and (latest := work.desktop.perception.snapshot()) is not None
-                and previous_scene.revision == latest.revision
-            ):
-                attention = await attend(work.desktop.perception, prior_scene, previous_scene)
-                work.ui.check_current()
+            if attention and attention.current(work.desktop.perception):
                 state["scene_attention"] = attention.hint()
             try:
                 plan = await work.models.reason(
