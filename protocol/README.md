@@ -31,6 +31,8 @@ The version identifies a checked-in contract. There is no version field on the p
   them. Timestamp comparisons preserve integer nanoseconds above 2⁵³.
 * [Scenarios](fixtures/scenarios.json) exercise delayed frames, receipt matching,
   cancellation, takeover, stale turns, routine eligibility and playback completion.
+  The `modal_rescan` trace checks that partial hints across a repaint leave dialog
+  status unknown until a complete sequenced scan establishes dismissal.
   The `approval` field can restrict a foreground action to a purchase or admin
   confirmation. It cannot accompany `routine=true` or grant authority. The host
   can independently require a stricter check on a verified target. A synthesis completion

@@ -7,6 +7,7 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 | Command | Measurement |
 |---|---|
 | `.venv/bin/python -m benchmark.task_live --live` | [Live task management](#live-task-management) on a disposable local report in Linux Chromium |
+| `.venv/bin/python -m benchmark.perception` | [Perception replay](#perception-replay) with synthetic views, scans, workspace changes and revocation |
 | `.venv/bin/python -m benchmark.task_management` | Offline admission, resume, verification and queue checks. Reports passed and total counts per category with scripted decisions. No live model or host accuracy measurement. |
 | `.venv/bin/python -m benchmark.decision_replay` | [Offline controller replay](../docs/performance.md#paired-controller-replay) with synthetic frames, decisions and receipts |
 | `.venv/bin/python -m benchmark.interruption` | [Interruption replay](#interruption-replay) with scripted decisions, add `--live` for paid text classification |
@@ -23,6 +24,12 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 | `.venv/bin/python -m benchmark.voice_monitor var/metrics/desktop.jsonl` | Local summary of numeric telemetry |
 
 The [hardware guide](../docs/hardware.md) covers physical devices, explicit consent and interruption. Keep physical checks separate from CI and generated inputs. [Release checks](../docs/acceptance.md) describe the evidence required to claim an actual application result.
+
+## Perception replay
+
+Run `.venv/bin/python -m benchmark.perception` after setup. It runs 50 offline rounds through the session perception service without an application, capture, model or network. Each round checks reordered controls, heartbeats, repeated paints, a partial scan, failure and recovery, transient window changes, switching away and back, and revocation. A premature return, a missed signal, stale acceptance or an unnecessary invalidation fails the command.
+
+The timing starts before constructing a synthetic complete scan of 50 controls and ends when the waiter returns. The median and 95th percentile in microseconds include local validation and event-loop scheduling. They exclude native discovery, capture, inference and dispatch. The intent counter compares evidence keys. It does not measure provider calls or application success.
 
 ## Live task management
 

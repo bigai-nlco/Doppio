@@ -532,6 +532,17 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         review = review_checklist if task.checklist else review_phases
         return await review(work, task)
 
+    async def test_cross_view_review_keeps_the_next_target_after_a_panel_switch(self):
+        work = await self.begin_comparison(phases=True)
+        for seq, first in [(2, "visible"), (3, "retained")]:
+            result = await self.compare_step(
+                work, seq, dict(progress="remaining", p1=first, p2="remaining")
+            )
+            self.assertEqual(result, "remaining")
+        self.assertEqual(work.task.plan.context()["next"], 2)
+        self.assertEqual(work.task.plan.last, ("retained", "remaining"))
+        self.assertIsNone(work.task.completion)
+
     async def test_retained_phase_needs_independent_prior_and_current_evidence(self):
         work = await self.begin_comparison(phases=True)
         votes = {"progress": "remaining", "p1": "visible", "p2": "remaining"}

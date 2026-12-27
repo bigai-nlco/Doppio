@@ -12,7 +12,7 @@ from ...domain.tasks import Task, TaskBook, surface
 from . import admission, lifecycle
 from .admission import Request, Resume, Start
 from .lifecycle import Continuation
-from .monitoring import review_pending, visual_watches
+from .monitoring import ReviewResult, review_pending, visual_watches
 from .references import spoken_task
 
 
@@ -275,7 +275,9 @@ class TaskManager:
         else:
             self.book.finish(work.state, failed=True)
 
-    def background(self, work: Work, epoch: int, frame: Frame) -> Coroutine[Any, Any, None] | None:
+    def background(
+        self, work: Work, epoch: int, frame: Frame
+    ) -> Coroutine[Any, Any, ReviewResult] | None:
         pending = (
             self.book.pending_checks(epoch, frame, work.desktop.image_revision)
             if work.visual_decisions

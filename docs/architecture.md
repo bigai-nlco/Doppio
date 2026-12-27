@@ -21,6 +21,10 @@ flowchart LR
   Panel --> IPC
   Mic[AVAudioEngine] --> IPC
   IPC <--> Controller[Session controller]
+  IPC --> Scene[Session perception]
+  Scene --> Intent
+  Scene --> Agent
+  Scene --> Tasks
   Controller --> Intent[Utterance and intent]
   Intent <--> VAD[Local detector for batch speech]
   Intent <--> ASR[Qwen3 or ElevenLabs ASR]
@@ -50,7 +54,8 @@ The code separates policy decisions from external APIs and process lifetime. The
 | Session services | Epoch transitions, replaceable jobs, ASR overlap, intent prefetch, interruption and paced playback | [session.py](../doppio/services/session.py), [jobs.py](../doppio/services/jobs.py), [segments.py](../doppio/services/segments.py), [voice.py](../doppio/services/voice.py), [playback.py](../doppio/services/playback.py) |
 | Task management | Goal admission, versioned requirements, stage planning, evidence, explicit queue selection, interruption checkpoints and idle review | [TaskManager](../doppio/services/tasks/manager.py), [TaskBook](../doppio/domain/tasks.py), [TaskPlan](../doppio/domain/planning.py), [resume checks](../doppio/core/workflows/task_review.py) |
 | Provider clients | Independent HTTP pools, SSE parser, choices, image normalization, realtime speech and detector process management | [gateway.py](../doppio/providers/gateway.py), [http.py](../doppio/providers/http.py), [responses.py](../doppio/providers/responses.py), [choices.py](../doppio/providers/choices.py), [realtime.py](../doppio/providers/realtime.py), [batch.py](../doppio/batch.py) |
-| Desktop adapters | Private stdio, observation replacement, one-shot receipts and service probes | [stdio.py](../doppio/adapters/stdio.py), [desktop.py](../doppio/adapters/desktop.py), [doctor.py](../doppio/adapters/doctor.py) |
+| Perception | Latest shared view, control inventory, bounded change history and revocable waits | [service](../doppio/services/perception.py), [snapshots](../doppio/domain/perception.py), [review evidence](../doppio/core/evidence.py) |
+| Desktop adapters | Private stdio, host messages, dispatch, one-shot receipts and service probes | [stdio.py](../doppio/adapters/stdio.py), [desktop.py](../doppio/adapters/desktop.py), [doctor.py](../doppio/adapters/doctor.py) |
 | Process assembly | Load credentials, compose the live services, bind the desktop sink and select doctor or serve mode | [entry point](../doppio/__main__.py), [runtime.py](../doppio/runtime.py), [speech.py](../doppio/speech.py) |
 | Operational tools | Private configuration and opt-in numeric telemetry | [config.py](../doppio/config.py), [metrics.py](../doppio/metrics.py) |
 
@@ -79,6 +84,14 @@ A routine candidate carries a private attribute set after validation. The Mac in
 The controller converts the current Accessibility scan into a short list of eligible operations. For a form, the decision API sees temporary indices, field names, roles and the available type of edit. A separate choice identifies a verbatim excerpt of the request. Local control identities, values and pixels stay out of both the nomination and the independent review. The Mac resolves the selected identity again before acting. This works across languages and applications that expose suitable controls.
 
 A new editor inside a registered service requires two decisions about two different observations. The controller first verifies a request to start a new item and the button that opens it. Only after observing the new editor does it offer its fields. An instruction to fill a field grants no authority to send or submit. Visual review remains available for spatial tasks and for peers without sufficient focus evidence.
+
+## Desktop perception
+
+Each native desktop owns one [perception service](../doppio/services/perception.py) on the session event loop. The adapter supplies accepted frames and permitted control scans even during inference. Intent prediction reads the environment through a separate reader with no dispatch, ingestion or revocation methods. Scan coverage can change independently of pixels and control identity. Workflows and idle task review share the same revisions. The [read-only interface](backend.md#desktop-perception) can report a transient change even after the original view returns.
+
+The service keeps one current frame and a bounded history of change metadata in memory. It does not record a sequence of screenshots, start a model request or authorize input. A workflow can still hold its own short-lived comparison frames. Action receipts and the host clock checks for post-input evidence stay with the desktop adapter.
+
+[Scene comparisons and condition waits](backend.md#desktop-perception) use the active observation generation. [Attention](../doppio/core/attention.py) combines local visual differences with Accessibility scan coverage and speech timing. It supplies a bounded hint to existing planning calls. Foreground planning and opted-in idle guidance each own their comparison view. [Evidence checks](../doppio/core/evidence.py) separately govern intent reuse, task review and control revalidation.
 
 ## Latency and cancellation
 

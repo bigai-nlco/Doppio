@@ -194,6 +194,12 @@ class DesktopModels(Models):
         *,
         proposal: Plan | None = None,
     ) -> dict[str, str]:
+        if image and questions.keys() == {"next_step"} and state.get("verify_outcome"):
+            candidate = state["proposal"]
+            if candidate["op"] == "click":
+                point = (candidate["x"], candidate["y"])
+                image, fmt = await asyncio.to_thread(target_detail, image, point)
+                state = state | {"point_detail": True}
         timing = None
         if "completion" in questions:
             timing = "goal_completion_ms"

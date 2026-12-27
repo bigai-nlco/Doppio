@@ -175,7 +175,7 @@ struct ControlScan {
       }
       guard !names.isEmpty else { return nil }
       return ClientMessage.controls(
-        epoch: epoch, window: end.surface.identity, seq: end.seq, items: names)
+        epoch: epoch, window: end.surface.identity, seq: end.seq, items: names, partial: true)
     }
     // Never carry a browser field, coordinate or link destination across a repaint.
     guard let page, Chrome.safeLink(page) else { return nil }
@@ -185,7 +185,8 @@ struct ControlScan {
         // report the observed route, with no IDs that could authorize input.
         guard inboxNavigation.isEmpty else { return nil }
         return ClientMessage.controls(
-          epoch: epoch, window: end.surface.identity, seq: end.seq, items: [], page: page)
+          epoch: epoch, window: end.surface.identity, seq: end.seq, items: [], page: page,
+          partial: true)
       }
       guard !inboxNavigation.isEmpty else { return nil }
       let buttons = items.filter {
@@ -196,7 +197,8 @@ struct ControlScan {
       }
       guard !buttons.isEmpty else { return nil }
       return ClientMessage.controls(
-        epoch: epoch, window: end.surface.identity, seq: end.seq, items: buttons, page: page)
+        epoch: epoch, window: end.surface.identity, seq: end.seq, items: buttons, page: page,
+        partial: true)
     }
     guard Chrome.service(page) == nil else { return nil }
     let navigation = items.filter {
@@ -205,6 +207,6 @@ struct ControlScan {
     }
     guard !navigation.isEmpty else { return nil }
     return ClientMessage.controls(
-      epoch: epoch, window: end.surface.identity, seq: end.seq, items: navigation)
+      epoch: epoch, window: end.surface.identity, seq: end.seq, items: navigation, partial: true)
   }
 }
