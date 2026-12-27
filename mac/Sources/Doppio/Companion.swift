@@ -473,6 +473,8 @@ struct TaskRequests {
   /// Never carry a task, microphone grant or queued input across a provider change.
   func reloadModels() {
     pause(stop: true)
+    // Retire the old service context but keep the UI paused until an explicit restart.
+    paused = true
     bridge.stop()
     bridge = bridge.replacement()
     awaitingService = true
