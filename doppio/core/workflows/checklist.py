@@ -168,6 +168,27 @@ def may_propose_subgoals(work: Work, frame: Frame | None) -> bool:
     )
 
 
+async def supply_outcomes(work: Work, task: Task, plan: Plan, view: Observation) -> None:
+    """Recover missing checks for a sequence before the first input, never another action."""
+    spec = task.spec
+    if not view.current(work.desktop) or view.frame.controls_incomplete or work.desktop.modal_active:
+        raise StaleChecklist("The initial task view is no longer available.")
+    outline = await work.models.outline(spec.context(), view.frame.image)
+    work.ui.check_current()
+    if (
+        task.spec != spec
+        or not view.current(work.desktop)
+        or work.desktop.frame.controls_incomplete
+        or work.desktop.modal_active
+        or not may_propose_subgoals(work, work.desktop.frame)
+    ):
+        raise StaleChecklist("The task changed during planning. Inspect before continuing.")
+    plan.subgoals = outline.subgoals
+    plan.phases = outline.phases
+    plan.constraints = outline.constraints
+    plan.ordered = outline.ordered
+
+
 async def check_plan(
     work: Work, plan: Plan, action: Action, state: dict, view: Observation | None
 ) -> bool:
@@ -180,6 +201,18 @@ async def check_plan(
         and not view.current(work.desktop)
     ):
         raise Rejected("The task view changed during planning. Inspect before continuing.")
+    if (
+        state.get("allow_subgoals")
+        and view
+        and (
+            plan._goal == "sequence"
+            or (plan._goal == "outcome" and state.get("resumed_task") and task.spec.revision)
+        )
+        and action.op in {"click", "press"}
+        and not (task.proposals or plan._approval or plan.say or plan.phases or plan.subgoals)
+        and not (plan.constraints or plan.ordered or plan.stages or plan.stage_order)
+    ):
+        await supply_outcomes(work, task, plan, view)
     titles = plan.phases or plan.subgoals
     if titles and state.get("allow_subgoals"):
         spec = task.spec

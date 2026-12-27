@@ -9,7 +9,7 @@ import aiohttp
 from ..config import SERVICES, Config
 from ..core.ports import Decisions, Metric
 from ..core.selection import select
-from ..domain.actions import Action, Overlay, Plan
+from ..domain.actions import Action, OutcomeOutline, Overlay, Plan
 from ..domain.decisions import Rejected
 from .choices import Abstained, Choices
 from .detector import Detector
@@ -80,6 +80,9 @@ class Models:
 
     async def read_insertion(self, comparison: str) -> str | None:
         return await self._reasoning.read_insertion(comparison)
+
+    async def outline(self, spec: dict, image: str) -> OutcomeOutline:
+        return await self._reasoning.outline(spec, image)
 
     async def choose_edit(self, state: dict, questions: dict) -> dict[str, str] | None:
         """A miss delegates straight to full reasoning, never another speculative call."""

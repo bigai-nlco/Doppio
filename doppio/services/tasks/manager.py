@@ -40,7 +40,23 @@ class TaskManager:
             ],
         }
 
+    def hold_revision(self, frame: Frame | None) -> None:
+        """Fail closed only for an unambiguous paused task on the current surface."""
+        item = self.book.focus()
+        if (
+            item
+            and item.status in {"paused", "review"}
+            and not item.queued
+            and item.target
+            and item.target == surface(frame)
+            and len(self.book.candidates()) == 1
+        ):
+            item.revision_pending = True
+            self._publish()
+            item.check_revision()
+
     def check_action(self, action: dict, frame: Frame | None) -> bool:
+        """Validate task authority and request strict view binding for resumed input."""
         item = self.book.current
         if item and item.resumed:
             item.check_new_action(action, frame)

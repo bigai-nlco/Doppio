@@ -16,7 +16,7 @@ from doppio.core.workflows.checklist import StaleChecklist, check_plan, record_r
 from doppio.core.workflows.context import Work
 from doppio.core.workflows.observation import Observation
 from doppio.core.workflows.stages import review_phases
-from doppio.domain.actions import Plan
+from doppio.domain.actions import OutcomeOutline, Plan
 from doppio.domain.context import Conversation, Frame, Settings
 from doppio.domain.decisions import Rejected
 from doppio.domain.events import Control
@@ -53,6 +53,30 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         return await self.manager.admit(
             self.work, 1, request, request.local[0] if request.local else intent
         )
+
+    async def test_failed_change_requires_explicit_revision_before_resume(self):
+        task = (await self.admit("Inspect the draft")).task
+        await self.admit("/pause")
+        with self.assertRaisesRegex(Rejected, "/revise"):
+            self.manager.hold_revision(self.frame)
+        self.assertFalse(task.snapshot()["resumable"])
+        self.assertIsNone(await self.admit("/resume 1"))
+        self.assertIsNone(await self.admit("/detail Supplementary information"))
+        self.assertEqual(task.spec.version, 1)
+        self.assertIsNone(self.manager.book.current)
+        self.assertIsInstance(await self.admit("/revise Inspect the final version"), Continuation)
+        self.assertFalse(task.revision_pending)
+        self.assertEqual(task.revision, "Inspect the final version")
+
+    async def test_rejected_change_cannot_select_an_unrelated_task(self):
+        task = (await self.admit("Inspect the draft")).task
+        await self.admit("/pause")
+        self.manager.hold_revision(replace(self.frame, window="other"))
+        self.assertFalse(task.revision_pending)
+        second = (await self.admit("Inspect a chart")).task
+        await self.admit("/pause")
+        self.manager.hold_revision(self.frame)
+        self.assertFalse(task.revision_pending or second.revision_pending)
 
     async def test_review_does_not_grant_automatic_continuation_after_a_revision(self):
         task = (await self.admit("Review the draft")).task
@@ -386,6 +410,81 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         self.work.desktop.image_revision = seq
         return frame
 
+    async def test_sequence_missing_outcomes_is_bound_before_the_first_input(self):
+        task = (await self.admit("Enable labels then show legend. Keep theme unchanged")).task
+        work = replace(self.work, task=task)
+        view = Observation.capture(work.desktop, self.show_view(1))
+        plan = Plan(alternatives=[{"op": "click", "x": 0.25, "y": 0.25}])
+        plan._goal = "sequence"
+        work.models.outline.return_value = OutcomeOutline(
+            subgoals=["Enable labels", "show legend"], ordered=True, constraints=["Keep theme unchanged"]
+        )
+        work.models.ask.return_value = {"next_step": "match"}
+        await check_plan(work, plan, plan.alternatives[0], {"allow_subgoals": True}, view)
+        work.models.outline.assert_awaited_once()
+        self.assertEqual(task.checklist.titles, ("Enable labels", "show legend"))
+        self.assertEqual(task.plan.constraints, ("Keep theme unchanged",))
+        self.assertEqual(task.focus, (1,))
+        self.assertTrue(task.plan.ordered)
+        self.assertEqual(len(work.history.frames), 1)
+        self.assertEqual(work.models.ask.await_args.args[0]["focus"], 1)
+        self.assertEqual(task.proposals, 0)
+
+    async def test_resumed_revision_can_preserve_several_results_under_one_outcome(self):
+        task = (await self.admit("Select blue and display labels")).task
+        task.amend("Replace blue with green", "")
+        work = replace(self.work, task=task)
+        view = Observation.capture(work.desktop, self.show_view(1))
+        plan = Plan(alternatives=[{"op": "click", "x": 0.25, "y": 0.25}])
+        plan._goal = "outcome"
+        state = {"allow_subgoals": True}
+        await check_plan(work, plan, plan.alternatives[0], state, view)
+        work.models.outline.assert_not_awaited()
+        work.models.outline.return_value = OutcomeOutline(subgoals=["green", "display labels"])
+        work.models.ask.return_value = {"scope": "active"}
+        await check_plan(
+            work, plan, plan.alternatives[0], state | {"resumed_task": task.context()}, view
+        )
+        self.assertEqual(task.plan.origins, (2, 1))
+        self.assertEqual(task.checklist.titles, ("green", "display labels"))
+        work.models.ask.assert_awaited_once()
+
+    async def test_outline_cannot_outlive_the_reviewed_view_or_invent_an_outcome(self):
+        task = (await self.admit("Add labels then open the legend")).task
+        work = replace(self.work, task=task)
+        for stale in (True, False):
+            view = Observation.capture(work.desktop, self.show_view(1))
+
+            async def outline(*args, stale=stale):
+                if stale:
+                    self.show_view(2)
+                return OutcomeOutline(phases=["Add labels", "open the legend" if stale else "save"])
+
+            work.models.outline.side_effect = outline
+            plan = Plan(alternatives=[{"op": "click", "x": 0.25, "y": 0.25}])
+            plan._goal = "sequence"
+            with self.assertRaises(Rejected):
+                await check_plan(work, plan, plan.alternatives[0], {"allow_subgoals": True}, view)
+            self.assertIsNone(task.plan)
+            self.assertEqual(task.proposals, 0)
+
+    async def test_cross_view_outline_preserves_verified_phases_and_next_target(self):
+        task = (await self.admit("Enable labels then show legend")).task
+        work = replace(self.work, task=task)
+        view = Observation.capture(work.desktop, self.show_view(1))
+        plan = Plan(alternatives=[{"op": "click", "x": 0.25, "y": 0.25}])
+        plan._goal = "sequence"
+        work.models.outline.return_value = OutcomeOutline(phases=["Enable labels", "show legend"])
+        await check_plan(work, plan, plan.alternatives[0], {"allow_subgoals": True}, view)
+        for seq, first in [(2, "visible"), (3, "retained")]:
+            result = await self.compare_step(
+                work, seq, dict(progress="remaining", continuity="same", p1=first, p2="remaining")
+            )
+            self.assertEqual(result, "remaining")
+        self.assertEqual(task.plan.context()["next"], 2)
+        self.assertEqual(task.plan.last, ("retained", "remaining"))
+        self.assertIsNone(task.completion)
+
     async def begin_comparison(self, *, phases):
         task = (await self.admit("Enable labels then show legend. Keep theme unchanged")).task
         work = replace(self.work, task=task)
@@ -524,7 +623,7 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         item = (await self.admit("Inspect document")).task
         self.manager.interrupt(self.work.state, 1, self.frame, manual=True)
         self.work.desktop.frame = Frame(2, "window", "editor", "changed", time.monotonic())
-        self.work.desktop.image_seq = 2
+        self.work.desktop.image_seq = self.work.desktop.frame.seq
         self.work.models.ask.return_value = {"progress": "obsolete"}
         await self.admit("/resume 1")
         self.assertTrue(item.obsolete)

@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from ..config import Reasoner
 from ..core.tracing import timed
-from ..domain.actions import Plan, Point
+from ..domain.actions import OutcomeOutline, Plan, Point
 from ..domain.annotations import PointerObservation
 from ..domain.decisions import InvalidPlan, Rejected
 from . import prompts
@@ -99,6 +99,19 @@ class Responses(JsonProvider[Reasoner]):
         if isinstance(added, str) and 1 <= len(added) <= 1000:
             return added
         return None
+
+    async def outline(self, spec: dict, image: str) -> OutcomeOutline:
+        raw = await self._json(
+            prompts.OUTLINE,
+            "Return only the requested results as JSON.\n" + json.dumps(spec, ensure_ascii=False),
+            image,
+            "jpg",
+            "none",
+        )
+        try:
+            return OutcomeOutline.model_validate_json(raw)
+        except ValidationError:
+            raise Rejected("The requested results could not be identified.") from None
 
     async def resolve(self, state: dict, questions: dict, image: str, fmt: str) -> dict[str, str]:
         """Reason independently over a closed set. No new tools or action arguments."""

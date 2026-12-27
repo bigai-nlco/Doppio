@@ -403,6 +403,26 @@ Action = Annotated[
 ]
 
 
+Excerpt = Annotated[str, Field(min_length=1, max_length=120)]
+
+
+class OutcomeOutline(Strict):
+    """Read-only decomposition of a request. No operations or permission fields."""
+
+    subgoals: list[Excerpt] | None = Field(default=None, min_length=2, max_length=6, repr=False)
+    phases: list[Excerpt] | None = Field(default=None, min_length=2, max_length=6, repr=False)
+    constraints: list[Excerpt] | None = Field(default=None, min_length=1, max_length=6, repr=False)
+    ordered: bool = False
+
+    @model_validator(mode="after")
+    def one_kind(self):
+        if self.phases and self.subgoals:
+            raise ValueError("Choose only one outcome representation")
+        if not (self.phases or self.subgoals) and self.model_fields_set:
+            raise ValueError("Use an empty object for untracked work")
+        return self
+
+
 class Plan(Strict):
     # Origin and authority are separate. Neither is accepted in model JSON.
     _reasoned: bool = PrivateAttr(default=False)
@@ -410,15 +430,9 @@ class Plan(Strict):
     _approval: Approval | None = PrivateAttr(default=None)
     _goal: Literal["gesture", "outcome", "sequence"] | None = PrivateAttr(default=None)
     alternatives: list[Action] = Field(min_length=1, max_length=4)
-    subgoals: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
-        default=None, min_length=1, max_length=6, repr=False
-    )
-    phases: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
-        default=None, min_length=2, max_length=6, repr=False
-    )
-    constraints: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
-        default=None, min_length=1, max_length=6, repr=False
-    )
+    subgoals: list[Excerpt] | None = Field(default=None, min_length=1, max_length=6, repr=False)
+    phases: list[Excerpt] | None = Field(default=None, min_length=2, max_length=6, repr=False)
+    constraints: list[Excerpt] | None = Field(default=None, min_length=1, max_length=6, repr=False)
     ordered: bool = False
     check_phase: bool = False
     stages: (

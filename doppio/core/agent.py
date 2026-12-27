@@ -614,6 +614,7 @@ async def plan_steps(
     if work.task and guide:
         work.task.guidance_only = True
     progress = Progress()
+    continuing_sequence = False
     opened_views: set[str] = set()
     navigation_progress = ""
     activated_labels: list[str] = []
@@ -1444,6 +1445,8 @@ async def plan_steps(
                 raise MissingTarget("The requested gesture could not be verified.")
         recovery.check()
         verify(action, allowed, work, frame)
+        if continuing_sequence and work.task and isinstance(action, (Click, Press)):
+            work.task.check_new_action(action.model_dump(), frame)
         if work.task and not await check_plan(work, plan, action, state, checklist_view):
             work.state.clarification = None
             return
@@ -1833,10 +1836,37 @@ async def plan_steps(
                 ):
                     # A visible reaction is useful even on a final click. It cannot prove delivery.
                     await work.desktop.settle(frame)
+        # Review the settled result before constructing the next planning view.
+        # A sequence can end its proposed plan with work still outstanding.
+        sequence_step = (
+            (
+                goal.scope == "sequence"
+                or (goal.scope == "outcome" and resumed_task and work.task and work.task.spec.revision)
+            )
+            and isinstance(action, (Click, Press))
+            and not plan._approval
+        )
+        if (
+            work.task
+            and work.task.plan
+            and work.task.proposals > work.task.last_reviewed
+            and (sequence_step or not plan.more)
+        ):
+            review = review_checklist if work.task.checklist else review_phases
+            verdict = await review(work, work.task)
+            if sequence_step:
+                if (
+                    verdict == "remaining"
+                    and work.task.progress
+                    and work.task.progress[-1].outcome == "observed"
+                    and not work.task.needs_review
+                    and step + 1 < work.max_steps
+                ):
+                    # Past a proposed stop, only distinct inputs may be planned.
+                    continuing_sequence |= not plan.more
+                    continue
+                return
         if not plan.more:
-            if work.task and work.task.plan and work.task.proposals > work.task.last_reviewed:
-                review = review_checklist if work.task.checklist else review_phases
-                await review(work, work.task)
             if work.task and (
                 goal.scope == "gesture" or isinstance(action, Open) and goal.scope is None
             ):

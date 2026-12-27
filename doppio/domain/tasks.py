@@ -87,6 +87,7 @@ class Task:
     steps: int = 0
     proposals: int = 0
     pending: Milestone | None = None
+    revision_pending: bool = False
     pending_answer: str = field(default="", repr=False)
     changes: list[tuple[str, str]] = field(default_factory=list)
     incomplete: bool = False
@@ -119,7 +120,7 @@ class Task:
 
     @property
     def completion(self) -> Proof | None:
-        if self.external or self.obsolete or self.receipt == "pending":
+        if self.revision_pending or self.external or self.obsolete or self.receipt == "pending":
             return None
         if self.plan and self.plan.fragments:
             return (
@@ -244,7 +245,14 @@ class Task:
         # Process-local replay guard only. Never retain or publish the action arguments.
         return hash(json.dumps(action, sort_keys=True, separators=(",", ":")))
 
+    def check_revision(self) -> None:
+        if self.revision_pending:
+            raise Rejected(
+                f"#{self.id} has an unconfirmed change. Restate the full correction with /revise TEXT."
+            )
+
     def check_new_action(self, action: dict, frame: Frame | None) -> None:
+        self.check_revision()
         if self.guidance_only or not self.target or self.target != surface(frame):
             raise Rejected("Return to the original foreground window before continuing.")
         if self.progress and self.signature(action) in {m.signature for m in self.progress}:
@@ -330,7 +338,8 @@ class Task:
     @property
     def verification_blocked(self) -> bool:
         return (
-            self.pending is not None
+            self.revision_pending
+            or self.pending is not None
             or self.blocked
             or self.obsolete
             or bool(self.checklist and self.checklist.obsolete)
@@ -479,6 +488,8 @@ class Task:
 
     def label(self, *, details=False) -> str:
         title = f"#{self.id} {self.status} · {' '.join(self.goal.split())[:72]}"
+        if self.revision_pending:
+            title += " · unconfirmed change, use /revise TEXT"
         if self.queued:
             title += f" · queued ({self.priority})"
         elif self.priority != "normal":
@@ -713,6 +724,7 @@ class TaskBook:
 
     def activate(self, item: Task, state: Conversation, frame: Frame | None, *, guidance: bool) -> dict:
         """Rebind a reviewed task. Preserve handoff in the first planning context only."""
+        item.check_revision()
         if blocked := self.blockers(item):
             raise Rejected(f"Waiting for {blocked}.")
         self.detach(state)

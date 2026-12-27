@@ -26,6 +26,7 @@ async def resume(
     item = request.task
     update = request.amended or request.answer or item.pending_answer
     try:
+        item.check_revision()
         if blocked := book.blockers(item):
             raise Rejected(f"Waiting for {blocked}.")
         if request.answer:

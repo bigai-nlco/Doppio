@@ -37,6 +37,21 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             "check_a0": question("Safe?", {"allow": "Safe", "deny": "Unsafe"}),
         }
 
+    async def test_outline_rejects_operations_permissions_and_mixed_plans(self):
+        api = AsyncMock()
+        for value in (
+            {"alternatives": [{"op": "done"}]},
+            {"phases": ["First", "Second"], "approval": True},
+            {"subgoals": ["First", "Second"], "phases": ["Third", "Fourth"]},
+            {"subgoals": ["First"]},
+            {"ordered": True},
+        ):
+            api._json.return_value = json.dumps(value)
+            with self.assertRaises(Rejected):
+                await Responses.outline(api, {}, "image")
+        api._json.return_value = "{}"
+        self.assertIsNone((await Responses.outline(api, {}, "image")).subgoals)
+
     async def test_interruption_abstention_requires_valid_review(self):
         menu = {
             "interruption": question("Effect?", {"interrupt": "Stop", "background": "Side conversation"})

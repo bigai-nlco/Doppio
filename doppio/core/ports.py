@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from typing import Protocol
 
-from ..domain.actions import Action, Approval, Overlay, Plan
+from ..domain.actions import Action, Approval, OutcomeOutline, Overlay, Plan
 from ..domain.context import Frame
 from ..domain.decisions import UnconfirmedInsertion
 from ..domain.events import WindowEntry
@@ -36,6 +36,7 @@ class Reasoning(Protocol):
 
 
 class Policy(Decisions, Reasoning, Protocol):
+    async def outline(self, spec: dict, image: str) -> OutcomeOutline: ...
     async def choose_edit(self, state: dict, questions: dict) -> dict[str, str] | None: ...
     async def select(self, plan: Plan, state: dict, image: str = "", fmt: str = "jpg") -> Action: ...
 

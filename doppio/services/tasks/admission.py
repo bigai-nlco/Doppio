@@ -58,10 +58,14 @@ def amend_task(
         raise Rejected(f"Waiting for {blocked}.")
     if not item.target or surface(frame) != item.target:
         raise Rejected("Return to the original foreground window before updating this task.")
+    if not (explicit and intent == "revise_task"):
+        item.check_revision()
     # A revision can clear obsolete evidence. Decide authority before that happens.
     attached = item is book.current or item is book.interrupted
     ongoing = attached and item.status != "review" and not item.needs_review
     item.amend(text if intent == "revise_task" else "", text if intent == "supplement_task" else "")
+    if explicit and intent == "revise_task":
+        item.revision_pending = False
     # An amendment can outlive this control setting while waiting for handback.
     item.guidance_only |= not control or asks_for_instructions(text)
     if grouped or item.handoff or not (explicit or ongoing):

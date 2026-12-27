@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from doppio.config import Config
 from doppio.core.selection import select
 from doppio.core.targeting import pick_target
-from doppio.domain.actions import Plan
+from doppio.domain.actions import OutcomeOutline, Plan
 from doppio.domain.capabilities import available
 from doppio.domain.decisions import Rejected, Uncertain
 from doppio.domain.events import MESSAGES
@@ -851,9 +851,10 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/resume 1", self.output("reply")[-1]["text"])
         self.send("say", text="/resume 1")
         await self.settle()
-        self.assertTrue(all("intent" in call.args[1] for call in self.policy.ask.await_args_list))
-        self.policy.ask.reset_mock()
         self.assertTrue(item.handoff)
+        self.assertTrue(all("intent" in call.args[1] for call in self.policy.ask.await_args_list))
+        self.assertFalse(any("progress" in call.args[1] for call in self.policy.ask.await_args_list))
+        self.policy.ask.reset_mock()
         self.send("frame", app="a", window="scope", seq=2, image="manual")
         self.policy.ask.return_value = {"progress": "remaining"}
         self.send("say", text="/resume 1")
@@ -1079,6 +1080,57 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("The chart is in euros", state["current_request"])
         self.assertEqual(self.session.tasks.records[1].status, "finished")
         self.assertFalse(self.output("action"))
+
+    async def start_sequence(self, more, review, *, second_x=0.8):
+        first = Plan(alternatives=[{"op": "click", "x": 0.2, "y": 0.3}], more=more)
+        first._goal = "sequence"
+        self.policy.outline.return_value = OutcomeOutline(subgoals=["Show totals", "hide notes"])
+        self.policy.reason.side_effect = [first, plan("click", x=second_x, y=0.3)]
+        self.policy.ask.side_effect = [
+            {"intent": "command"},
+            review,
+            {"progress": "done", "g1": "visible", "g2": "visible"},
+        ]
+        self.send("say", text="Show totals and hide notes")
+        await self.settle()
+        job = self.session.jobs["work"]
+        (action,) = self.output("action")
+        self.send("receipt", id=action["id"], result="ok")
+        self.send("frame", app="a", window="scope", seq=2, image="totals")
+        await self.settle()
+        return job
+
+    async def test_remaining_result_can_continue_after_a_terminal_sequence_step(self):
+        job = await self.start_sequence(
+            False, {"progress": "remaining", "g1": "visible", "g2": "remaining"}
+        )
+        self.policy.outline.assert_awaited_once()
+        self.assertEqual(self.policy.reason.await_args.args[0]["task_plan"]["next"], 2)
+        _, second = self.output("action")
+        self.send("receipt", id=second["id"], result="ok")
+        self.send("frame", app="a", window="scope", seq=3, image="both")
+        await asyncio.wait_for(job, 2)
+        self.assertEqual(self.policy.reason.await_count, 2)
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+
+    async def test_continuation_after_a_terminal_step_cannot_repeat_the_same_click(self):
+        job = await self.start_sequence(
+            False, {"progress": "remaining", "g1": "visible", "g2": "remaining"}, second_x=0.2
+        )
+        with self.assertRaisesRegex(Rejected, "repeat an earlier operation"):
+            await asyncio.wait_for(job, 2)
+        self.assertEqual(self.policy.reason.await_count, 2)
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertNotEqual(self.session.tasks.records[1].status, "finished")
+
+    async def test_unknown_result_stops_even_when_sequence_proposes_more(self):
+        job = await self.start_sequence(
+            True, {"progress": "unknown", "g1": "unknown", "g2": "remaining"}
+        )
+        await asyncio.wait_for(job, 2)
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertEqual(self.session.tasks.records[1].status, "review")
 
     async def test_subgoals_require_independent_evidence_and_survive_resume(self):
         self.policy.reason.side_effect = [
@@ -1605,6 +1657,11 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item.status, "paused")
         self.policy.ask.assert_awaited_once()
         self.assertIn("fresh view", self.output("reply")[-1]["text"])
+        self.send("frame", app="a", window="scope", seq=5, image="third", captured_at_ns=140)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual(item.status, "finished")
+        self.assertFalse(self.output("action"))
 
     async def test_takeover_new_command_drops_the_old_tasks_memory(self):
         item = self.session.tasks.begin("Update the report", self.session.frame)
