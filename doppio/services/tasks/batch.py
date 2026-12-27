@@ -173,13 +173,16 @@ class Admission:
             raise Rejected("Choose a resumable task.")
         if book.blockers(item):
             raise Rejected("A prerequisite has not finished.")
-        item.check_revision()
+        # Only the clarification that installed this hold can release it.
+        if k != "update_constraint" or item.id not in self.held_revisions:
+            item.check_revision()
         if k == "update_constraint":
             if not item.target or item.target != surface(self.frame):
                 raise Rejected("Return to the original task window before editing.")
             if item is book.current or item is book.interrupted:
                 book.detach(state)
             book.amend(item, "", "", constraint=op.text)
+            item.revision_pending = False
             item.guidance_only |= not self.control
             return item.label(details=True)
         if k == "handback_task":
