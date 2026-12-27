@@ -107,14 +107,19 @@ struct TaskRequests {
     if viaNext || viaResume || resumedID != nil {
       let explicitID = viaResume && command.count == 2 && command[1] == String(row.id)
       let natural = command.first.map { !$0.hasPrefix("/") } == true
-      let identified = resumedID == row.id && (natural || (viaResume && command.count == 1))
+      let amendment = (command.first == "/detail" || command.first == "/revise") && command.count == 2
+      let continuing = resumedID == row.id && (natural || amendment)
+      let identified = continuing || (resumedID == row.id && viaResume && command.count == 1)
+      // Waiting for an answer and amending ongoing work do not require a pause.
+      let ongoing = continuing && (prior?.status == .waiting || prior?.status == .running)
       // An automatic return can follow an explicit child resume in the same turn.
       // Require the service-selected parent and a newly completed child, even for /new.
       let returning = resumedID == row.id && rows.contains { child in
         child.parent == row.id && child.status == .finished
           && previous.contains { $0.id == child.id && $0.parent == row.id && $0.liveRequest }
       }
-      guard resumed?.turn != turn || returning, prior?.liveRequest == true, prior?.resumable == true,
+      guard resumed?.turn != turn || returning, prior?.liveRequest == true,
+        prior?.resumable == true || ongoing,
         resumedID == nil || resumedID == row.id,
         returning || explicitID || identified || (viaNext && command.count == 1 && pending.contains(row.id))
       else {
@@ -472,9 +477,9 @@ struct TaskRequests {
 
   /// Never carry a task, microphone grant or queued input across a provider change.
   func reloadModels() {
-    pause(stop: true)
-    // Retire the old service context but keep the UI paused until an explicit restart.
-    paused = true
+    pause()
+    // Keep sharing paused across reload, but the replacement service owns a new task book.
+    forgetTaskRequests()
     bridge.stop()
     bridge = bridge.replacement()
     awaitingService = true
@@ -719,9 +724,16 @@ struct TaskRequests {
     }
   }
 
+  private func forgetTaskRequests() {
+    budget?.invalidate()
+    budget = nil
+    requestDeadline = nil
+    taskRequests = TaskRequests()
+  }
+
   private func scheduleDeadline(_ session: Int) {
     let now = uptime
-    if let requestDeadline, now >= requestDeadline { taskRequests = TaskRequests() }
+    if let requestDeadline, now >= requestDeadline { forgetTaskRequests() }
     let duration = Double(minutes * 60)
     let deadline = now + duration
     requestDeadline = deadline
@@ -732,8 +744,7 @@ struct TaskRequests {
         if self.active, self.epoch == session {
           self.pause("Session time limit", stop: true)
         } else if !self.active {
-          self.taskRequests = TaskRequests()
-          self.requestDeadline = nil
+          self.forgetTaskRequests()
         }
       }
     }
@@ -1009,9 +1020,7 @@ struct TaskRequests {
     active = false
     taskRows = []
     if stop {
-      budget?.invalidate()
-      requestDeadline = nil
-      taskRequests = TaskRequests()
+      forgetTaskRequests()
     } else {
       taskRequests.suspend()
     }

@@ -262,6 +262,31 @@ final class ExactTextTests: XCTestCase {
       parent: parent, bookmark: nil, handoff: false, resumable: status == .paused, progress: [])
   }
 
+  func testAnswerAndDetailContinueOnlyTheIdentifiedLiveTask() throws {
+    let active = [row(1, .running)]
+    let waiting = [row(1, .waiting)]
+    let selection: Message = ["op": "select_text", "text": "Heading", "then": NSNull()]
+    for previous in [waiting, active] {
+      for answer in ["Left", "/detail Left"] {
+        var requests = TaskRequests()
+        requests.update(active, previous: [], turn: 1, submitted: "Underline Heading")
+        requests.update(previous, previous: active, turn: 2, submitted: nil)
+        for id: Int? in [nil, 2] {
+          var invalid = requests
+          invalid.update(active, previous: previous, turn: 3, submitted: answer, resumedID: id)
+          XCTAssertThrowsError(
+            try ExactText.literal(selection, request: invalid.resolve(answer, turn: 3)))
+        }
+        requests.update(active, previous: previous, turn: 3, submitted: answer, resumedID: 1)
+        requests.update(active, previous: active, turn: 3, submitted: answer)
+        let bound = requests.resolve(answer, turn: 3)
+        XCTAssertEqual(try ExactText.literal(selection, request: bound), "Heading")
+        XCTAssertNotEqual(requests.resolve("Right", turn: 3), bound)
+        XCTAssertNotEqual(requests.resolve(answer, turn: 4), bound)
+      }
+    }
+  }
+
   func testPriorLiteralRequiresReviewedRunningTaskAndMatchingTurn() throws {
     var requests = TaskRequests()
     let active = [row(1, .running)]
