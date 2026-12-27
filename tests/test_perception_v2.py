@@ -335,6 +335,15 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(e["event"] in {"reply", "action"} for e in self.events))
 
     async def test_idle_goal_waits_for_complete_scan_without_another_repaint(self):
+        await self.check_deferred_goal()
+
+    async def test_deferred_goal_does_not_repeat_a_negative_watch(self):
+        await self.check_deferred_goal("no")
+
+    async def test_deferred_goal_survives_a_completed_watch(self):
+        await self.check_deferred_goal("yes")
+
+    async def check_deferred_goal(self, watch_vote=None):
         self.send("control", mode="start", proactive=True, control=True)
         self.frame(1, "dialog")
         self.send("controls", window="w", seq=1, items=[dict(FIRST, modal=True)])
@@ -342,21 +351,31 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         task = self.session.tasks.create("Check the result", self.session.frame)
         task.set_subgoals(["Check the result"])
         task.status = "paused"
+        if watch_vote:
+            watch = self.session.tasks.create("Monitor a notice", self.session.frame, watch=True)
         reviewed = asyncio.Event()
+        watched = asyncio.Event()
 
-        async def vote(*args):
+        async def vote(state, questions, image):
+            if "w0" in questions:
+                self.assertNotIn("pending_goals", state)
+                watched.set()
+                return {"w0": watch_vote}
             reviewed.set()
             return {"t0_progress": "done", "t0_g1": "visible"}
 
         self.policy.ask.side_effect = vote
         self.send("controls", window="w", seq=2, items=[FIRST], partial=True)
+        if watch_vote:
+            await asyncio.wait_for(watched.wait(), 1)
+            self.assertEqual(watch.status, "finished" if watch_vote == "yes" else "watching")
         await asyncio.sleep(0.15)
-        self.policy.ask.assert_not_awaited()
+        self.assertEqual(self.policy.ask.await_count, int(bool(watch_vote)))
         self.assertEqual(task.status, "paused")
         self.send("controls", window="w", seq=2, items=[])
         await asyncio.wait_for(reviewed.wait(), 1)
         await asyncio.sleep(0.08)
-        self.policy.ask.assert_awaited_once()
+        self.assertEqual(self.policy.ask.await_count, 2 if watch_vote else 1)
         self.assertEqual(task.status, "finished")
         self.assertFalse(any(e["event"] == "action" for e in self.events))
 
