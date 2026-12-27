@@ -17,6 +17,8 @@ from pydantic import ValidationError
 
 from doppio.core.selection import select
 from doppio.domain.actions import Plan
+from doppio.domain.events import Controls
+from doppio.domain.perception import ChangeKind, ModalState, ScanStatus
 from doppio.runtime import Session
 from doppio.services.playback import play
 from protocol.compatibility import incompatible
@@ -184,6 +186,28 @@ class ProtocolScenarios(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.session.desktop.frame.controls_incomplete)
         self.session.accept(empty)
         self.assertFalse(self.session.desktop.frame.controls_incomplete)
+
+    async def test_partial_scan_cannot_dismiss_a_modal(self):
+        await self.start()
+        modal, repaint, hints, complete = CASES["modal_rescan"]
+        reader = self.session.desktop.perception
+        self.session.accept(modal)
+        before = reader.snapshot()
+        self.session.accept(repaint)
+        self.session.accept(hints)
+        self.assertEqual(reader.snapshot().scan_status, ScanStatus.PARTIAL)
+        self.assertEqual(reader.snapshot().modal_state, ModalState.UNKNOWN)
+        self.assertNotIn(ChangeKind.MODAL_DISMISSED, reader.changes_since(before).kinds)
+        self.session.accept(complete)
+        self.assertIn(ChangeKind.MODAL_DISMISSED, reader.changes_since(before).kinds)
+        for extra in (
+            dict(incomplete=True),
+            dict(seq=None),
+            dict(shortcut_scope="timeline"),
+            dict(items=modal["items"]),
+        ):
+            with self.assertRaises(ValidationError):
+                Controls.model_validate(hints | extra)
 
     async def test_native_desktop_builds_the_documented_requests(self):
         records = [record async for record in service_records(EXAMPLES)]

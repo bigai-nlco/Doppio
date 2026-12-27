@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from ..adapters.desktop import NativeDesktop
 from ..config import SERVICES, Config
 from ..core.agent import execute, plan_steps
+from ..core.attention import Attention, attend, speech_attention
 from ..core.intent import interruption, interruption_query
 from ..core.ports import Policy, Voice
 from ..core.workflows.context import Work
@@ -17,12 +18,14 @@ from ..domain.actions import Overlay
 from ..domain.context import Conversation, Frame, Settings
 from ..domain.decisions import LocalAudioError, Rejected, Uncertain
 from ..domain.intents import Interruption, Snapshot
+from ..domain.perception import SceneRevision, SceneSnapshot
 from ..domain.tasks import TaskBook
 from .intent import Candidate, IntentCache
 from .jobs import Jobs
 from .observation import ObservationPolicy
 from .playback import play
 from .tasks import Continuation, Request, Start, TaskManager
+from .tasks.monitoring import ReviewResult
 from .turns import Turns
 from .voice import VoiceInput
 
@@ -96,6 +99,8 @@ class SessionController:
         self._hold: InteractionHold | None = None
         self._output_ready = asyncio.Event()
         self._output_ready.set()
+        self._speech_start: SceneRevision | None = None
+        self._turn_attention: Attention | None = None
         self._muted = False
         self.turns = Turns(self)
         self.desktop = NativeDesktop(
@@ -118,7 +123,7 @@ class SessionController:
             self.scheduler,
             record,
             config.asr.wire == "batch",
-            self.desktop,
+            self.desktop.perception,
             self.tasks,
         )
         self.confirmation: PendingQuestion | None = None
@@ -251,6 +256,8 @@ class SessionController:
             self.turns.reference = None
         self.confirmation = None
         self._spoken_review = None
+        self._speech_start = None
+        self._turn_attention = None
         if "work" in self.jobs and not self.jobs["work"].done():
             self.record("work_cancelled", 1)
         self.task_manager.interrupt(
@@ -272,6 +279,13 @@ class SessionController:
         self.emit("invalidate", **({"takeover": takeover} if takeover else {}))
 
     def _spoken_onset(self) -> None:
+        self._begin_speech()
+        scene = self.desktop.perception.snapshot()
+        self._speech_start = (
+            scene.revision if scene and scene.frame.foreground and not self.confirmation else None
+        )
+
+    def _begin_speech(self) -> None:
         # The writer is blocked on one exact receipt. A fresh utterance can
         # answer it without revoking that request or starting another planner.
         if self.confirmation and self.listening and self._waiting(self.confirmation.id):
@@ -643,9 +657,7 @@ class SessionController:
                 self.state.delegation = ""
                 self.state.destination = ""
                 self.state.task_window = None
-                self.desktop.controls.clear()
-                self.desktop.shortcut_scope = None
-                self.desktop.service = None
+                self.desktop.retire_controls()
                 self.revoke(takeover=msg.serial)
                 if self.state.marks:
                     self.overlay(Overlay(op="overlay", clear=True))
@@ -666,7 +678,7 @@ class SessionController:
                 self.overlay(Overlay(op="overlay", clear=True))
             case events.Observation():
                 prior = self.frame
-                windows = self.desktop.windows
+                windows = self.desktop.windows if self._hold else ()
                 self.desktop.observe(msg)
                 if self._hold and self.desktop.windows != windows:
                     self._hold.workspace_changed = True
@@ -772,7 +784,17 @@ class SessionController:
             self.microphone.supersede()
             if self.desktop.awaiting_evidence:
                 self.state.interrupt(self.turn, awaiting_evidence=True)
+        reader = self.desktop.perception
+        attention = speech_attention(reader, self._speech_start) if source == "speech" else None
         self.revoke(submission=request)
+        # A synchronous commit may rebind category hints only, never input evidence.
+        if attention:
+            scene = reader.snapshot()
+            attention = (
+                replace(attention, revision=scene.revision)
+                if scene and scene.revision.environment == attention.revision.environment
+                else None
+            )
         self.last_activity = time.monotonic()
         if len(text) > 5000:
             self.emit("error", message="Instruction too long")
@@ -796,6 +818,7 @@ class SessionController:
             # This event is private to the current client. Never write it to metrics.
             self.emit("utterance", text=text)
         self.emit("status", message="Thinking…")
+        self._turn_attention = attention
         self.scheduler.start("work", self.run(text, source))
 
     def heard(self, event: str, text: str) -> None:
@@ -821,6 +844,9 @@ class SessionController:
         self.check_current()
         request = self._request(text, source)
         work = self._work()
+        if self._turn_attention:
+            work = replace(work, attention=self._turn_attention)
+            self._turn_attention = None
         try:
             prepared = self.task_manager.prepare(work, request)
             if prepared:
@@ -998,14 +1024,58 @@ class SessionController:
         self.emit("pause", message="Session time limit reached")
         self.shutdown()
 
+    async def _guide(self, before: SceneSnapshot | None, current: SceneSnapshot) -> None:
+        try:
+            attention = await attend(self.desktop.perception, before, current)
+        except Rejected:
+            return
+        self.check_current()
+        self._turn_attention = attention
+        await self.run("Offer guidance only if useful.", "proactive")
+
     async def observe(self) -> None:
         policy = ObservationPolicy(self.cfg.runtime.proactive_seconds)
         watch_serial = 0
+        tick = min(0.15, policy.interval / 2)
+        scene = self.desktop.perception
+        previous: SceneSnapshot | None = None
+        last_review: tuple[asyncio.Task[ReviewResult], object] | None = None
         while True:
-            await asyncio.sleep(min(0.15, policy.interval / 2))
+            await asyncio.sleep(tick)
+            if previous and (
+                previous.revision.generation is not scene.generation
+                or not self.frame
+                or self.frame.surface_seq > previous.frame.seq
+            ):
+                previous = None
+            if last_review is not None and last_review[0].done():
+                review_task, review_generation = last_review
+                if (
+                    not review_task.cancelled()
+                    and review_task.exception() is None
+                    and review_task.result() is ReviewResult.STALE
+                ):
+                    policy.retry_generation = review_generation
+                last_review = None
             if watch_serial != self.tasks.watch_serial:
                 watch_serial = self.tasks.watch_serial
+                last_review = None
                 policy.last = None
+                policy.retry_generation = None
+            if policy.retry_current(self.frame, scene.generation):
+                # A stale read gets one quiet, rate-limited retry. Foreground
+                # commands own their own jobs and can revoke this wait.
+                try:
+                    await scene.wait_until_stable(
+                        quiet=min(0.55, policy.interval),
+                        deadline=asyncio.get_running_loop().time() + tick,
+                    )
+                except (TimeoutError, Rejected):
+                    continue
+                if watch_serial != self.tasks.watch_serial or not policy.retry_current(
+                    self.frame, scene.generation
+                ):
+                    continue
             busy = (
                 "work" in self.jobs
                 or "tts" in self.jobs
@@ -1019,10 +1089,18 @@ class SessionController:
                 and self.frame.foreground
                 and policy.due(self.frame, time.monotonic(), self.last_activity, busy)
             ):
+                current = scene.snapshot()
+                assert current is not None
                 review = self.task_manager.background(self._work(), self.epoch, self.frame)
-                self.scheduler.start(
-                    "work", review or self.run("Offer guidance only if useful.", "proactive")
-                )
+                if review is not None:
+                    task = self.scheduler.start("work", review)
+                    if not policy.rechecking:
+                        last_review = task, scene.generation
+                elif not policy.rechecking:
+                    self.scheduler.start("work", self._guide(previous, current))
+                previous = current
+                # Only the policy's latest comparison view survives this tick.
+                del current
 
     async def close(self) -> None:
         if self._closed:

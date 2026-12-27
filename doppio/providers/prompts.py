@@ -312,6 +312,13 @@ Do not propose operations, give advice, or infer success in the app."""
 
 def instructions(mode, state):
     parts = [COMMON]
+    if state.get("scene_attention"):
+        parts.append(
+            "scene_attention describes changes observed locally. Check the entire current view. "
+            "A region only suggests where to look. Never use it as an input coordinate, "
+            "authorization or proof of success. If the view changed during speech, resolve "
+            "references against current evidence and ask if the user's target is ambiguous."
+        )
     if state.get("consecutive_waits"):
         parts.append(
             "Several observations have already passed without a new action. Wait again only "
@@ -460,7 +467,12 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
             "Skip visible and retained results. Each settled transition gets an independent "
             "check. Only if a new observation is needed, request another check "
             "with check_phase=true, a silent wait and more=true. Only finish when the whole goal "
-            "can be independently verified. A previously visible stage can have changed."
+            "can be independently verified. A previously visible stage can have changed. "
+            "For phases, task_plan.next is the one-based index of the next unverified result. "
+            "Use the current image for navigation. A retained result is already verified across "
+            "views. Do not navigate back to recheck it. If the active panel already displays the "
+            "next target, address that target directly. Omit phases, subgoals, ordered and constraints "
+            "once task_plan exists."
         )
     if state.get("subgoals"):
         parts.append(

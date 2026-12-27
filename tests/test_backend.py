@@ -899,7 +899,12 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.send("takeover", serial=1)
         self.send("frame", app="a", window="scope", seq=2, image="manual")
-        self.session.desktop.modal_active = True
+        self.send(
+            "controls",
+            window="scope",
+            seq=self.session.frame.seq,
+            items=[{"id": "c" * 16, "role": "AXButton", "label": "Dismiss", "modal": True}],
+        )
         self.policy.ask.return_value = {"progress": "done"}
         self.send("say", text="/resume 1")
         await self.settle()
@@ -920,7 +925,12 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.session.tasks.interrupted.handoff)
 
         async def modal(*args):
-            self.session.desktop.modal_active = True
+            self.send(
+                "controls",
+                window="scope",
+                seq=self.session.frame.seq,
+                items=[{"id": "c" * 16, "role": "AXButton", "label": "Dismiss", "modal": True}],
+            )
             return {"progress": "done"}
 
         self.policy.ask.side_effect = modal
@@ -1627,6 +1637,25 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.output("action"))
         self.assertEqual(item.status, "paused")
 
+    async def test_resume_cannot_finish_from_a_scan_that_failed_and_recovered(self):
+        self.send("controls", window="scope", seq=1, items=[])
+        item = self.session.tasks.begin("Inspect the chart", self.session.frame)
+
+        async def recover_scan(*args, **kwargs):
+            self.send("controls", window="scope", seq=1, items=[], incomplete=True)
+            self.send("frame", app="a", window="scope", seq=2, image="")
+            self.send("controls", window="scope", seq=2, items=[])
+            return Plan(alternatives=[{"op": "done"}], say="Reviewed")
+
+        self.policy.reason.side_effect = recover_scan
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.reason.assert_awaited_once()
+        self.assertTrue(self.session.desktop.perception.snapshot().controls_complete)
+        self.assertEqual(item.status, "paused")
+        self.assertIsNone(item.completion)
+        self.assertFalse(self.output("action") or self.output("reply"))
+
     async def test_resume_rechecks_the_view_after_the_speech_fence(self):
         async def repaint():
             self.send("frame", app="a", window="scope", seq=2, image="other")
@@ -1639,6 +1668,25 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.frame.seq, 3)
         self.assertFalse(self.output("action"))
         self.assertEqual(item.status, "paused")
+
+    async def test_resume_rejects_changed_controls_during_speech_wait_on_identical_pixels(self):
+        self.send("controls", window="scope", seq=1, items=[])
+        item = self.session.tasks.begin("Inspect the chart", self.session.frame)
+
+        async def controls_changed():
+            self.send(
+                "controls",
+                window="scope",
+                seq=1,
+                items=[{"id": "b" * 16, "label": "Chart", "role": "AXButton"}],
+            )
+
+        self.session.desktop.before_input = controls_changed
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertTrue(self.session.desktop.controls)
+        self.assertEqual(item.status, "paused")
+        self.assertFalse(self.output("action"))
 
     async def test_resume_uncertain_reply_keeps_question_and_never_acts(self):
         self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which month?")
@@ -1714,7 +1762,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         frame = self.session.frame
         item = self.session.tasks.create("Download finished", frame, watch=True)
         self.policy.ask.return_value = {"w0": "yes"}
-        with patch("doppio.core.workflows.observation.time") as clock:
+        with patch("doppio.core.evidence.time") as clock:
             clock.monotonic.side_effect = [frame.received, frame.received + 13]
             await self.session.scheduler.start(
                 "work", review_pending(self.session._work(), self.session.tasks, frame, [])

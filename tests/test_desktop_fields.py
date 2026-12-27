@@ -609,8 +609,9 @@ class FieldContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_service_labels_are_scoped_to_the_image(self):
         desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
-        desktop.frame = Frame(3, "w", "com.google.Chrome", "view", 0)
-        desktop.image_seq = 3
+        desktop.observe(
+            Observation(event="frame", epoch=1, seq=3, window="w", app="com.google.Chrome", image="view")
+        )
         msg = Controls(event="controls", epoch=1, seq=2, window="w", service="gmail", items=[BUTTON])
         desktop.labels(msg)
         self.assertIsNone(desktop.service)

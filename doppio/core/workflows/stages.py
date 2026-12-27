@@ -2,6 +2,7 @@
 
 from ...domain.decisions import Rejected, question
 from ...domain.tasks import Task, surface
+from ..evidence import reviewable
 from .context import Work
 from .observation import Observation
 
@@ -17,8 +18,7 @@ async def review_phases(work: Work, task: Task) -> str:
         or not task.target
         or task.target != surface(frame)
         or task.verification_blocked
-        or frame.controls_incomplete
-        or desktop.modal_active
+        or not reviewable(desktop, frame)
     ):
         plan.checked = None
         return "unknown"
@@ -65,8 +65,7 @@ async def review_phases(work: Work, task: Task) -> str:
         or task.spec.version != version
         or task.verification_blocked
         or not binding.current(desktop)
-        or desktop.frame.controls_incomplete
-        or desktop.modal_active
+        or not reviewable(desktop, desktop.frame)
     ):
         raise Rejected("View changed during stage review. Inspect and resume.")
     answers = work.history.validate(task, answers, state["phases"], bool(panel))

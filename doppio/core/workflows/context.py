@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from ...domain.context import Conversation, Settings
 from ...domain.tasks import Task
+from ..attention import Attention
 from ..ports import Desktop, Policy, Presenter
 from .evidence import ReviewHistory
 
@@ -22,3 +23,4 @@ class Work:
     task: Task | None = None
     history: ReviewHistory = field(default_factory=ReviewHistory, repr=False, compare=False)
     visibility: str = ""
+    attention: Attention | None = field(default=None, repr=False, compare=False)

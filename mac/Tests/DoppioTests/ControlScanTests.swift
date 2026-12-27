@@ -136,6 +136,7 @@ final class ControlScanTests: XCTestCase {
     let msg = try XCTUnwrap(scan.message(epoch: 1, from: start, through: frame(4, 10.1, 1)))
     XCTAssertEqual(msg["seq"] as? Int, 4)
     XCTAssertEqual(msg["incomplete"] as? Bool, true)
+    XCTAssertNil(msg["partial"])
     XCTAssertEqual((msg["items"] as? [Message])?.count, 0)
     XCTAssertNil(msg["shortcut_scope"])
     XCTAssertNil(msg["service"])
@@ -157,13 +158,29 @@ final class ControlScanTests: XCTestCase {
     XCTAssertNil(gate.timeline(for: snap))
   }
 
+  func testNativeNamesAcrossRepaintArePartialInForegroundAndBackground() throws {
+    let scan = ControlScan(
+      items: [["role": "AXButton", "label": "Next", "id": "0123456789abcdef"]], page: nil)
+    for front in [true, false] {
+      let start = frame(1, 1, 1, app: "test", foreground: front)
+      let end = frame(2, 1.1, 2, app: "test", foreground: front)
+      let message = try XCTUnwrap(scan.message(epoch: 1, from: start, through: end))
+      XCTAssertEqual(message["partial"] as? Bool, true)
+      XCTAssertNil(message["incomplete"])
+      XCTAssertNil(message["shortcut_scope"])
+      XCTAssertEqual((message["items"] as? [Message])?.count, 1)
+    }
+  }
+
   func testAnimatedPageOnlyExposesNavigationIdsFromSameDocument() throws {
     let start = frame(3, 10, 1)
     let scan = sample()
     let stable = try XCTUnwrap(scan.message(epoch: 1, from: start, through: frame(5, 10.1, 1)))
+    XCTAssertNil(stable["partial"])
     XCTAssertEqual(stable["service"] as? String, "other")
     XCTAssertEqual((stable["items"] as? [Message])?.count, 5)
     let next = try XCTUnwrap(scan.message(epoch: 1, from: start, through: frame(7, 10.2, 2)))
+    XCTAssertEqual(next["partial"] as? Bool, true)
     XCTAssertEqual(next["seq"] as? Int, 7)
     XCTAssertNil(next["service"])
     XCTAssertNil(next["editor"])
@@ -235,6 +252,7 @@ final class ControlScanTests: XCTestCase {
     let verified: Set<String> = ["form", "send", "field"]
     let scan = ControlScan(items: items, page: inbox, inboxNavigation: verified)
     let message = try XCTUnwrap(resample(scan))
+    XCTAssertEqual(message["partial"] as? Bool, true)
     XCTAssertEqual(message["service"] as? String, "gmail")
     XCTAssertEqual(message["editor"] as? Bool, false)
     XCTAssertEqual((message["items"] as? [Message])?.compactMap { $0["id"] as? String }, ["form"])
@@ -245,6 +263,7 @@ final class ControlScanTests: XCTestCase {
     XCTAssertNil(resample(ControlScan(items: items, page: editor, inboxNavigation: verified)))
     let changed = ControlScan(items: items, page: editor)
     let observation = try XCTUnwrap(resample(changed))
+    XCTAssertEqual(observation["partial"] as? Bool, true)
     XCTAssertEqual(observation["editor"] as? Bool, true)
     XCTAssertEqual(observation["service"] as? String, "gmail")
     XCTAssertEqual((observation["items"] as? [Message])?.count, 0)
