@@ -58,7 +58,7 @@ from .workflows.captions import acknowledge_edit, apply_change
 from .workflows.checklist import check_plan, may_propose_subgoals, review_checklist
 from .workflows.context import Work
 from .workflows.delegation import anchors, current_board, delegate, manual_move
-from .workflows.direct_edits import direct_edit, remember_insertion, revision_for
+from .workflows.direct_edits import direct_edit, exact_edit_receipt, remember_insertion, revision_for
 from .workflows.editing import (
     SelectionView,
     editor_review_frame,
@@ -1757,6 +1757,17 @@ async def plan_steps(
                     work.desktop.metric("goal_native_readback", 1)
                     work.desktop.metric("goal_done", 1)
                     await _confirm_text(work, frame, action.op)
+                    return
+                if (
+                    work.task
+                    and quick is plan
+                    and not plan.more
+                    and not (work.task.checklist or work.task.plan)
+                    and isinstance(action, (Fill, Insert, Revise))
+                    and exact_edit_receipt(action, info)
+                ):
+                    work.task.proof = "readback"
+                    work.desktop.metric("goal_native_readback", 1)
                     return
                 if action.op in {"send", "send_visible"}:
                     return

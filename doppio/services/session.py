@@ -687,7 +687,11 @@ class SessionController:
             raise
 
     async def _continue(self, plan: Continuation, source: str, *, explicit_resume: bool = False) -> None:
-        self._publish_tasks(resumed=plan.task.id if explicit_resume and not plan.task.bookmark else None)
+        self._publish_tasks(
+            resumed=plan.task.id
+            if (explicit_resume or plan.automatic) and not plan.task.bookmark
+            else None
+        )
         await plan_steps(
             replace(self._work(), task=plan.task),
             plan.text,

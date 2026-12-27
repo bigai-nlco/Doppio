@@ -96,7 +96,11 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
 
     async def test_wrong_spoken_task_id_does_not_hold_an_unrelated_goal(self):
         item = self.paused("Select East")
-        await self.speak("Change task 9 to West", {"intent": "revise_task"}, {"task_number": "t1"})
+        await self.speak(
+            "Change task 9 to West",
+            {"intent": "revise_task"},
+            {"task_number": "t1", "numeric_reference": "n0"},
+        )
         self.assertFalse(item.revision_pending)
         self.assertFalse(item.changes)
         self.assertFalse(self.output("action"))
@@ -397,7 +401,9 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         second = self.paused("Second request")
         self.book.interrupted = first
         await self.speak(
-            "Revise task 2 to include the footer", {"intent": "revise_task"}, {"task_number": "t2"}
+            "Revise task 2 to include the footer",
+            {"intent": "revise_task"},
+            {"task_number": "t2", "numeric_reference": "n0"},
         )
         self.assertEqual(first.revision, "")
         self.assertEqual(second.revision, "")
@@ -461,13 +467,61 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertIn("number", self.output("reply")[-1]["text"])
         self.models.reason.assert_not_awaited()
 
+    async def test_amendment_reference_is_distinct_from_numeric_content(self):
+        item = self.paused("Read the report")
+        await self.speak(
+            "Change task 1 to use the 2024 figures",
+            {"intent": "revise_task"},
+            {"task_number": "t1", "numeric_reference": "n0"},
+        )
+        self.assertEqual(item.revision, "Change task 1 to use the 2024 figures")
+        await self.speak(
+            "For task one also include 2025",
+            {"intent": "supplement_task"},
+            {"task_number": "t1", "numeric_reference": "words"},
+        )
+        self.assertEqual(item.supplements, ["For task one also include 2025"])
+        self.assertFalse(self.output("action"))
+
+    async def test_disputed_number_in_amendment_cannot_change_another_goal(self):
+        item = self.paused("Read the report")
+        for span in ("n0", "unclear", "none", None):
+            await self.speak(
+                "Change task 9 to use 1 chart",
+                {"intent": "revise_task"},
+                {"task_number": "t1", "numeric_reference": span},
+            )
+            self.assertFalse(item.changes)
+
+    async def test_automatic_return_identifies_parent_before_literal_selection(self):
+        self.session.task_updates = True
+        parent = self.book.begin("Underline Orbit", self.session.frame)
+        self.book.automatic = True
+        self.models.ask.return_value = {"intent": "command", "progress": "remaining"}
+        self.models.reason.side_effect = [
+            Plan(alternatives=[{"op": "done"}], say="Hello"),
+            plan("select_text", text="Orbit"),
+        ]
+        self.send("say", text="/new Say hello")
+        await self.settle()
+        self.send("frame", app="source", window="A", seq=2, image="fresh")
+        await self.settle()
+        (action,) = self.output("action")
+        self.assertEqual(action["action"]["text"], "Orbit")
+        self.assertEqual(
+            [e["resumed"] for e in self.events[: self.events.index(action)] if "resumed" in e],
+            [parent.id],
+        )
+
     async def test_number_in_a_supplement_is_not_an_implicit_task_switch(self):
         item = self.paused("Read the report")
         self.paused("Second task")
         self.book.interrupted = item
         self.models.reason.return_value = plan()
         await self.speak(
-            "Use the 2024 figures", {"intent": "supplement_task"}, {"task_number": "content"}
+            "Use the 2024 figures",
+            {"intent": "supplement_task"},
+            {"task_number": "content", "numeric_reference": "none"},
         )
         self.assertEqual(item.supplements, ["Use the 2024 figures"])
         self.assertFalse(self.book.records[2].resumed)

@@ -256,10 +256,32 @@ final class ExactTextTests: XCTestCase {
       try ExactText.unique("Orbit", visible: "Orbit", start: Int.max, total: Int.max))
   }
 
-  private func row(_ id: Int, _ status: TaskRow.Status) -> TaskRow {
+  private func row(_ id: Int, _ status: TaskRow.Status, parent: Int? = nil) -> TaskRow {
     TaskRow(
       id: id, title: "Screen label", status: status, steps: 0, proposals: 0, receipt: .none,
-      parent: nil, bookmark: nil, handoff: false, resumable: status == .paused, progress: [])
+      parent: parent, bookmark: nil, handoff: false, resumable: status == .paused, progress: [])
+  }
+
+  func testAutomaticReturnRestoresTheParentAndCannotBorrowTheChildLiteral() throws {
+    let parent = [row(1, .running)]
+    let paused = [row(1, .paused)]
+    let child = [row(2, .running, parent: 1)] + paused
+    let returned = [row(2, .finished, parent: 1)] + parent
+    let command = "/new Say hello"
+    var requests = TaskRequests()
+    requests.update(parent, previous: [], turn: 1, submitted: "Underline Orbit")
+    requests.update(paused, previous: parent, turn: 2, submitted: command)
+    requests.update(child, previous: paused, turn: 2, submitted: command)
+    var unrelated = requests
+    requests.update(returned, previous: child, turn: 2, submitted: command, resumedID: 1)
+    requests.update(returned, previous: returned, turn: 2, submitted: command)
+    let bound = requests.resolve(command, turn: 2)
+    XCTAssertEqual(bound, "Underline Orbit")
+    let data: Message = ["op": "select_text", "text": "Orbit", "then": styleData]
+    XCTAssertEqual(try ExactText.literal(data, request: bound), "Orbit")
+    XCTAssertNotEqual(requests.resolve(command, turn: 3), bound)
+    unrelated.update(parent, previous: child, turn: 2, submitted: command, resumedID: 1)
+    XCTAssertNotEqual(unrelated.resolve(command, turn: 2), bound)
   }
 
   func testPauseOrInsertionDuringRoutingRetainsOnlyTheOriginalInstruction() throws {
