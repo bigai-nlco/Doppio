@@ -280,6 +280,23 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertEqual(defaults.data(forKey: "taskNotes.v1"), Data([0]))
   }
 
+  func testClarifiedStartBindsOnlyTheRetainedClause() throws {
+    let cases = try fixtures("scenarios")
+    let message = try XCTUnwrap(cases["started_task"] as? Message)
+    let active = try XCTUnwrap(TaskRow.decode(message))
+    let span = try XCTUnwrap(TaskSpan(message["started"]))
+    XCTAssertEqual(ServiceEvent(record: message), .tasks)
+    var invalid = message
+    invalid["resumed"] = 1
+    XCTAssertNil(ServiceEvent(record: invalid))
+    for retain in [true, false] {
+      var requests = TaskRequests()
+      requests.update([], previous: [], turn: 2, submitted: "Underline Summary too", clarifying: retain)
+      requests.update(active, previous: [], turn: 3, submitted: "#1", started: span)
+      XCTAssertEqual(requests.resolve("#1", turn: 3), retain ? "Underline Summary" : "")
+    }
+  }
+
   func testClarificationSelectsTheOriginalLocalCorrection() throws {
     let cases = try fixtures("scenarios")
     let message = try XCTUnwrap(cases["clarified_task"] as? Message)

@@ -32,7 +32,7 @@ struct TaskRequests {
   mutating func update(
     _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil,
     resumedID: Int? = nil, queuedSpan: TaskSpan? = nil,
-    amendment: TaskSpan? = nil, clarifying: Bool = false
+    started: TaskSpan? = nil, amendment: TaskSpan? = nil, clarifying: Bool = false
   ) {
     let previousRouting = routing
     routing = nil
@@ -87,6 +87,19 @@ struct TaskRequests {
     let command = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
       .split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
     let added = rows.filter { row in !previous.contains { $0.id == row.id } }
+    if let span = started {
+      // A missing or invalid original submission must not fall back to the answer.
+      resumed = (span.id, turn, submitted)
+      instructions[span.id] = nil
+      priorInstructions[span.id] = nil
+      guard added.count == 1, let row = added.first, row.id == span.id,
+        row.liveRequest, row.status == .running, !submitted.hasPrefix("/"),
+        let text = clause(span, turn: turn, submitted: submitted),
+        let first = text.split(whereSeparator: { $0.isWhitespace }).first, !first.hasPrefix("/")
+      else { return }
+      instructions[row.id] = text
+      return
+    }
     if let span = queuedSpan {
       guard added.count == 1, let row = added.first, row.id == span.id,
         row.liveRequest, row.status == .paused, !submitted.hasPrefix("/"),
@@ -1319,7 +1332,8 @@ struct TaskRequests {
           rows, previous: taskRows, turn: turn,
           submitted: request?.epoch == epoch && request?.turn == turn ? request?.text : nil,
           revised: msg["revised"] as? Int, resumedID: msg["resumed"] as? Int,
-          queuedSpan: TaskSpan(msg["queued"]), amendment: TaskSpan(msg["amendment"]),
+          queuedSpan: TaskSpan(msg["queued"]), started: TaskSpan(msg["started"]),
+          amendment: TaskSpan(msg["amendment"]),
           clarifying: msg["clarifying"] as? Bool == true)
         taskRows = rows
         automaticReturn = msg["automatic"] as? Bool ?? false

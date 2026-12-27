@@ -170,13 +170,23 @@ enum ServiceEvent: String, CaseIterable {
       if let flag = record["clarifying"] {
         guard Self.flag(flag) else { return nil }
         if flag as? Bool == true,
-          ["revised", "queued", "resumed"].contains(where: {
+          ["revised", "queued", "resumed", "started"].contains(where: {
             record[$0] != nil && !(record[$0] is NSNull)
           })
         { return nil }
       }
       if let value = record["amendment"], !(value is NSNull) {
         guard let span = TaskSpan(value), span.turn <= turn, span.id == record["revised"] as? Int
+        else { return nil }
+      }
+      if let value = record["started"], !(value is NSNull) {
+        guard let span = TaskSpan(value), span.turn <= turn,
+          record["revised"] == nil || record["revised"] is NSNull,
+          record["resumed"] == nil || record["resumed"] is NSNull,
+          record["queued"] == nil || record["queued"] is NSNull,
+          rows.filter({ $0.id == span.id }).count == 1,
+          rows.filter({ $0.status == .running }).count == 1,
+          rows.contains(where: { $0.id == span.id && $0.liveRequest && $0.status == .running })
         else { return nil }
       }
       if let value = record["queued"], !(value is NSNull) {
