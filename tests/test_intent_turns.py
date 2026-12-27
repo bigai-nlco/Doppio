@@ -818,6 +818,61 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.s.desktop.awaiting_evidence)
         self.assertEqual(len([e for e in self.events if e["event"] == "action"]), 1)
 
+    async def test_bound_prohibition_blocks_resume_until_group_is_resolved(self):
+        item = self.paused("Format the report")
+        await self.say(
+            dict(kind="update_constraint", text="Do not format #1. ", reference="number", mention="#1"),
+            dict(kind="create_task", text="Draft a summary"),
+        )
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.snapshot()["resumable"])
+        self.send("say", text="#2")
+        await self.settle()
+        self.assertFalse(item.revision_pending)
+        self.assertEqual(item.changes, [("constraint", "Do not format #1. ")])
+        self.policy.reason.assert_not_awaited()
+
+    async def test_failed_sibling_preflight_holds_only_the_bound_correction(self):
+        item = self.paused("Select East")
+        other = self.paused("Review the map")
+        other.target = ("editor", "other", None)
+        await self.say(
+            dict(kind="revise_task", text="Use West for #1. ", reference="number", mention="#1"),
+            dict(kind="resume_task", text="Resume #2", reference="number", mention="#2"),
+            error=True,
+        )
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.revision)
+        self.assertFalse(other.revision_pending)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.reason.assert_not_awaited()
+
+    async def test_clarified_start_uses_the_original_clause(self):
+        self.s.task_updates = True
+        text = "Underline Summary too"
+        await self.say(dict(kind="create_task", text=text))
+        origin = self.s.turn
+        self.send("say", text="#1")
+        await self.settle()
+        start = next(e["started"] for e in self.events if "started" in e)
+        self.assertEqual(start, dict(turn=origin, id=1, start=0, end=len(text)))
+        self.policy.reason.assert_awaited_once()
+
+    async def test_resumed_child_offers_parent_after_a_trailing_queue(self):
+        parent = self.paused("Parent")
+        child = self.paused("Child")
+        child.parent = parent.id
+        self.send("frame", app="editor", window="one", image="fresh", seq=2)
+        await self.say(
+            dict(kind="resume_task", text="Resume #2, ", reference="number", mention="#2"),
+            dict(kind="create_task", schedule="queue", text="then queue lunch"),
+        )
+        self.assertEqual(child.status, "finished")
+        self.assertTrue(self.s.tasks.records[3].queued)
+        self.assertEqual(self.s.tasks.offered, parent.id)
+        self.assertIn("/resume 1", self.replies()[-1])
+
     async def unresolved_group(self):
         self.s.task_updates = True
         item = self.paused("Select East")

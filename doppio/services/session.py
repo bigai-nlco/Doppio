@@ -169,6 +169,7 @@ class SessionController:
         revised: int | None = None,
         resumed: int | None = None,
         queued: dict[str, int] | None = None,
+        started: dict[str, int] | None = None,
         amendment: dict[str, int] | None = None,
         clarifying: bool = False,
     ) -> None:
@@ -181,6 +182,7 @@ class SessionController:
                 **({"revised": revised} if revised is not None else {}),
                 **({"resumed": resumed} if resumed is not None else {}),
                 **({"queued": queued} if queued is not None else {}),
+                **({"started": started} if started is not None else {}),
                 **({"amendment": amendment} if amendment is not None else {}),
                 **({"clarifying": True} if clarifying else {}),
             )

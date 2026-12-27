@@ -136,6 +136,25 @@ class ProtocolContract(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 adapter.validate_python(message | change)
 
+    def test_start_binds_only_a_single_new_running_task(self):
+        message = CASES["started_task"]
+        adapter = ADAPTERS["service"]
+        adapter.validate_python(message)
+        (row,) = message["items"]
+        for change in (
+            {"clarifying": True},
+            {"started": message["started"] | {"turn": 4}},
+            {"started": message["started"] | {"start": 17}},
+            {"started": message["started"] | {"id": 2}},
+            {"resumed": 1},
+            {"revised": 1},
+            {"items": [row | {"status": "paused"}]},
+            {"items": [row, row | {"status": "paused"}]},
+            {"items": [row, row | {"id": 2}]},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                adapter.validate_python(message | change)
+
     def test_resume_identifies_one_running_task(self):
         message = CASES["resumed_task"]
         adapter = ADAPTERS["service"]

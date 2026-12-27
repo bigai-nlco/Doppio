@@ -274,7 +274,7 @@ class Turns:
         s = self.owner
         held = set(turn.held_revisions)
         for entry in turn.intents:
-            if entry.intent.kind != "revise_task" or not entry.target:
+            if entry.intent.kind not in {"revise_task", "update_constraint"} or not entry.target:
                 continue
             item = s.tasks.records.get(entry.target)
             if (
@@ -314,7 +314,15 @@ class Turns:
             s.reply(question, spoken=False)
             s.emit("question")
             return
-        batch = s.task_manager.admit_turn(work, turn)
+        try:
+            batch = s.task_manager.admit_turn(work, turn)
+        except Rejected:
+            # Admission validates a copy. A rejected sibling must not discard a
+            # verified restriction and leave the original goal executable.
+            s.check_current()
+            self._hold_bound_revisions(turn)
+            s._publish_tasks()
+            raise
         if not self.pending:
             self.reference = None
         # A request to suppress this turn also covers replies before a trailing mute clause.
@@ -361,7 +369,10 @@ class Turns:
                     self.remember(target=batch.previous)
             elif isinstance(decision, Start):
                 item = decision.task
-                s._publish_tasks()
+                started = None
+                if origin != s.turn or len(turn.intents) > 1:
+                    started = {"id": item.id, "turn": origin, "start": start, "end": end}
+                s._publish_tasks(started=started)
                 if op.ask_first:
                     # No planner, desktop shortcut or permission can be attached to a question.
                     s.state.ask(op.text, op.ask_first, None)
@@ -387,6 +398,8 @@ class Turns:
                     break
                 if not await self.completed(work, item, n, turn):
                     break
+                if item.status == "finished":
+                    return_to = s.tasks.parent_of(item)
             elif k == "set_mode":
                 self.mode(op.mode)
             elif k in READ:

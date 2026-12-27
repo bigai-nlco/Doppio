@@ -2841,6 +2841,17 @@
           "default": null,
           "title": "Revised"
         },
+        "started": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskSpan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "turn": {
           "maximum": 9223372036854775807,
           "minimum": 0,

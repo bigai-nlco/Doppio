@@ -136,6 +136,7 @@ class TaskSpan(Strict):
 
 
 class TaskSnapshot(Envelope):
+    started: TaskSpan | None = None
     queued: TaskSpan | None = None
     amendment: TaskSpan | None = None
     clarifying: bool = False
@@ -147,9 +148,9 @@ class TaskSnapshot(Envelope):
 
     @model_validator(mode="after")
     def check_task_bindings(self):
-        if self.clarifying and any((self.revised, self.queued, self.resumed)):
+        if self.clarifying and any((self.revised, self.queued, self.resumed, self.started)):
             raise ValueError("A clarification cannot apply a task binding")
-        for clause in (self.amendment, self.queued):
+        for clause in (self.amendment, self.queued, self.started):
             if clause and (clause.turn > self.turn or clause.start >= clause.end):
                 raise ValueError("Invalid source range for task binding")
         if self.amendment and self.amendment.id != self.revised:
@@ -171,15 +172,20 @@ class TaskSnapshot(Envelope):
                 or rows[0].progress
             ):
                 raise ValueError("A queued span requires a newly paused task")
-        if self.resumed is not None:
+        if self.started and (
+            self.queued or self.resumed or sum(row.id == self.started.id for row in self.items) != 1
+        ):
+            raise ValueError("A started span requires a unique task and no other binding")
+        active = self.started.id if self.started else self.resumed
+        if active is not None:
             running = [row for row in self.items if row.status == "running"]
             if (
                 self.revised is not None
                 or len(running) != 1
                 or running[0].bookmark
-                or running[0].id != self.resumed
+                or running[0].id != active
             ):
-                raise ValueError("Resume requires one matching live running task")
+                raise ValueError("Start or resume requires one matching live running task")
         if self.revised is not None and not any(
             row.id == self.revised
             and not row.bookmark
