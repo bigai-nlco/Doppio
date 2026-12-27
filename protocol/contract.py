@@ -205,6 +205,7 @@ class BoundRequest(Envelope):
 class Proposal(BoundRequest):
     event: Literal["action"]
     action: DesktopAction
+    literal_task: int | None = Field(default=None, gt=0, le=2**63 - 1)
     routine: bool = False
     approval: a.Approval | None = None
 
@@ -222,6 +223,8 @@ class Proposal(BoundRequest):
 
     @model_validator(mode="after")
     def verified_scope(self):
+        if self.literal_task is not None and self.action.op != "select_text":
+            raise ValueError("Only a selection can reference a task literal")
         if self.approval and (self.routine or self.action.op not in a.APPROVAL_OPS):
             raise ValueError("Invalid approval scope")
         return self

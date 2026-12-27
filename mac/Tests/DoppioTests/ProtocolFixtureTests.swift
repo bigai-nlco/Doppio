@@ -310,6 +310,16 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertNil(ServiceEvent(record: bad))
   }
 
+  func testEarlierLiteralReferenceIsScopedToSelectText() throws {
+    var message = try XCTUnwrap(fixtures("scenarios")["retained_literal"] as? Message)
+    XCTAssertEqual(ServiceEvent(record: message), .action)
+    message["literal_task"] = true
+    XCTAssertNil(ServiceEvent(record: message))
+    message["literal_task"] = 1
+    message["action"] = ["op": "key", "key": "a"]
+    XCTAssertNil(ServiceEvent(record: message))
+  }
+
   func testRevisionBindsOnlyTheCommittedInstructionToItsLiveTask() throws {
     let message = try XCTUnwrap(fixtures("scenarios")["revised_task"] as? Message)
     XCTAssertEqual(ServiceEvent(record: message), .tasks)

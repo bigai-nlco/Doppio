@@ -163,6 +163,18 @@ class SessionController:
             self.task_manager.record_proposal(
                 fields["id"], fields["action"], bool(fields.get("approval"))
             )
+            action = fields["action"]
+            task = self.tasks.current
+            if (
+                self.task_updates
+                and task
+                and task.resumed
+                and not task.bookmark
+                and action["op"] == "select_text"
+                and task.revision
+                and action["text"] not in task.revision
+            ):
+                fields["literal_task"] = task.id
         if event == "pcm" and self.confirmation:
             fields["confirmation"] = self.confirmation.id
         if event in {"listening", "question", "reply"}:

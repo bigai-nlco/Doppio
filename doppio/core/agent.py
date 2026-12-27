@@ -48,6 +48,7 @@ from ..domain.decisions import (
     UnverifiedPointer,
     UnverifiedReaction,
     ViewNotPosted,
+    question,
 )
 from ..domain.tasks import surface as task_surface
 from .candidates import OperationTable, range_editor
@@ -606,6 +607,36 @@ async def _confirm_text(work: Work, frame: Frame, operation: str) -> None:
     task.proof = "readback"
 
 
+async def retained_literal(work: Work, literal: str, frame: Frame) -> bool:
+    """An older verbatim target needs independent confirmation that it still applies."""
+    task = work.task
+    if not task or task.bookmark or not task.resumed:
+        return False
+    spec = task.spec
+    revisions = [v for k, v in spec.changes if k == "revision"]
+    if not revisions or not any(literal in source for source in (spec.original, *revisions[:-1])):
+        return False
+    votes = await work.models.ask(
+        {"original": spec.original, "revisions": revisions, "literal": literal},
+        {
+            "literal_scope": question(
+                "Apply the user's revisions in order. Is the exact literal still explicitly "
+                "requested as a text selection or formatting target? A style-only change "
+                "preserves the target. Reject replaced, negated, incidental or ambiguous text.",
+                {"active": "Still a requested target", "reject": "Superseded or uncertain"},
+            )
+        },
+    )
+    work.ui.check_current()
+    return (
+        votes.get("literal_scope") == "active"
+        and task.spec == spec
+        and (current := work.desktop.frame) is not None
+        and current.surface_seq <= frame.seq
+        and frame.same_view(current)
+    )
+
+
 async def plan_steps(
     work: Work,
     text: str,
@@ -647,7 +678,7 @@ async def plan_steps(
     selected_view: SelectionView | None = None
     answered = work.state.clarification if source in {"typed", "speech"} else None
     # The planner also sees generated labels, prior goals and supplemental facts.
-    # Only the effective instruction can supply a literal or authorize navigation follow-up.
+    # Navigation uses only the latest instruction. Earlier literals need separate review.
     effective_request = (resumed_task["revision"] or resumed_task["goal"]) if resumed_task else text
 
     async def recover(before: Frame | None, reason: str = "") -> bool:
@@ -1370,7 +1401,10 @@ async def plan_steps(
             if not frame or not frame.same_surface(work.desktop.frame):
                 raise MissingTarget("The editor changed before review completed.")
             if isinstance(action, SelectText):
-                if action.text not in effective_request or (action.then and step + 1 >= work.max_steps):
+                if (action.then and step + 1 >= work.max_steps) or (
+                    action.text not in effective_request
+                    and not (resumed_task and await retained_literal(work, action.text, frame))
+                ):
                     raise MissingTarget("Exact text requires a verifiable request.")
                 plan.more = action.then is not None
             elif not selected or selected.then != action or not selected_view:

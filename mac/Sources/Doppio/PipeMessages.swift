@@ -154,6 +154,11 @@ enum ServiceEvent: String, CaseIterable {
     case .action, .targetWindow:
       guard Self.counter(record["seq"]), record["window"] is String, record["id"] is String
       else { return nil }
+      if let task = record["literal_task"], !(task is NSNull) {
+        guard self == .action, Self.counter(task), task as? Int != 0,
+          let action = record["action"] as? Message, action["op"] as? String == "select_text"
+        else { return nil }
+      }
       if self == .targetWindow {
         guard Self.flag(record["present"]) else { return nil }
       } else if let routine = record["routine"], !Self.flag(routine) {

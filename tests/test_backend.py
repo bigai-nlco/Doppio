@@ -741,6 +741,43 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual([a["action"]["text"] for a in self.output("action")], ["Summary"])
 
+    async def test_partial_revision_preserves_verified_original_literal(self):
+        item = self.session.tasks.begin("Underline Summary", self.session.frame)
+        self.session.task_updates = True
+        self.policy.ask.return_value = {"literal_scope": "active"}
+        self.policy.reason.return_value = plan(
+            "select_text", text="Summary", then={"op": "style_text", "style": "bold", "enabled": True}
+        )
+        self.send("say", text="/revise Make it bold instead")
+        await self.settle()
+        (proposal,) = self.output("action")
+        self.assertEqual(proposal["literal_task"], item.id)
+        self.assertEqual(proposal["action"]["text"], "Summary")
+        self.assertEqual(self.policy.ask.await_args.args[0]["revisions"], ["Make it bold instead"])
+
+    async def test_partial_revision_can_preserve_a_revised_literal(self):
+        item = self.session.tasks.begin("Underline Heading", self.session.frame)
+        item.amend("Select Summary instead", "")
+        item.amend("In the second paragraph", "Footnote")
+        self.session.task_updates = True
+        self.policy.ask.return_value = {"literal_scope": "active"}
+        self.policy.reason.return_value = plan("select_text", text="Summary")
+        self.send("say", text="/resume 1")
+        await self.settle()
+        (proposal,) = self.output("action")
+        self.assertEqual(proposal["literal_task"], item.id)
+        self.assertNotIn("Footnote", str(self.policy.ask.await_args.args[0]))
+
+    async def test_replaced_literal_is_denied_even_when_present_in_original(self):
+        item = self.session.tasks.begin("Underline Heading", self.session.frame)
+        item.amend("Select Summary instead", "")
+        self.policy.ask.return_value = {"literal_scope": "reject"}
+        self.policy.reason.return_value = plan("select_text", text="Heading")
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertFalse(self.output("action"))
+        self.assertIn("Exact text requires", self.output("error")[-1]["message"])
+
     async def test_resume_rejects_old_supplemental_screen_and_generated_literals(self):
         for literal in ("Heading", "Footnote", "first", "Resume", "Paused goal"):
             with self.subTest(literal=literal):

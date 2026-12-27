@@ -1749,6 +1749,20 @@
           "title": "Id",
           "type": "string"
         },
+        "literal_task": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Literal Task"
+        },
         "routine": {
           "default": false,
           "title": "Routine",

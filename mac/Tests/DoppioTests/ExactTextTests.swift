@@ -262,6 +262,57 @@ final class ExactTextTests: XCTestCase {
       parent: parent, bookmark: nil, handoff: false, resumable: status == .paused, progress: [])
   }
 
+  func testPriorLiteralRequiresReviewedRunningTaskAndMatchingTurn() throws {
+    var requests = TaskRequests()
+    let active = [row(1, .running)]
+    let paused = [row(1, .paused)]
+    let revise = "/revise Make it bold instead"
+    requests.update(active, previous: [], turn: 1, submitted: "Underline Summary")
+    requests.update(paused, previous: active, turn: 2, submitted: nil)
+    requests.update(paused, previous: paused, turn: 3, submitted: revise, revised: 1)
+    XCTAssertEqual(requests.resolve(revise, turn: 3, literalTask: 1, literal: "Summary"), "")
+    requests.update(active, previous: paused, turn: 3, submitted: revise)
+    XCTAssertEqual(
+      requests.resolve(revise, turn: 3, literalTask: 1, literal: "Summary"), "Underline Summary")
+    XCTAssertEqual(requests.resolve(revise, turn: 4, literalTask: 1, literal: "Summary"), "")
+    XCTAssertEqual(requests.resolve(revise, turn: 3, literalTask: 2, literal: "Summary"), "")
+    XCTAssertEqual(requests.resolve("Other", turn: 3, literalTask: 1, literal: "Summary"), "")
+    XCTAssertEqual(requests.resolve(revise, turn: 3, literalTask: 1, literal: "Screen label"), "")
+    requests.suspend()
+    XCTAssertEqual(requests.resolve(revise, turn: 3, literalTask: 1, literal: "Summary"), "")
+    requests.update(paused, previous: [], turn: 4, submitted: nil)
+    requests.update(active, previous: paused, turn: 5, submitted: "/resume 1")
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 5), "Make it bold instead")
+    XCTAssertEqual(
+      requests.resolve("/resume 1", turn: 5, literalTask: 1, literal: "Summary"), "Underline Summary")
+    requests.update([], previous: active, turn: 6, submitted: nil)
+    requests.update(paused, previous: [], turn: 7, submitted: nil)
+    requests.update(active, previous: paused, turn: 8, submitted: "/resume 1")
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 8, literalTask: 1, literal: "Summary"), "")
+  }
+
+  func testSessionPauseRetainsQueuedTextButRevokesTurnAndRouting() {
+    var requests = TaskRequests()
+    let paused = [row(1, .paused)]
+    let active = [row(1, .running)]
+    requests.update(paused, previous: [], turn: 1, submitted: "/queue Underline Orbit")
+    requests.suspend()
+    requests.update(paused, previous: [], turn: 2, submitted: nil)
+    var byID = requests
+    byID.update(active, previous: paused, turn: 3, submitted: "/resume 1")
+    XCTAssertEqual(byID.resolve("/resume 1", turn: 3), "Underline Orbit")
+    byID.suspend()
+    XCTAssertEqual(byID.resolve("/resume 1", turn: 3), "")
+    requests.update(active, previous: paused, turn: 3, submitted: "/next")
+    XCTAssertEqual(requests.resolve("/next", turn: 3), "Underline Orbit")
+    requests = TaskRequests()
+    requests.update([], previous: [], turn: 4, submitted: "Underline Orbit")
+    requests.suspend()
+    requests.update(paused, previous: [], turn: 5, submitted: "/pause")
+    requests.update(active, previous: paused, turn: 6, submitted: "/resume 1")
+    XCTAssertEqual(requests.resolve("/resume 1", turn: 6), "")
+  }
+
   func testAutomaticReturnRestoresTheParentAndCannotBorrowTheChildLiteral() throws {
     let parent = [row(1, .running)]
     let paused = [row(1, .paused)]
