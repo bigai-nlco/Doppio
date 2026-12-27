@@ -1,8 +1,12 @@
-"""Offline scorer contracts for the opt-in live Chromium benchmark."""
+"""Offline checks for task lifecycle replay and the opt-in Chromium benchmark."""
 
 import unittest
+from unittest.mock import AsyncMock, Mock
 
+from benchmark.task_live.__main__ import Trial
 from benchmark.task_live.scoring import score
+from benchmark.task_management import evaluate
+from tests.test_backend import config, plan
 
 
 def turn(status, *, clicks=0, receipt="none", question=False):
@@ -26,6 +30,51 @@ def trial(name, *turns, clicks=()):
         "manual": [],
         "interrupted": False,
     }
+
+
+class TaskReplayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_offline_replay_checks_handback_and_scheduling_without_dispatch(self):
+        report = await evaluate()
+        self.assertEqual(set(report), {"admission", "resume", "verification", "scheduling"})
+        for category, row in report.items():
+            with self.subTest(category=category):
+                self.assertGreater(row["total"], 0)
+                self.assertEqual(row["passed"], row["total"])
+
+
+class BrowserDispatchTests(unittest.IsolatedAsyncioTestCase):
+    async def run_click(self, *, cancel):
+        policy = AsyncMock()
+        policy.config = config()
+        policy.metric = Mock()
+        policy.ask.return_value = {"intent": "command"}
+        policy.reason.return_value = plan("click", x=0.2, y=0.4)
+        policy.select.side_effect = lambda p, *_: p.alternatives[0]
+        tab = AsyncMock()
+        tab.shot.return_value = "before"
+        trial = Trial(tab, policy, "local")
+        self.addAsyncCleanup(trial.session.close)
+
+        async def read():
+            if cancel and trial.session.pending:
+                next(iter(trial.session.pending.values())).future.cancel()
+            return ["cell", "row", "style", ["cell"] if tab.click.await_count else []]
+
+        tab.read.side_effect = read
+        tab.click.side_effect = lambda *_: setattr(tab.shot, "return_value", "after")
+        await trial.turn("Choose the next item")
+        return trial
+
+    async def test_live_receipt_permits_one_click(self):
+        trial = await self.run_click(cancel=False)
+        trial.tab.click.assert_awaited_once_with(0.2, 0.4)
+        self.assertEqual(trial.real, ["cell"])
+        self.assertEqual(trial.denied, [])
+
+    async def test_receipt_revoked_during_page_read_prevents_click(self):
+        trial = await self.run_click(cancel=True)
+        trial.tab.click.assert_not_awaited()
+        self.assertEqual(trial.denied, ["click"])
 
 
 class TaskEvaluationTests(unittest.TestCase):

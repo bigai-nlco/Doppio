@@ -25,6 +25,7 @@ async def evaluate() -> dict[str, dict[str, int]]:
         spec=Desktop,
         frame=frame,
         image_revision=1,
+        image_seq=frame.seq,
         control_revision=1,
         controls=[],
         service=None,
@@ -68,6 +69,7 @@ async def evaluate() -> dict[str, dict[str, int]]:
     ):
         desktop.frame = Frame(i, "doc", "editor", f"view{i}", time.monotonic())
         desktop.image_revision = i
+        desktop.image_seq = desktop.frame.seq
         work.ui.turn = i
         work.models.ask.return_value = {"progress": whole, "g1": a, "g2": b}
         await submit("/resume 1")

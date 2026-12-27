@@ -200,7 +200,8 @@ class Trial:
                     )
                     if ok:
                         pre = await self.tab.read()
-                        if e["id"] not in self.session.pending or self.session.pending[e["id"]].done():
+                        pending = self.session.pending.get(e["id"])
+                        if pending is None or pending.future.done():
                             self.denied.append(a["op"])
                             continue
                         await self.tab.click(a["x"], a["y"])
