@@ -486,8 +486,13 @@ class Turns:
                     s.emit("question")
                     return
                 # No shortcut chosen on a different or compound utterance can survive here.
+                # Refresh mode settings for this clause, but share the tracker
+                # checked by both intermediate and end-of-turn completion.
                 await plan_steps(
-                    replace(s._work(), task=item), op.text, request.source, guide=item.guidance_only
+                    replace(s._work(), task=item, workflow_use=work.workflow_use),
+                    op.text,
+                    request.source,
+                    guide=item.guidance_only,
                 )
                 if not await self.completed(work, item, n, turn):
                     break

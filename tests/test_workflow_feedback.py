@@ -1,6 +1,7 @@
 """Workflow adaptation requires independent review and verified observed steps."""
 
 import asyncio
+import json
 import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, patch
@@ -190,7 +191,7 @@ class FeedbackSession(LearningFixture, unittest.IsolatedAsyncioTestCase):
         self.cmd("consult 1")
         self.policy.ask.return_value = {"intent": "command"}
 
-    async def action(self, *, lookup=False, correction=False):
+    async def action(self, *, lookup=False, correction=False, clauses=None):
         actions = [Plan(alternatives=[dict(op="click", x=0.3, y=0.4)], more=True), answer()]
         if lookup:
             actions.insert(0, query())
@@ -206,7 +207,12 @@ class FeedbackSession(LearningFixture, unittest.IsolatedAsyncioTestCase):
                 posted.set()
 
         self.s.output = output
-        self.send("say", text="use previous method" if lookup else "open charts")
+        text = "use previous method" if lookup else "open charts"
+        if clauses:
+            self.policy.ask.return_value = {"intent": "semantic"}
+            self.policy._reasoning.interpret_turn.return_value = json.dumps(dict(intents=clauses))
+            text = "".join(x["text"] for x in clauses)
+        self.send("say", text=text)
         async with asyncio.timeout(3):
             job = self.s.jobs["work"]
             await posted.wait()
@@ -230,6 +236,21 @@ class FeedbackSession(LearningFixture, unittest.IsolatedAsyncioTestCase):
             <= NAMES
         )
         self.assertNotIn("prior_workflow", self.policy.select.await_args_list[0].args[1])
+
+    async def test_structured_start_credits_verified_method_at_turn_end(self):
+        await self.action(clauses=[dict(kind="create_task", schedule="now", text="open charts")])
+        self.policy._reasoning.interpret_turn.assert_awaited_once()
+        self.assertIn("exact · aligned 0 · partial 1", self.cmd("feedback"))
+
+    async def test_group_credits_verified_method_before_queueing_unrelated_goal(self):
+        await self.action(
+            clauses=[
+                dict(kind="create_task", schedule="now", text="open charts"),
+                dict(kind="create_task", schedule="queue", text=", then queue notes"),
+            ]
+        )
+        self.assertTrue(self.s.tasks.records[2].queued)
+        self.assertIn("exact · aligned 0 · partial 1", self.cmd("feedback"))
 
     async def test_consult_counts_only_delivered_phases(self):
         await self.action(lookup=True)
