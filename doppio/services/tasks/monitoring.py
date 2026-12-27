@@ -21,7 +21,9 @@ class ReviewResult(Enum):
     INCONCLUSIVE = auto()
 
 
-async def review_pending(work: Work, book: TaskBook, frame: Frame, pending: list[Task]) -> ReviewResult:
+async def review_pending(
+    work: Work, book: TaskBook, frame: Frame, pending: list[Task], *, goals_only: bool = False
+) -> ReviewResult:
     """One visual choice batch. Results may notify but can never authorize input."""
     work.ui.check_current()
     if not frame.same_view(work.desktop.frame) or work.desktop.frame.surface_seq > frame.seq:
@@ -29,7 +31,7 @@ async def review_pending(work: Work, book: TaskBook, frame: Frame, pending: list
     scene = work.desktop.perception.snapshot()
     if scene is None:
         return ReviewResult.STALE
-    watches = book.watches(frame) if visual_watches(work) else []
+    watches = book.watches(frame) if not goals_only and visual_watches(work) else []
     binding = Observation.capture(work.desktop, frame)
     if not binding.current(work.desktop):
         return ReviewResult.STALE
@@ -74,4 +76,8 @@ async def review_pending(work: Work, book: TaskBook, frame: Frame, pending: list
             triggered.append(task.label())
     if triggered:
         work.ui.reply("\n".join(triggered), spoken=False)
+    # Watch votes above remain final for this image. An unasked checklist
+    # still needs its own review once discovery finishes.
+    if pending and not checks:
+        return ReviewResult.DEFERRED
     return ReviewResult.APPLIED if triggered else ReviewResult.INCONCLUSIVE
