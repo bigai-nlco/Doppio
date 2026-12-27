@@ -1620,6 +1620,8 @@ async def plan_steps(
                     if plan.more:
                         navigation_progress = "opened_editor"
                         continue
+                    if work.task and not step and goal.scope in (None, "gesture"):
+                        work.task.proof = "visual"
                     return
                 data = action.model_dump()
                 if edit_binding and not (

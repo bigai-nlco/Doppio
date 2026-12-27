@@ -761,6 +761,8 @@ async def open_editor(work: Work, text: str, action: Open, before: Frame, *, ini
     info = await desktop.dispatch(press.model_dump(), frame, routine=True)
     work.state.history.append({"action": press.model_dump(), "receipt": info})
     await verify_editor(work, frame, parent, had_editor, fields, require_controls=initialize)
+    if work.task:
+        work.task.observed()
     work.state.destination = action.target
     work.state.task_window = frame.target
 
@@ -831,7 +833,9 @@ async def launch_destination(work: Work, text: str, action: Open, frame: Frame) 
     work.state.clarification = None
     work.state.memory = ""
     if work.task:
-        work.task.proof = "gesture"
+        # A nested launch verifies a new editor after opening its parent if needed.
+        # A plain OS launch still has only a single gesture receipt.
+        work.task.proof = "visual" if key in PARENT_SERVICE else "gesture"
     return True
 
 

@@ -107,14 +107,19 @@ struct TaskRequests {
     if viaNext || viaResume || resumedID != nil {
       let explicitID = viaResume && command.count == 2 && command[1] == String(row.id)
       let natural = command.first.map { !$0.hasPrefix("/") } == true
-      let identified = resumedID == row.id && (natural || (viaResume && command.count == 1))
+      let amendment = (command.first == "/detail" || command.first == "/revise") && command.count == 2
+      let continuing = resumedID == row.id && (natural || amendment)
+      let identified = continuing || (resumedID == row.id && viaResume && command.count == 1)
+      // Waiting for an answer and amending ongoing work do not require a pause.
+      let ongoing = continuing && (prior?.status == .waiting || prior?.status == .running)
       // An automatic return can follow an explicit child resume in the same turn.
       // Require the service-selected parent and a newly completed child, even for /new.
       let returning = resumedID == row.id && rows.contains { child in
         child.parent == row.id && child.status == .finished
           && previous.contains { $0.id == child.id && $0.parent == row.id && $0.liveRequest }
       }
-      guard resumed?.turn != turn || returning, prior?.liveRequest == true, prior?.resumable == true,
+      guard resumed?.turn != turn || returning, prior?.liveRequest == true,
+        prior?.resumable == true || ongoing,
         resumedID == nil || resumedID == row.id,
         returning || explicitID || identified || (viaNext && command.count == 1 && pending.contains(row.id))
       else {
