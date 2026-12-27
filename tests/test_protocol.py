@@ -310,17 +310,21 @@ class ProtocolScenarios(unittest.IsolatedAsyncioTestCase):
         for case in CASES["timing"]:
             with self.subTest(case["name"]):
                 model = await self.start(more=True)
+                work = self.session.jobs["work"]
                 if case["before_receipt"]:
                     self.frame(2, case.get("captured"))
                 self.receipt(CASES["receipts"][1] | {"posted_at_ns": case.get("posted")})
                 if not case["before_receipt"]:
                     self.frame(2, case.get("captured"))
-                await self.drain()
-                self.assertEqual(model.reason.await_count, 2 if case["ready"] else 1)
                 if not case["ready"]:
-                    self.frame(3, 9007199254740995)
                     await self.drain()
-                    self.assertEqual(model.reason.await_count, 2)
+                    self.assertEqual(model.reason.await_count, 1)
+                    self.frame(3, 9007199254740995)
+                # Image comparison runs off the event loop. Wait for the actual
+                # turn and assert which capture reached the second planning call.
+                await asyncio.wait_for(work, 2)
+                self.assertEqual(model.reason.await_count, 2)
+                self.assertEqual(model.reason.await_args.args[1], "2" if case["ready"] else "3")
                 self.assertFalse(self.output("error"))
                 await self.session.close()
 
