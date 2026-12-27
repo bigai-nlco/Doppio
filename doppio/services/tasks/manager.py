@@ -331,13 +331,13 @@ class TaskManager:
             self.book.finish(work.state, failed=True)
 
     def background(
-        self, work: Work, epoch: int, frame: Frame
+        self, work: Work, epoch: int, frame: Frame, *, goals_only: bool = False
     ) -> Coroutine[Any, Any, ReviewResult] | None:
         pending = (
             self.book.pending_checks(epoch, frame, work.desktop.image_revision)
             if work.visual_decisions
             else []
         )
-        if pending or (visual_watches(work) and self.book.watches(frame)):
-            return review_pending(work, self.book, frame, pending)
+        if pending or (not goals_only and visual_watches(work) and self.book.watches(frame)):
+            return review_pending(work, self.book, frame, pending, goals_only=goals_only)
         return None

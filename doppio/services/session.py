@@ -912,7 +912,9 @@ class SessionController:
             ):
                 current = scene.snapshot()
                 assert current is not None
-                review = self.task_manager.background(self._work(), self.epoch, self.frame)
+                review = self.task_manager.background(
+                    self._work(), self.epoch, self.frame, goals_only=policy.rechecking and wait_for_scan
+                )
                 if review is not None:
                     task = self.scheduler.start("work", review)
                     if not policy.rechecking:
