@@ -167,7 +167,7 @@ async def check_watches(session, frame: Frame) -> None:
     def current() -> bool:
         # A watch sees pixels only. A late control scan cannot invalidate a static image.
         return (
-            session.cfg.decision.images
+            session.visual_watches
             and time.monotonic() - frame.received < 12
             and frame.same_view(session.frame)
             and session.frame.surface_seq <= frame.seq

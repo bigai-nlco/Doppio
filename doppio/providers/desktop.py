@@ -119,6 +119,9 @@ def _foreground_choice(state: dict, questions: dict) -> dict:
 class DesktopModels(Models):
     """Keep high-confidence decisions. Resolve abstentions with the configured reasoner."""
 
+    # Watch decisions always use pixels, including through the visual reasoner.
+    visual_watch_fallback = True
+
     async def __aenter__(self):
         await super().__aenter__()
         self._decision.escalate_optional = True

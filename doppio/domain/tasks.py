@@ -367,7 +367,9 @@ class TaskBook:
             self.current = self.create(text, frame)
         elif self.current.status != "running":
             self.current.status = "running"
-            self.current.amend(text, "")
+            # A clarification supplies context. Only a revision can replace the
+            # verbatim instruction retained by the native client for /resume.
+            self.current.amend("", text)
         return self.current
 
     def finish(self, state: Conversation, *, failed: bool) -> Task | None:

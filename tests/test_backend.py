@@ -428,6 +428,24 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy.reason.await_count, 2)
         self.assertEqual(self.policy.reason.await_args.args[0]["source"], "proactive")
 
+    async def test_clarification_does_not_replace_the_original_literal_on_resume(self):
+        self.session.task_updates = True
+        self.policy.reason.side_effect = [
+            Plan(alternatives=[{"op": "ask"}], say="Which page?"),
+            Plan(alternatives=[{"op": "ask"}], say="Which column?"),
+        ]
+        for text in ("Underline Heading", "First", "/pause", "/resume 1"):
+            self.send("say", text=text)
+            await self.settle()
+        self.policy.reason.side_effect = None
+        self.policy.reason.return_value = plan("select_text", text="Heading")
+        self.send("say", text="Left")
+        await self.settle()
+        task = self.session.tasks.records[1]
+        self.assertEqual(task.revision, "")
+        self.assertEqual(task.details, ["First", "Left"])
+        self.assertEqual([r["action"]["text"] for r in self.output("action")], ["Heading"])
+
     async def test_resume_selects_a_literal_from_the_original_request(self):
         item = self.session.tasks.begin("Make Heading bold", self.session.frame)
         self.policy.reason.return_value = plan(
@@ -1269,18 +1287,21 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which month?")
         self.send("say", text="Fill the report")
         await self.settle()
-        self.send("say", text="/resume 1")
-        await self.settle()
         self.policy.reason.return_value = plan("click", x=0.1, y=0.2)
         self.policy.ask.side_effect = Uncertain("Ambiguous")
-        self.session.heard("start", "")
-        self.session.heard("final", "Maybe")
-        await self.settle()
-        self.assertFalse(self.output("action"))
-        self.assertEqual(self.session.tasks.current.status, "waiting")
-        self.assertEqual(self.session.tasks.current.details, [])
-        self.assertEqual(self.output("reply")[-1]["text"], "Which month?")
-        self.policy.reason.assert_awaited_once()
+        for resumed in (False, True):
+            if resumed:
+                self.send("say", text="/resume 1")
+                await self.settle()
+            self.assertEqual(self.session.tasks.current.resumed, resumed)
+            self.session.heard("start", "")
+            self.session.heard("final", "Maybe")
+            await self.settle()
+            self.assertFalse(self.output("action"))
+            self.assertEqual(self.session.tasks.current.status, "waiting")
+            self.assertEqual(self.session.tasks.current.details, [])
+            self.assertEqual(self.output("reply")[-1]["text"], "Which month?")
+            self.policy.reason.assert_awaited_once()
 
     async def test_resume_takeover_during_detached_review_requires_new_capture(self):
         started = asyncio.Event()

@@ -56,7 +56,7 @@ Use the command field to manage tasks within this session. Submitting **any** co
 | `/revise Only check the totals` | Change the scope of the interrupted task. |
 | `/auto on` or `/auto off` | Enable or disable automatic return for this session. Pausing the session turns it off. |
 | `/cancel 1` | Retire one unfinished task or reminder. Other reminders remain available. |
-| `/watch The download shows Complete` | Request one silent visual alert for this window. Enable **Settings → Desktop → Proactive hints** and image input for the decision model. |
+| `/watch The download shows Complete` | Request one silent visual alert for this window. Enable **Settings → Desktop → Proactive hints** first. |
 
 For a request such as “Show totals and hide notes”, Doppio can track both results when they can be checked together in the same window. Use `/tasks 1` to see which results were visible, remaining, unknown or unchecked. These labels describe the last check. Opening the list does not refresh them. A revision discards the previous checklist. If you ask how to do something while revising or answering a resumed task, Doppio limits that task to guidance. Use `/new` for a separate action request. The Mac panel still shows recent operations. Checklist details are available through the command field and stay in the current session.
 

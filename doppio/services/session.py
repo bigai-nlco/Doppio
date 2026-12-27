@@ -152,6 +152,10 @@ class SessionController:
     def marks(self) -> dict[str, dict]:
         return self.state.marks
 
+    @property
+    def visual_watches(self) -> bool:
+        return self.cfg.decision.images or getattr(self.models, "visual_watch_fallback", False) is True
+
     def _check_resumed_action(self, action: dict, reviewed: Frame) -> None:
         item = self.tasks.current
         if item and item.resumed:
@@ -934,7 +938,7 @@ class SessionController:
                     intent,
                     arg,
                     self.settings.proactive,
-                    self.cfg.decision.images,
+                    self.visual_watches,
                 )
             except Rejected as exc:
                 result = str(exc)
@@ -964,8 +968,8 @@ class SessionController:
             return
         elif (
             self.tasks.current
-            and (self.tasks.current.resumed or self.tasks.current.checklist)
             and self.tasks.current.status == "waiting"
+            and (intent == "clarify" or self.tasks.current.resumed or self.tasks.current.checklist)
         ):
             # A clarification cannot route a restored task through a direct desktop shortcut.
             if intent == "clarify":

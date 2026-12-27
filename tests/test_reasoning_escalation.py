@@ -23,6 +23,7 @@ from doppio.providers.choices import Abstained, Choices
 from doppio.providers.desktop import DesktopModels
 from doppio.providers.http import check_model_response
 from doppio.providers.responses import Responses
+from doppio.runtime import Session
 from tests.test_backend import config, plan
 
 
@@ -522,3 +523,29 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.gateway.ask(watch, questions, "frame"), {"w0": "no"})
         self.gateway._decision.ask.assert_not_awaited()
         self.gateway._reasoning.resolve.assert_awaited_once_with(watch, questions, "frame", "jpg")
+
+    async def test_desktop_watch_reaches_visual_reasoner_with_text_only_decisions(self):
+        self.gateway.config.decision.images = False
+        self.gateway.config.runtime.proactive_seconds = 0.01
+        reviewed = asyncio.Event()
+
+        async def resolve(state, questions, image, fmt):
+            reviewed.set()
+            return {"w0": "yes"}
+
+        self.gateway._reasoning.resolve.side_effect = resolve
+        events = []
+        session = Session(self.gateway, events.append)
+        self.addAsyncCleanup(session.close)
+        session.accept(dict(event="control", epoch=1, mode="start", proactive=True))
+        session.accept(dict(event="frame", epoch=1, seq=1, app="a", window="scope", image="shared"))
+        session.accept(dict(event="say", epoch=1, text="/watch Download complete"))
+        await asyncio.wait_for(session.jobs["work"], 1)
+        self.assertEqual(len(session.tasks.records), 1)
+        await asyncio.wait_for(reviewed.wait(), 1)
+        self.gateway._decision.ask.assert_not_awaited()
+        state, _, image, _ = self.gateway._reasoning.resolve.await_args.args
+        self.assertEqual(state["watch_conditions"], {"w0": "Download complete"})
+        self.assertEqual(image, "shared")
+        self.assertEqual(session.tasks.records[1].status, "finished")
+        self.assertFalse(any(event["event"] == "action" for event in events))
