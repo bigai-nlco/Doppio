@@ -626,8 +626,8 @@ async def plan_steps(
     selected_view: SelectionView | None = None
     answered = work.state.clarification if source in {"typed", "speech"} else None
     # The planner also sees generated labels, prior goals and supplemental facts.
-    # Only the effective user instruction can supply an exact selection.
-    literal_request = (resumed_task["revision"] or resumed_task["goal"]) if resumed_task else text
+    # Only the effective instruction can supply a literal or authorize navigation follow-up.
+    effective_request = (resumed_task["revision"] or resumed_task["goal"]) if resumed_task else text
 
     async def recover(before: Frame | None, reason: str = "") -> bool:
         nonlocal initial, table, observed_input
@@ -1312,7 +1312,7 @@ async def plan_steps(
             if not frame or not frame.same_surface(work.desktop.frame):
                 raise MissingTarget("The editor changed before review completed.")
             if isinstance(action, SelectText):
-                if action.text not in literal_request or (action.then and step + 1 >= work.max_steps):
+                if action.text not in effective_request or (action.then and step + 1 >= work.max_steps):
                     raise MissingTarget("Exact text requires a verifiable request.")
                 plan.more = action.then is not None
             elif not selected or selected.then != action or not selected_view:
@@ -1512,10 +1512,10 @@ async def plan_steps(
                         raise MissingTarget("Please open the requested page first.")
                     if action.target in opened_views:
                         raise MissingTarget("Please check the existing editor before opening another.")
-                    await open_editor(work, text, action, frame)
+                    await open_editor(work, effective_request, action, frame)
                     opened_views.add(action.target)
                     if check_remaining:
-                        plan.more = await needs_follow_up(work, text, action)
+                        plan.more = await needs_follow_up(work, effective_request, action)
                     if plan.more:
                         navigation_progress = "opened_editor"
                         continue
@@ -1691,13 +1691,15 @@ async def plan_steps(
                 if isinstance(action, (Open, Search)):
                     work.state.destination = ""
                     if check_remaining:
-                        plan.more = await needs_follow_up(work, text, action)
+                        plan.more = await needs_follow_up(work, effective_request, action)
                     if plan.more or work.desktop.timed_input:
                         current = await landing_frame(
                             work, action, frame, work.settings.pace if plan.more else 0
                         )
                         if plan.more and isinstance(action, Search):
-                            followed = await open_result(work, text, source, action, current)
+                            followed = await open_result(
+                                work, effective_request, source, action, current
+                            )
                             navigation_progress = "opened_result" if followed else "searched"
                     if isinstance(action, Open):
                         work.state.destination = action.target
@@ -1706,7 +1708,7 @@ async def plan_steps(
                 elif plan is link or (was_result and plan.more):
                     landed = await work.desktop.settle(frame, response_budget=8)
                     current = await result_page(
-                        work, landed, origin=state.get("controls", []), request=text
+                        work, landed, origin=state.get("controls", []), request=effective_request
                     )
                     work.state.task_window = current.target
                     navigation_progress = "opened_result"

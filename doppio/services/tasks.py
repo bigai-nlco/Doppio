@@ -1,12 +1,14 @@
 """Task controls use the existing turn barrier and local reply channel."""
 
 import asyncio
+import re
 import time
 
+from ..core.ports import Decisions
 from ..core.workflows.checklist import review_checklist
 from ..core.workflows.observation import Observation
 from ..domain.context import Conversation, Frame
-from ..domain.decisions import Rejected, question
+from ..domain.decisions import Rejected, Uncertain, question
 from ..domain.tasks import Task, TaskBook, surface
 
 COMMANDS = {
@@ -29,6 +31,47 @@ def command(text: str) -> tuple[str, str] | None:
     if head not in COMMANDS:
         return None
     return COMMANDS[head], tail[0] if tail else ""
+
+
+async def spoken_task(models: Decisions, book: TaskBook, text: str, intent: str) -> Task | None:
+    """Resolve committed speech against live IDs without disclosing goals or saved notes."""
+    options = {f"t{t.id}": t for t in book.candidates(cancel=intent == "cancel")}
+    if not options:
+        return None
+    digits = re.findall(r"\d+", text)
+    # Even a single live task may be the wrong target for a spoken number.
+    prompt = question(
+        "Which assistant task number did the user explicitly address? Read spoken numbers in "
+        "the utterance's language. Never infer the nearest ID or a task from its position. "
+        "Numbers in task content are not identifiers. Choose unclear for an unavailable ID, "
+        "multiple references, a description without an ID, or uncertainty.",
+        {
+            **{key: f"Task number {task.id}" for key, task in options.items()},
+            "implicit": "No task specified. The request addresses the current task or accepts an offer.",
+            "unclear": "No unique matching reference.",
+        },
+    )
+    if digits and intent in {"revise_task", "supplement_task"}:
+        prompt["criteria"]["content"] = (
+            "All numbers are facts or values in the instruction. None refers to a task."
+        )
+    try:
+        result = await models.ask({"utterance": text, "intent": intent}, {"task_number": prompt})
+    except Uncertain:
+        result = {}
+    choice = result.get("task_number")
+    # A model cannot override a literal ID or silently replace it with an offer.
+    if choice == "implicit" and not digits:
+        return None
+    if choice == "content" and "content" in prompt["criteria"]:
+        return None
+    if isinstance(choice, str) and choice in options:
+        item = options[choice]
+        if not digits or (
+            len(digits) == 1 and len(digits[0]) == len(str(item.id)) and int(digits[0]) == item.id
+        ):
+            return book.select(str(item.id), cancel=intent == "cancel")
+    raise Rejected("Please specify one unfinished task by number. Use /tasks to see the list.")
 
 
 def manage(
@@ -71,15 +114,13 @@ def manage(
         focus = book.current or book.interrupted
         if not focus:
             return "No task to pause."
+        if arg and arg != str(focus.id):
+            raise Rejected("Only the active task can be paused. Use /tasks to check the number.")
         book.detach(state)
         return focus.label()
     if operation == "cancel_task":
         item = book.select(arg, cancel=True)
-        if item is book.current or item is book.interrupted:
-            book.detach(state)
-        if item.id == book.offered:
-            book.offered = None
-        item.status = "cancelled"
+        book.cancel(item, state)
         return item.label()
     if operation != "resume_task":
         raise Rejected("Unknown task control.")
@@ -89,10 +130,6 @@ def manage(
 async def reconcile(session, item: Task, *, automatic: bool) -> str:
     """Classify new visual evidence without dispatching or restoring old permissions."""
     frame = session.frame
-    if item.needs_review:
-        raise Rejected(
-            f"#{item.id} needs review. Check the result and give a fresh instruction. No input repeated."
-        )
     if not item.bookmark and item.target is None:
         raise Rejected("No verified task window. Give a fresh instruction in the intended window.")
     if (

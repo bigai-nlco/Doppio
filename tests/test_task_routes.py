@@ -1,0 +1,329 @@
+"""Committed task references and verified navigation across a resumed turn."""
+
+import asyncio
+import unittest
+from dataclasses import replace
+from unittest.mock import AsyncMock, Mock
+
+from doppio.domain.actions import Plan
+from doppio.domain.decisions import Uncertain
+from doppio.runtime import Session
+from tests.test_backend import config, plan
+
+
+class TaskRoutes(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.models = AsyncMock()
+        self.models.config = config()
+        self.models.metric = Mock()
+        self.models.reason.return_value = plan("click", x=0.3, y=0.4)
+        self.models.select.side_effect = lambda p, *_: p.alternatives[0]
+        self.events = []
+        self.session = Session(self.models, self.events.append)
+        self.addAsyncCleanup(self.session.close)
+        self.send("control", mode="start", control=True)
+        self.session.settings = replace(self.session.settings, pace=0)
+        self.send("frame", app="source", window="A", seq=1, image="first")
+        self.book = self.session.tasks
+
+    def send(self, event, **fields):
+        self.session.accept(dict(epoch=1, event=event, **fields))
+
+    def output(self, event):
+        return [e for e in self.events if e["event"] == event]
+
+    async def settle(self):
+        for _ in range(8):
+            await asyncio.sleep(0)
+
+    def paused(self, goal):
+        item = self.book.create(goal, self.session.frame)
+        item.status = "paused"
+        return item
+
+    async def speak(self, text, *answers):
+        self.models.ask.side_effect = answers
+        self.session.heard("start", "")
+        self.session.heard("final", text)
+        await self.settle()
+
+    async def test_spoken_number_overrides_offer_on_same_surface(self):
+        first = self.paused("Read the title")
+        second = self.paused("Select a page")
+        self.book.offered = first.id
+        await self.speak("Resume task 2", {"intent": "resume_task"}, {"task_number": "t2"})
+        self.assertIs(self.book.current, second)
+        self.assertFalse(first.resumed)
+        self.assertEqual(len(self.output("action")), 1)
+        state, questions = self.models.ask.await_args.args[:2]
+        self.assertNotIn(first.goal, str(state))
+        self.assertNotIn(second.goal, str(questions))
+
+    async def test_spoken_number_words_without_an_offer(self):
+        self.paused("First request")
+        item = self.paused("Second request")
+        await self.speak("请继续第二个任务", {"intent": "resume_task"}, {"task_number": "t2"})
+        self.assertIs(self.book.current, item)
+
+    async def test_unknown_or_disputed_reference_cannot_fall_back_to_an_offer(self):
+        self.book.offered = self.paused("Only unfinished task").id
+        self.book.create("Finished", self.session.frame).status = "finished"
+        for text, decision in (
+            ("Resume task 2", "t2"),
+            ("Resume task 9", "implicit"),
+            ("Resume task ２", "t1"),
+            ("Resume task 1 or 2", "t1"),
+            ("Resume the other one", "unclear"),
+            ("Resume task three", "t3"),
+            ("Go back", None),
+        ):
+            with self.subTest(text=text):
+                await self.speak(text, {"intent": "resume_task"}, {"task_number": decision})
+                self.assertFalse(self.output("action"))
+                self.assertIn("number", self.output("reply")[-1]["text"])
+        await self.speak("Continue it", {"intent": "resume_task"}, Uncertain("ambiguous"))
+        self.assertFalse(self.output("error"))
+        self.models.reason.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+
+    async def test_unqualified_resume_can_accept_the_offer(self):
+        self.paused("First request")
+        item = self.paused("Second request")
+        self.book.offered = item.id
+        await self.speak("Continue", {"intent": "resume_task"}, {"task_number": "implicit"})
+        self.assertIs(self.book.current, item)
+
+    async def test_handback_uses_the_named_task_and_requires_a_manual_handoff(self):
+        first = self.paused("First request")
+        second = self.paused("Second request")
+        self.book.interrupted = first
+        first.handoff = True
+        await self.speak("Take over task 2", {"intent": "handback_task"}, {"task_number": "t2"})
+        self.assertFalse(first.resumed or second.resumed)
+        self.assertEqual(self.models.ask.await_count, 2)
+        second.handoff = True
+        await self.speak(
+            "Take over task 2",
+            {"intent": "handback_task"},
+            {"task_number": "t2"},
+            {"progress": "remaining"},
+        )
+        self.assertIs(self.book.current, second)
+        self.assertTrue(first.handoff)
+
+    async def test_typed_resume_is_local_and_keeps_the_explicit_id(self):
+        self.book.offered = self.paused("First request").id
+        item = self.paused("Second request")
+        self.send("say", text="/resume 2")
+        await self.settle()
+        self.assertIs(self.book.current, item)
+        self.models.ask.assert_not_awaited()
+
+    async def navigate(self, first, app, *, more=True, foreground=True):
+        item = self.paused("Open the destination and inspect its title")
+        first.more = more
+        self.models.reason.side_effect = [first, plan("click", x=0.5, y=0.6)]
+        self.send("say", text="/resume 1")
+        await self.settle()
+        (proposal,) = self.output("action")
+        self.send("receipt", id=proposal["id"], result="ok")
+        await self.settle()
+        self.send("frame", app=app, window="B", seq=2, image="new", foreground=foreground)
+        await self.settle()
+        return item
+
+    async def test_open_binds_the_verified_landing_and_only_then_allows_input(self):
+        item = await self.navigate(plan("open", target="preview"), "com.apple.Preview")
+        self.assertEqual(item.target, ("com.apple.Preview", "B", None))
+        self.assertEqual(item.progress[0].outcome, "observed")
+        self.assertEqual([e["window"] for e in self.output("action")], ["A", "B"])
+        self.assertFalse(self.output("error"))
+
+    async def test_search_replans_on_the_new_browser_surface(self):
+        item = await self.navigate(plan("search", query="examples"), "com.google.Chrome")
+        self.assertEqual(item.target, ("com.google.Chrome", "B", None))
+        self.assertEqual(self.models.reason.await_count, 2)
+        self.assertEqual(self.models.reason.await_args.args[1], "new")
+        self.assertFalse(self.output("error"))
+
+    async def test_unexpected_app_cannot_become_the_task_target(self):
+        item = await self.navigate(plan("open", target="preview"), "other.app")
+        self.assertEqual(item.target, ("source", "A", None))
+        self.assertEqual(self.models.reason.await_count, 1)
+        self.assertTrue(item.needs_review)
+        self.assertEqual(len(self.output("action")), 1)
+
+    async def test_navigation_review_uses_the_task_request_not_the_resume_command(self):
+        def approve(p, *_):
+            p._routine = p.alternatives[0]
+            return p._routine
+
+        self.session.settings = replace(self.session.settings, continuous=True)
+        self.models.select.side_effect = approve
+        self.models.ask.return_value = {"remaining": "yes"}
+        item = await self.navigate(plan("open", target="preview"), "com.apple.Preview", more=False)
+        self.assertIn(item.goal, self.models.ask.await_args.args[0]["request"])
+        self.assertEqual(self.models.reason.await_count, 2)
+
+    async def test_spoken_target_decision_cannot_outlive_the_committed_turn(self):
+        item = self.paused("Go to the next page")
+        started = asyncio.Event()
+
+        async def decide(state, questions):
+            if "intent" in questions:
+                return {"intent": "resume_task"}
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return {"task_number": "t1"}
+
+        self.models.ask.side_effect = decide
+        self.session.heard("start", "")
+        self.session.heard("final", "Resume task 1")
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("say", text="/tasks")
+        await self.settle()
+        self.assertFalse(item.resumed)
+        self.models.reason.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+
+    async def test_explicit_cancel_does_not_retire_the_interrupted_task(self):
+        first = self.paused("Read the title")
+        other = self.book.create("Wait for completion", self.session.frame, watch=True)
+        self.book.interrupted = first
+        await self.speak("Cancel task 2", {"intent": "cancel"}, {"task_number": "t2"})
+        self.assertEqual(other.status, "cancelled")
+        self.assertEqual(first.status, "paused")
+        self.assertIs(self.book.interrupted, first)
+        self.models.reason.assert_not_awaited()
+
+    async def test_correction_for_another_task_cannot_modify_the_interrupted_one(self):
+        first = self.paused("First request")
+        second = self.paused("Second request")
+        self.book.interrupted = first
+        await self.speak(
+            "Revise task 2 to include the footer", {"intent": "revise_task"}, {"task_number": "t2"}
+        )
+        self.assertEqual(first.revision, "")
+        self.assertEqual(second.revision, "")
+        self.models.reason.assert_not_awaited()
+        self.assertIn("/resume", self.output("reply")[-1]["text"])
+
+    async def test_cancel_clears_task_local_evidence_before_the_next_command(self):
+        item = self.book.begin("First task", self.session.frame)
+        self.session.state.spans.append({"source": "typed", "text": "First instruction", "turn": 0})
+        self.session.state.history.append({"action": {"op": "click"}})
+        await self.speak("Cancel this task", {"intent": "cancel"}, {"task_number": "implicit"})
+        self.assertEqual(item.status, "cancelled")
+        self.assertFalse(self.session.history)
+        self.assertFalse(self.session.spans)
+
+    async def test_clarification_cannot_retry_an_unconfirmed_effect(self):
+        self.session.settings = replace(self.session.settings, continuous=True)
+        self.models.reason.side_effect = [
+            plan("click", x=0.2, y=0.3),
+            Plan(alternatives=[{"op": "ask"}], say="Did the dialog open?"),
+            plan("click", x=0.2, y=0.3),
+        ]
+        self.send("say", text="Open the dialog")
+        await self.settle()
+        (proposal,) = self.output("action")
+        self.send(
+            "receipt", id=proposal["id"], result="Input refused", reason="repaint", delivery="unknown"
+        )
+        await self.settle()
+        self.assertEqual(self.book.current.status, "waiting")
+        self.assertTrue(self.book.current.needs_review)
+        self.send("say", text="No")
+        await self.settle()
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertIn("review", self.output("reply")[-1]["text"])
+        self.assertEqual(self.models.reason.await_count, 2)
+
+    async def test_new_takeover_retires_a_detached_tasks_earlier_capture(self):
+        item = self.paused("Read the new heading")
+        item.interrupt_at(1, self.session.frame, True)
+        self.send("frame", app="source", window="A", seq=2, image="before the next edit")
+        self.send("takeover", serial=2)
+        self.send("frame", app="source", window="A", seq=3, image="")
+        self.models.ask.return_value = {"progress": "remaining"}
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.models.ask.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+        self.assertIn("fresh view", self.output("reply")[-1]["text"])
+
+    async def test_background_landing_cannot_rebind_the_task(self):
+        item = await self.navigate(plan("open", target="preview"), "com.apple.Preview", foreground=False)
+        self.assertEqual(item.target, ("source", "A", None))
+        self.assertTrue(item.needs_review)
+        self.assertEqual(len(self.output("action")), 1)
+
+    async def test_cannot_cancel_the_only_task_for_an_unknown_spoken_number(self):
+        item = self.book.begin("Read the title", self.session.frame)
+        await self.speak("Cancel task seven", {"intent": "cancel"}, {"task_number": "unclear"})
+        self.assertEqual(item.status, "paused")
+        self.assertIn("number", self.output("reply")[-1]["text"])
+        self.models.reason.assert_not_awaited()
+
+    async def test_number_in_a_supplement_is_not_an_implicit_task_switch(self):
+        item = self.paused("Read the report")
+        self.paused("Second task")
+        self.book.interrupted = item
+        self.models.reason.return_value = plan()
+        await self.speak(
+            "Use the 2024 figures", {"intent": "supplement_task"}, {"task_number": "content"}
+        )
+        self.assertEqual(item.details, ["Use the 2024 figures"])
+        self.assertFalse(self.book.records[2].resumed)
+        self.assertEqual(item.status, "finished")
+
+    async def test_second_switch_during_browser_readiness_rejects_the_landing(self):
+        self.session.settings = replace(self.session.settings, continuous=True)
+        item = await self.navigate(plan("open", target="chrome"), "com.google.Chrome")
+        self.send("frame", app="other", window="C", seq=3, image="other")
+        self.send("frame", app="com.google.Chrome", window="B", seq=4, image="new")
+        self.send(
+            "controls", window="B", seq=4, items=[{"id": "c" * 16, "label": "Next", "role": "AXButton"}]
+        )
+        await self.settle()
+        self.assertEqual(item.target, ("source", "A", None))
+        self.assertEqual(item.status, "review")
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertIn("destination changed", self.output("error")[-1]["message"])
+
+    async def test_repeated_resume_requires_the_destination_after_a_verified_launch(self):
+        item = self.paused("Open Preview and inspect its title")
+        launch = plan("open", target="preview")
+        launch.more = True
+        reached = asyncio.Event()
+
+        async def reason(state, image, **kwargs):
+            if image == "first":
+                return launch
+            reached.set()
+            await asyncio.Event().wait()
+
+        self.models.reason.side_effect = reason
+        self.send("say", text="/resume 1")
+        await self.settle()
+        (proposal,) = self.output("action")
+        self.send("receipt", id=proposal["id"], result="ok")
+        self.send("frame", app="com.apple.Preview", window="B", seq=2, image="document")
+        await asyncio.wait_for(reached.wait(), 1)
+        self.send("say", text="/pause")
+        await self.settle()
+        self.assertFalse(item.needs_review)
+        self.send("frame", app="source", window="A", seq=3, image="first")
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.models.ask.assert_not_awaited()
+        self.assertIn("original foreground window", self.output("reply")[-1]["text"])
+        self.send("frame", app="com.apple.Preview", window="B", seq=4, image="document")
+        self.models.ask.return_value = {"progress": "done"}
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual(item.status, "finished")
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertEqual(self.models.ask.await_args.args[2], "document")

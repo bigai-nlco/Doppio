@@ -393,6 +393,8 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         async def decide(state, questions, *args):
             if "interruption" in questions:
                 return {"interruption": "interrupt"}
+            if "task_number" in questions:
+                return {"task_number": "implicit"}
             contexts.append(state.get("interrupted_task"))
             return {"intent": "supplement_task" if contexts[-1] else "ignore"}
 

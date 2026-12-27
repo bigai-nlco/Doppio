@@ -15,6 +15,7 @@ from ...domain.decisions import (
     UnverifiedReaction,
     question,
 )
+from ...domain.tasks import surface
 from ..perception import editor_comparison
 from ..ports import Decisions
 from ..scope import button_name, names_button
@@ -36,11 +37,29 @@ async def landing_frame(work: Work, action: Open | Search, before: Frame, pace: 
         destinations=destinations,
         require_change=isinstance(action, Search) or key in {"gmail", "excalidraw"},
     )
+    landing = current
     if current.app == APPLICATIONS["chrome"] and work.settings.continuous:
         # A tab strip or blank loading page can change long before the document.
         # Wait for page controls or a quiet pair of observations. Animated sites
         # remain bounded. Do not carry the old window through a second switch.
         current = await ready_page(work, current)
+    work.ui.check_current()
+    # Only a settled, authorized launch or search may move a task to a new surface.
+    # A second window switch during browser readiness invalidates that landing.
+    if work.task:
+        target = surface(current)
+        if (
+            not target
+            or current.app not in destinations
+            or not landing.same_surface(current)
+            or current.surface_seq > landing.seq
+            or not current.same_surface(work.desktop.frame)
+            or work.desktop.frame.surface_seq > current.seq
+        ):
+            raise Rejected("The navigation destination changed. Check the window before continuing.")
+        work.task.target = target
+        if current.image != before.image:
+            work.task.observed()
     work.state.task_window = current.target
     return current
 

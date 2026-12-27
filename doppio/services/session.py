@@ -23,7 +23,7 @@ from .intent import Candidate, IntentCache
 from .jobs import Jobs
 from .observation import ObservationPolicy
 from .playback import play
-from .tasks import check_watches, command, manage, reconcile
+from .tasks import check_watches, command, manage, reconcile, spoken_task
 from .voice import VoiceInput
 
 # Bound the entire hold, including recognition and a potential reasoning fallback.
@@ -757,6 +757,12 @@ class SessionController:
     async def _resume(
         self, item: Task, source: str, *, automatic=False, revision="", supplement="", answer=""
     ) -> bool:
+        if item.needs_review:
+            self.reply(
+                f"#{item.id} needs review. Check the result before starting a fresh task with /new TEXT.",
+                spoken=False,
+            )
+            return False
         try:
             if revision or supplement or answer:
                 if not item.target or surface(self.frame) != item.target:
@@ -781,6 +787,7 @@ class SessionController:
                 if asyncio.current_task() is self.jobs.get("work"):
                     self._reviewing = None
         except Rejected as exc:
+            self.check_current()
             self.reply(str(exc), spoken=False)
             return False
         self.check_current()
@@ -893,13 +900,36 @@ class SessionController:
         if intent == "ignore" and interrupted and interrupted is self.tasks.interrupted:
             await self._offer(interrupted, source)
             return
+        named = None
+        if source == "speech" and intent in {
+            "resume_task",
+            "handback_task",
+            "pause_task",
+            "cancel",
+            "revise_task",
+            "supplement_task",
+        }:
+            try:
+                named = await spoken_task(self.models, self.tasks, text, intent)
+            except Rejected as exc:
+                self.check_current()
+                self.reply(str(exc), spoken=False)
+                return
+            self.check_current()
+        focus = self.tasks.current or self.tasks.interrupted
         if source == "proactive" or intent in {"ignore", "cancel", "stop"}:
-            if intent == "cancel":
-                self.tasks.cancel_current()
+            if intent == "cancel" and (item := named or focus):
+                self.tasks.cancel(item, self.state)
+                if item is not focus:
+                    self.reply(item.label(), spoken=False)
+                    return
             await execute(work, text, source, intent, route, direct=direct)
             return
         if intent in {"revise_task", "supplement_task", "handback_task"}:
-            item = self.tasks.interrupted or self.tasks.current
+            if named and named is not focus and intent != "handback_task":
+                self.reply("That task is not active. Choose it with /resume NUMBER first.", spoken=False)
+                return
+            item = named or focus
             if not item and local:
                 try:
                     item = self.tasks.select("")
@@ -928,7 +958,9 @@ class SessionController:
             intent, route, direct = "command", None, None
         elif local or intent in TASK_INTENTS:
             arg = local[1] if local else text if intent == "watch_task" else ""
-            if intent == "resume_task" and not arg and self.tasks.offered:
+            if named:
+                arg = str(named.id)
+            elif intent == "resume_task" and not arg and self.tasks.offered:
                 arg = str(self.tasks.offered)
             try:
                 result = manage(
@@ -969,7 +1001,12 @@ class SessionController:
         elif (
             self.tasks.current
             and self.tasks.current.status == "waiting"
-            and (intent == "clarify" or self.tasks.current.resumed or self.tasks.current.checklist)
+            and (
+                intent == "clarify"
+                or self.tasks.current.resumed
+                or self.tasks.current.checklist
+                or self.tasks.current.verification_blocked
+            )
         ):
             # A clarification cannot route a restored task through a direct desktop shortcut.
             if intent == "clarify":

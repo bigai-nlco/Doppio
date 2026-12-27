@@ -561,7 +561,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.session.heard("start", "")
         self.policy.reason.side_effect = None
         self.policy.reason.return_value = plan()
-        self.policy.ask.return_value = {"intent": "supplement_task"}
+        self.policy.ask.side_effect = [{"intent": "supplement_task"}, {"task_number": "implicit"}]
         self.send("frame", app="a", window="scope", seq=2, image="updated")
         self.session.heard("final", "Figures are in euros")
         await self.settle()
@@ -569,7 +569,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(image, "updated")
         self.assertEqual(state["resumed_task"]["goal"], "Summarize the budget")
         self.assertIn("Figures are in euros", state["current_request"])
-        intent_state, questions = self.policy.ask.await_args.args[:2]
+        intent_state, questions = self.policy.ask.await_args_list[0].args[:2]
         self.assertEqual(intent_state["interrupted_task"]["goal"], "Summarize the budget")
         self.assertIn("supplement_task", questions["intent"]["criteria"])
         self.assertEqual(list(self.session.tasks.records), [1])
@@ -808,7 +808,9 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.session.tasks.records[1].handoff)
         self.policy.ask.side_effect = [
             {"intent": "supplement_task"},
+            {"task_number": "implicit"},
             {"intent": "handback_task"},
+            {"task_number": "implicit"},
             {"progress": "remaining"},
         ]
         self.policy.reason.side_effect = None
@@ -816,7 +818,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.session.heard("start", "")
         self.session.heard("final", "The chart is in euros")
         await self.settle()
-        self.assertEqual(self.policy.ask.await_count, 2)
+        self.assertEqual(self.policy.ask.await_count, 3)
         self.assertTrue(self.session.tasks.records[1].handoff)
         self.session.heard("start", "")
         self.session.heard("final", "I'm done, take over")
@@ -1524,7 +1526,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         first = self.output("action")[0]
         self.session.heard("start", "")
-        self.policy.ask.return_value = {"intent": "pause_task"}
+        self.policy.ask.side_effect = [{"intent": "pause_task"}, {"task_number": "implicit"}]
         self.session.heard("final", "Pause this task")
         await self.settle()
         self.send("receipt", id=first["id"], result="ok")
@@ -1601,7 +1603,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(expected, summary)
         self.policy.reason.reset_mock()
         self.session.heard("start", "")
-        self.policy.ask.return_value = {"intent": "resume_task"}
+        self.policy.ask.side_effect = [{"intent": "resume_task"}, {"task_number": "implicit"}]
         self.session.heard("final", "Continue")
         await self.settle()
         self.assertIn("number", self.output("reply")[-1]["text"])
@@ -1620,7 +1622,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(started.wait(), 1)
         self.session.heard("start", "")
         started.clear()
-        self.policy.ask.return_value = {"intent": "revise_task"}
+        self.policy.ask.side_effect = [{"intent": "revise_task"}, {"task_number": "implicit"}]
         self.session.heard("partial", "Only the title")
         await self.settle()
         self.assertEqual(self.session.tasks.records[1].status, "paused")
@@ -1629,7 +1631,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.tasks.records[1].revision, "Only the title")
         self.assertEqual(self.session.tasks.records[1].status, "running")
         self.session.heard("start", "")
-        self.policy.ask.return_value = {"intent": "cancel"}
+        self.policy.ask.side_effect = [{"intent": "cancel"}, {"task_number": "implicit"}]
         self.session.heard("final", "Cancel this task")
         await self.settle()
         self.assertEqual(self.session.tasks.records[1].status, "cancelled")

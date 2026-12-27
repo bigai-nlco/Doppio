@@ -14,7 +14,7 @@ TASK_LIMIT = 16
 TASK_INTENTS = {
     "list_tasks": "Only list this assistant's tasks, not tasks in another application.",
     "pause_task": "Only pause the current assistant task and keep it for later.",
-    "resume_task": "Explicitly resume the paused assistant task, no new instruction or change.",
+    "resume_task": "Resume a paused assistant task, optionally by number, without changing the request.",
     "watch_task": "Only request a one-time alert for a visible condition in the shared window. No other action.",
     "insert_task": "Explicitly set aside the previous goal and do a different task first.",
     "supplement_task": "Add a missing fact to an interrupted task without changing its objective. Exclude unrelated speech, consent or new tasks.",
@@ -339,8 +339,12 @@ class TaskBook:
 
     def interrupt(self, state: Conversation, epoch: int, frame: Frame | None, *, manual: bool) -> None:
         task = self.current
-        if manual and not task and self.interrupted:
-            self.interrupted.interrupt_at(epoch, frame, True)
+        if manual:
+            # A handback can be interrupted while its checkpoint is detached.
+            # Every subsequent physical edit retires earlier handback evidence.
+            for item in self.records.values():
+                if item.status in {"paused", "review"} and (item.handoff or item is self.interrupted):
+                    item.interrupt_at(epoch, frame, True)
         if task and (task.status == "running" or manual and task.status == "waiting"):
             task.interrupt_at(epoch, frame, manual)
             task.checkpoint(state)
@@ -390,12 +394,15 @@ class TaskBook:
         self.current = None
         return item
 
-    def select(self, number: str, *, cancel=False) -> Task:
-        candidates = [
+    def candidates(self, *, cancel=False) -> list[Task]:
+        return [
             t
             for t in self.records.values()
             if t.status not in TERMINAL and (cancel or t.status != "watching")
         ]
+
+    def select(self, number: str, *, cancel=False) -> Task:
+        candidates = self.candidates(cancel=cancel)
         if number:
             candidates = [t for t in candidates if str(t.id) == number]
         if len(candidates) != 1:
@@ -407,11 +414,12 @@ class TaskBook:
             t for t in self.records.values() if t.status == "watching" and t.target == surface(frame)
         ]
 
-    def cancel_current(self) -> None:
-        task = self.current or self.interrupted
-        if task:
-            task.status = "cancelled"
-            self.current = self.interrupted = None
+    def cancel(self, item: Task, state: Conversation) -> None:
+        if item is self.current or item is self.interrupted:
+            self.detach(state)
+        if item.id == self.offered:
+            self.offered = None
+        item.status = "cancelled"
 
     def stop_watches(self) -> None:
         for item in self.records.values():
