@@ -567,8 +567,6 @@ async def _execute(
     if intent == "launch" and not guide and source in {"typed", "speech"}:
         try:
             if await launch_only(work, text):
-                if work.task:
-                    work.task.proof = "gesture"
                 return
         except Uncertain:
             # The fast path has no accepted target. The committed command can

@@ -2020,6 +2020,27 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tasks[22].goal, "Describe chart 17")
         self.assertNotIn("Condition", str(self.policy.metric.call_args_list))
 
+    async def test_new_during_routing_preserves_the_typed_parent(self):
+        routing = asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            routing.set()
+            await asyncio.Event().wait()
+
+        self.policy.ask.side_effect = hold
+        self.send("say", text="Review the report")
+        await asyncio.wait_for(routing.wait(), 1)
+        self.policy.ask.side_effect = None
+        self.policy.reason.return_value = plan()
+        self.send("say", text="/new Read the title")
+        await self.settle()
+        parent, child = self.session.tasks.records.values()
+        self.assertEqual((parent.goal, parent.status), ("Review the report", "paused"))
+        self.assertEqual(parent.target, ("a", "scope", None))
+        self.assertEqual((child.goal, child.parent), ("Read the title", parent.id))
+        self.assertEqual(self.session.tasks.offered, parent.id)
+        self.assertFalse(self.output("action"))
+
     async def test_task_resume_during_routing_requires_new_review_for_original_goal(self):
         self.send("control", epoch=2, mode="start", control=True, continuous=True)
         self.send("frame", epoch=2, app="a", window="scope", seq=1, image="first")

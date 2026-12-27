@@ -404,6 +404,16 @@ class BatchedIntent(unittest.IsolatedAsyncioTestCase):
         _, questions = self.models.ask.await_args.args
         self.assertNotIn("photobooth", questions["direct_target"]["criteria"].values())
         self.assertTrue({"routing", "direct_scope", "direct_target"} <= questions.keys())
+        task = self.session.tasks.current
+        self.send("receipt", id=action["id"], result="ok", posted_at_ns=100)
+        await self.output()
+        self.assertIsNone(task.completion)
+        self.send(
+            "frame", app="com.apple.Preview", window="document", seq=2, image="new", captured_at_ns=200
+        )
+        await self.output()
+        self.assertEqual(task.target, ("com.apple.Preview", "document", None))
+        self.assertEqual(task.status, "finished")
 
     async def test_one_button_press_and_no_label_tree_in_request(self):
         self.models.ask.return_value = dict(

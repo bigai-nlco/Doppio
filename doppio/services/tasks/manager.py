@@ -148,8 +148,13 @@ class TaskManager:
             self._speech_interruption = current
 
     def preserve_pending(self, request: Request, *, control: bool) -> None:
-        if self._routing and request.local == ("pause_task", ""):
-            # Explicit pause commits the request even if classification has not finished.
+        if not self._routing or not request.local:
+            return
+        command, argument = request.local
+        if (command == "pause_task" and not argument) or (
+            command == "new_task" and argument and len(request.text) <= 5000
+        ):
+            # Both commands set aside the pending goal before revocation cancels routing.
             pending, origin = self._routing
             self.book.begin(pending, origin).guidance_only = not control
 
