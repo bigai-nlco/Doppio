@@ -1069,6 +1069,7 @@ class SessionController:
         scene = self.desktop.perception
         previous: SceneSnapshot | None = None
         last_review: tuple[asyncio.Task[ReviewResult], object] | None = None
+        wait_for_scan = False
         while True:
             await asyncio.sleep(tick)
             if previous and (
@@ -1079,12 +1080,11 @@ class SessionController:
                 previous = None
             if last_review is not None and last_review[0].done():
                 review_task, review_generation = last_review
-                if (
-                    not review_task.cancelled()
-                    and review_task.exception() is None
-                    and review_task.result() is ReviewResult.STALE
-                ):
-                    policy.retry_generation = review_generation
+                if not review_task.cancelled() and review_task.exception() is None:
+                    result = review_task.result()
+                    if result in {ReviewResult.STALE, ReviewResult.DEFERRED}:
+                        policy.retry_generation = review_generation
+                        wait_for_scan = result is ReviewResult.DEFERRED
                 last_review = None
             if watch_serial != self.tasks.watch_serial:
                 watch_serial = self.tasks.watch_serial
@@ -1092,6 +1092,14 @@ class SessionController:
                 policy.last = None
                 policy.retry_generation = None
             if policy.retry_current(self.frame, scene.generation):
+                if wait_for_scan:
+                    # No question has run yet. Preserve the retry until this view
+                    # has a complete inventory and no blocking modal.
+                    latest = scene.snapshot()
+                    ready = latest is not None and latest.controls_complete and not latest.modal_active
+                    del latest
+                    if not ready:
+                        continue
                 # A stale read gets one quiet, rate-limited retry. Foreground
                 # commands own their own jobs and can revoke this wait.
                 try:

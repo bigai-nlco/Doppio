@@ -334,6 +334,32 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy.reason.await_count, 1)
         self.assertFalse(any(e["event"] in {"reply", "action"} for e in self.events))
 
+    async def test_idle_goal_waits_for_complete_scan_without_another_repaint(self):
+        self.send("control", mode="start", proactive=True, control=True)
+        self.frame(1, "dialog")
+        self.send("controls", window="w", seq=1, items=[dict(FIRST, modal=True)])
+        self.frame(2, "result")
+        task = self.session.tasks.create("Check the result", self.session.frame)
+        task.set_subgoals(["Check the result"])
+        task.status = "paused"
+        reviewed = asyncio.Event()
+
+        async def vote(*args):
+            reviewed.set()
+            return {"t0_progress": "done", "t0_g1": "visible"}
+
+        self.policy.ask.side_effect = vote
+        self.send("controls", window="w", seq=2, items=[FIRST], partial=True)
+        await asyncio.sleep(0.15)
+        self.policy.ask.assert_not_awaited()
+        self.assertEqual(task.status, "paused")
+        self.send("controls", window="w", seq=2, items=[])
+        await asyncio.wait_for(reviewed.wait(), 1)
+        await asyncio.sleep(0.08)
+        self.policy.ask.assert_awaited_once()
+        self.assertEqual(task.status, "finished")
+        self.assertFalse(any(e["event"] == "action" for e in self.events))
+
     async def test_idle_observer_prioritizes_local_change_without_extra_calls(self):
         self.send("control", mode="start", proactive=True)
         self.frame(1, pixels())
