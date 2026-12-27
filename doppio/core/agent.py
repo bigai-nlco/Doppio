@@ -660,6 +660,7 @@ async def plan_steps(
         work.ui.check_current()
         recovery.check()
         frame = work.desktop.frame
+        step_view = frame if resumed_task else None
         work.desktop.metric("turn_step", step + 1)
         if work.task:
             work.task.steps += 1
@@ -708,6 +709,17 @@ async def plan_steps(
         ):
             if await recover(frame, "background"):
                 frame = work.desktop.frame
+        if resumed_task and (
+            not step_view
+            or not step_view.same_view(frame)
+            or frame.surface_seq > step_view.seq
+            or work.desktop.image_revision > step_view.seq
+            or frame.controls_incomplete
+            or work.desktop.modal_active
+            or not work.task
+            or work.task.target != task_surface(frame)
+        ):
+            raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         image = frame.image if frame else ""
         allowed = available(frame.app if frame else None, guide, work.settings.assisted, source)
         if frame and frame.desktop:
@@ -763,6 +775,7 @@ async def plan_steps(
             }
             if resumed_task["from_previous_session"]:
                 allowed &= {"ask", "fail", "done", "overlay"}
+        resumed_view = Observation.capture(work.desktop, frame) if resumed_task and frame else None
         state = snapshot(work, text, source, frame, allowed)
         checklist_view = None
         if work.task and work.task.checklist and not (goal.surface or selected):
@@ -1198,12 +1211,6 @@ async def plan_steps(
         work.ui.check_current()
         if proactive and (not frame or not frame.same_view(work.desktop.frame)):
             return
-        if resumed_task and (
-            not frame
-            or not frame.same_view(work.desktop.frame)
-            or work.desktop.frame.surface_seq > frame.seq
-        ):
-            raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         stage = state.get("navigation_progress")
         if (
             frame
@@ -1396,6 +1403,13 @@ async def plan_steps(
                 raise MissingTarget("The requested gesture could not be verified.")
         recovery.check()
         verify(action, allowed, work, frame)
+        if resumed_task and (
+            not resumed_view
+            or not resumed_view.current(work.desktop)
+            or work.desktop.frame.controls_incomplete
+            or work.desktop.modal_active
+        ):
+            raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         if checklist_view and not checklist_view.current(work.desktop):
             raise Rejected("The task view changed during planning. Inspect before continuing.")
         if work.task and state.get("allow_subgoals") and plan.subgoals:

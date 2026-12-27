@@ -87,6 +87,7 @@ class SessionController:
         self.settings: Settings | None = None
         self.state = Conversation()
         self.tasks = TaskBook()
+        self._reviewing: Task | None = None
         self.task_updates = False
         self._task_proposal: str | None = None
         self._turn_reply = ""
@@ -151,10 +152,22 @@ class SessionController:
     def marks(self) -> dict[str, dict]:
         return self.state.marks
 
-    def _check_resumed_action(self, action: dict) -> None:
+    def _check_resumed_action(self, action: dict, reviewed: Frame) -> None:
         item = self.tasks.current
         if item and item.resumed:
             item.check_new_action(action, self.frame)
+            if (
+                self.desktop.modal_active
+                or self.frame.controls_incomplete
+                or self.frame.incomplete_seq != reviewed.incomplete_seq
+                or (
+                    reviewed.control_revision is not None
+                    and reviewed.control_revision != self.desktop.control_revision
+                )
+                or self.desktop.image_revision > reviewed.seq
+                or self.frame.surface_seq > reviewed.seq
+            ):
+                raise Rejected("The view changed before resumed input. Inspect before continuing.")
 
     def _observed(self) -> None:
         if self.tasks.current:
@@ -248,6 +261,10 @@ class SessionController:
         self._task_proposal = None
         self._turn_reply = ""
         self._speech_interruption = None
+        # An explicitly selected task can still be detached during visual review.
+        if takeover and self._reviewing:
+            self._reviewing.interrupt_at(self.epoch, self.frame, True)
+        self._reviewing = None
         self.tasks.interrupt(self.state, self.epoch, self.frame, manual=bool(takeover))
         self.scheduler.cancel("work")
         self.scheduler.cancel("tts")
@@ -737,10 +754,13 @@ class SessionController:
         self, item: Task, source: str, *, automatic=False, revision="", supplement="", answer=""
     ) -> bool:
         try:
-            if revision or supplement or (answer and item.checklist):
+            if revision or supplement or answer:
                 if not item.target or surface(self.frame) != item.target:
                     raise Rejected("Return to the original foreground window before updating this task.")
                 item.amend(revision, supplement or answer)
+                item.guidance_only |= not self.settings.control or asks_for_instructions(
+                    revision or supplement or answer
+                )
                 if revision and not item.bookmark:
                     # Bind this turn's committed request even if review must wait for handback.
                     self._publish_tasks(revised=item.id)
@@ -750,7 +770,12 @@ class SessionController:
                         spoken=False,
                     )
                     return False
-            result = await reconcile(self, item, automatic=automatic)
+            self._reviewing = item
+            try:
+                result = await reconcile(self, item, automatic=automatic)
+            finally:
+                if asyncio.current_task() is self.jobs.get("work"):
+                    self._reviewing = None
         except Rejected as exc:
             self.reply(str(exc), spoken=False)
             return False
@@ -792,6 +817,12 @@ class SessionController:
         )
         return True
 
+    def _begin_task(self, text: str) -> Task:
+        if self.tasks.interrupted and self.tasks.interrupted.handoff:
+            # Retain interruption evidence until a distinct new command actually starts.
+            self.tasks.detach(self.state)
+        return self.tasks.begin(text, self.frame)
+
     async def _run_turn(self, text: str, source: str) -> None:
         work = self._work()
         interrupted = self._speech_interruption
@@ -812,7 +843,7 @@ class SessionController:
         if not (held and held.handoff and held.question):
             held = None
         if source == "typed" and not local and not self.tasks.current and not held:
-            created = self.tasks.begin(text, self.frame)
+            created = self._begin_task(text)
             created.guidance_only = not self.settings.control
             self._publish_tasks()
         started = time.monotonic()
@@ -896,7 +927,15 @@ class SessionController:
             if intent == "resume_task" and not arg and self.tasks.offered:
                 arg = str(self.tasks.offered)
             try:
-                result = manage(self.tasks, self.state, self.frame, intent, arg, self.settings.proactive)
+                result = manage(
+                    self.tasks,
+                    self.state,
+                    self.frame,
+                    intent,
+                    arg,
+                    self.settings.proactive,
+                    self.cfg.decision.images,
+                )
             except Rejected as exc:
                 result = str(exc)
             if isinstance(result, str):
@@ -917,6 +956,7 @@ class SessionController:
                 return
             if intent != "clarify":
                 held.held_answer = text
+                held.guidance_only |= not self.settings.control or asks_for_instructions(text)
             self.reply(
                 f"You have control. Use /resume {held.id} to continue or /new TEXT for a new task.",
                 spoken=False,
@@ -928,10 +968,14 @@ class SessionController:
             and self.tasks.current.status == "waiting"
         ):
             # A clarification cannot route a restored task through a direct desktop shortcut.
+            if intent == "clarify":
+                self.reply(self.tasks.current.question["question"], spoken=False)
+                self.emit("question")
+                return
             await self._resume(self.tasks.current, source, answer=text)
             return
         else:
-            item = self.tasks.begin(text, self.frame)
+            item = self._begin_task(text)
         item.guidance_only |= not self.settings.control
         work = replace(work, task=item)
         self._publish_tasks()

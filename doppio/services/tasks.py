@@ -32,7 +32,13 @@ def command(text: str) -> tuple[str, str] | None:
 
 
 def manage(
-    book: TaskBook, state: Conversation, frame: Frame | None, operation: str, arg: str, proactive: bool
+    book: TaskBook,
+    state: Conversation,
+    frame: Frame | None,
+    operation: str,
+    arg: str,
+    proactive: bool,
+    visual: bool,
 ) -> str | Task:
     """Return local feedback or the selected task for clarification / fresh planning."""
     if operation == "auto_return":
@@ -54,6 +60,8 @@ def manage(
     if operation == "watch_task":
         if not proactive:
             raise Rejected("Enable Proactive hints to watch a visible condition.")
+        if not visual:
+            raise Rejected("Visual decisions are required to watch a condition.")
         if not surface(frame) or not 0 < len(arg) <= 500:
             raise Rejected("Use /watch with a short condition in a shared foreground window.")
         if sum(t.status == "watching" for t in book.records.values()) >= 4:
@@ -155,10 +163,20 @@ async def reconcile(session, item: Task, *, automatic: bool) -> str:
 async def check_watches(session, frame: Frame) -> None:
     """One visual choice batch. Results may notify but can never authorize input."""
     session.check_current()
-    if not frame.same_view(session.frame) or session.frame.surface_seq > frame.seq:
+
+    def current() -> bool:
+        # A watch sees pixels only. A late control scan cannot invalidate a static image.
+        return (
+            session.cfg.decision.images
+            and time.monotonic() - frame.received < 12
+            and frame.same_view(session.frame)
+            and session.frame.surface_seq <= frame.seq
+            and session.desktop.image_revision <= frame.seq
+        )
+
+    if not current():
         return
     watches = session.tasks.watches(frame)
-    revision = session.desktop.image_revision
     questions = {
         f"w{i}": question(
             f"Is condition w{i} in watch_conditions clearly satisfied in the current image? "
@@ -170,11 +188,7 @@ async def check_watches(session, frame: Frame) -> None:
     state = {"watch_conditions": {key: task.goal for key, task in zip(questions, watches, strict=True)}}
     votes = await session.models.ask(state, questions, frame.image)
     session.check_current()
-    if (
-        revision != session.desktop.image_revision
-        or not frame.same_view(session.frame)
-        or session.frame.surface_seq > frame.seq
-    ):
+    if not current():
         return
     triggered = []
     for key, task in zip(questions, watches, strict=True):

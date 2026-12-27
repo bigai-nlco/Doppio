@@ -56,9 +56,9 @@ Use the command field to manage tasks within this session. Submitting **any** co
 | `/revise Only check the totals` | Change the scope of the interrupted task. |
 | `/auto on` or `/auto off` | Enable or disable automatic return for this session. Pausing the session turns it off. |
 | `/cancel 1` | Retire one unfinished task or reminder. Other reminders remain available. |
-| `/watch The download shows Complete` | Request one silent visual alert for this window. Enable **Settings → Desktop → Proactive hints** first. |
+| `/watch The download shows Complete` | Request one silent visual alert for this window. Enable **Settings → Desktop → Proactive hints** and image input for the decision model. |
 
-For a request such as “Show totals and hide notes”, Doppio can track both results when they can be checked together in the same window. Use `/tasks 1` to see which results were visible, remaining, unknown or unchecked. These labels describe the last check. Opening the list does not refresh them. A revision discards the previous checklist. The Mac panel still shows recent operations. Checklist details are available through the command field and stay in the current session.
+For a request such as “Show totals and hide notes”, Doppio can track both results when they can be checked together in the same window. Use `/tasks 1` to see which results were visible, remaining, unknown or unchecked. These labels describe the last check. Opening the list does not refresh them. A revision discards the previous checklist. If you ask how to do something while revising or answering a resumed task, Doppio limits that task to guidance. Use `/new` for a separate action request. The Mac panel still shows recent operations. Checklist details are available through the command field and stay in the current session.
 
 If Doppio asks which sheet to review, type `/new Explain this chart`. When ready, return to the workbook and use `/tasks` followed by `/resume 1` with the actual number. Doppio repeats the pending question. If planning was interrupted before input, it can plan again on the current view. A task marked **review** may have unfinished outcomes or uncertain input. Inspect the result. When resume is available, Doppio checks the current view before planning remaining work. Give a fresh instruction for an unconfirmed operation.
 

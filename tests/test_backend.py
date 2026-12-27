@@ -23,6 +23,7 @@ from doppio.providers.gateway import Models
 from doppio.providers.http import read_json
 from doppio.runtime import Session, describe
 from doppio.services.jobs import Jobs
+from doppio.services.tasks import check_watches
 
 
 def config():
@@ -1196,6 +1197,147 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.session.tasks.current)
         self.assertFalse(self.output("action"))
 
+    async def test_resume_revision_cannot_turn_a_how_to_question_into_input(self):
+        item = self.session.tasks.begin("Update the report", self.session.frame)
+        self.send("say", text="/revise How do I update the report?")
+        await self.settle()
+        self.assertFalse(self.output("action"))
+        self.assertTrue(item.guidance_only)
+        self.assertNotIn("click", self.policy.reason.await_args.args[0]["available_ops"])
+
+    async def test_resume_keeps_reviewed_pixels_through_control_discovery(self):
+        self.send("control", epoch=2, mode="start", control=True, continuous=True)
+        app = "com.google.Chrome"
+        self.send("frame", epoch=2, app=app, window="scope", seq=1, image="first")
+        item = self.session.tasks.begin("Select the next page", self.session.frame)
+
+        async def discover(*args, **kwargs):
+            self.send("frame", epoch=2, app=app, window="scope", seq=2, image="different")
+
+        self.session.desktop.visible_controls = AsyncMock(side_effect=discover)
+        self.send("say", epoch=2, text="/resume 1")
+        await self.settle()
+        self.session.desktop.visible_controls.assert_awaited_once()
+        self.policy.reason.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+        self.assertEqual(item.status, "paused")
+
+    async def test_resume_rejects_a_transient_repaint_during_planning(self):
+        async def repaint(*args, **kwargs):
+            self.send("frame", app="a", window="scope", seq=2, image="other")
+            self.send("frame", app="a", window="scope", seq=3, image="first")
+            return plan("click", x=0.2, y=0.3)
+
+        item = self.session.tasks.begin("Select the next page", self.session.frame)
+        self.policy.reason.side_effect = repaint
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertFalse(self.output("action"))
+        self.assertEqual(item.status, "paused")
+
+    async def test_resume_rejects_a_dialog_that_appears_during_planning(self):
+        async def show_modal(*args, **kwargs):
+            self.send(
+                "controls",
+                window="scope",
+                items=[{"id": "a" * 16, "label": "Confirm", "role": "AXButton", "modal": True}],
+            )
+            return plan("click", x=0.2, y=0.3)
+
+        item = self.session.tasks.begin("Select the next page", self.session.frame)
+        self.policy.reason.side_effect = show_modal
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertTrue(self.session.desktop.modal_active)
+        self.assertFalse(self.output("action"))
+        self.assertEqual(item.status, "paused")
+
+    async def test_resume_rechecks_the_view_after_the_speech_fence(self):
+        async def repaint():
+            self.send("frame", app="a", window="scope", seq=2, image="other")
+            self.send("frame", app="a", window="scope", seq=3, image="first")
+
+        item = self.session.tasks.begin("Select the next page", self.session.frame)
+        self.session.desktop.before_input = repaint
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual(self.session.frame.seq, 3)
+        self.assertFalse(self.output("action"))
+        self.assertEqual(item.status, "paused")
+
+    async def test_resume_uncertain_reply_keeps_question_and_never_acts(self):
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which month?")
+        self.send("say", text="Fill the report")
+        await self.settle()
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.reason.return_value = plan("click", x=0.1, y=0.2)
+        self.policy.ask.side_effect = Uncertain("Ambiguous")
+        self.session.heard("start", "")
+        self.session.heard("final", "Maybe")
+        await self.settle()
+        self.assertFalse(self.output("action"))
+        self.assertEqual(self.session.tasks.current.status, "waiting")
+        self.assertEqual(self.session.tasks.current.details, [])
+        self.assertEqual(self.output("reply")[-1]["text"], "Which month?")
+        self.policy.reason.assert_awaited_once()
+
+    async def test_resume_takeover_during_detached_review_requires_new_capture(self):
+        started = asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        item = self.interrupt_observed_edit()
+        self.send("say", text="/pause")
+        await self.settle()
+        self.send("frame", app="a", window="scope", seq=3, image="third", captured_at_ns=120)
+        self.policy.ask.side_effect = hold
+        self.send("say", text="/resume 1")
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("takeover", serial=1)
+        await self.settle()
+        self.policy.ask.side_effect = None
+        self.policy.ask.return_value = {"progress": "done"}
+        self.send("frame", app="a", window="scope", seq=4, image="", captured_at_ns=130)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertTrue(item.handoff)
+        self.assertEqual(item.status, "paused")
+        self.policy.ask.assert_awaited_once()
+        self.assertIn("fresh view", self.output("reply")[-1]["text"])
+
+    async def test_takeover_new_command_drops_the_old_tasks_memory(self):
+        item = self.session.tasks.begin("Update the report", self.session.frame)
+        self.session.state.memory = "Report context"
+        self.send("takeover", serial=1)
+        self.policy.reason.return_value = plan()
+        self.send("say", text="Describe this chart")
+        await self.settle()
+        self.assertEqual(item.summary, "Report context")
+        self.assertEqual(self.policy.reason.await_args.args[0]["memory"], "")
+
+    async def test_watch_requires_visual_decisions(self):
+        self.session.cfg.decision.images = False
+        self.send("control", epoch=2, mode="start", proactive=True, control=True)
+        self.send("frame", epoch=2, app="a", window="scope", seq=1, image="waiting")
+        self.send("say", epoch=2, text="/watch Download finished")
+        await self.settle()
+        self.assertFalse(self.session.tasks.records)
+        self.assertIn("Visual", self.output("reply")[-1]["text"])
+
+    async def test_watch_ignores_an_expired_visual_result(self):
+        frame = self.session.frame
+        item = self.session.tasks.create("Download finished", frame, watch=True)
+        self.policy.ask.return_value = {"w0": "yes"}
+        with patch("doppio.services.tasks.time") as clock:
+            clock.monotonic.side_effect = [frame.received, frame.received + 13]
+            await self.session.scheduler.start("work", check_watches(self.session, frame))
+        self.policy.ask.assert_awaited_once()
+        self.assertEqual(item.status, "watching")
+        self.assertFalse(self.output("reply"))
+
     async def test_typed_revision_is_bound_to_the_view_through_planning(self):
         started = asyncio.Event()
         release = asyncio.Event()
@@ -1301,6 +1443,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         snapshot = self.policy.reason.await_args.args[0]
         self.assertEqual(snapshot["pending_question"]["request"], "Review the workbook")
         self.assertEqual(snapshot["memory"], "Check totals")
+        self.assertEqual(snapshot["resumed_task"]["details"], ["April"])
         self.assertNotIn("Explain this icon", str(snapshot))
         self.assertEqual(self.session.tasks.records[1].status, "finished")
         self.assertEqual(len(self.session.tasks.records), 2)

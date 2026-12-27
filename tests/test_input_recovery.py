@@ -678,6 +678,25 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertEqual([a["window"] for a in self.emitted("action")], ["window-" + C])
         self.assertEqual(self.session.state.task_window, C)
+        self.assertEqual(self.session.tasks.current.target, ("example", "window-" + C, C))
+
+    async def test_rebind_while_routing_preserves_the_verified_target_for_resume(self):
+        def rebind(*args, **kwargs):
+            windows = (WINDOWS[0].model_copy(update=dict(key=C)), WINDOWS[1])
+            self.session.accept(
+                frame(2, C, windows=windows).model_copy(
+                    update=dict(rebound_from=A, binding_turn=self.session.turn)
+                )
+            )
+            self.send("controls", window="window-" + C, seq=2, items=[])
+            return dict(intent="command", routing="general", window="w0", visibility="prefer")
+
+        self.models.ask.side_effect = rebind
+        self.models.reason.return_value = plan("key", key="tab")
+        self.send("say", text="Go to next field")
+        await self.drain()
+        self.assertEqual([a["window"] for a in self.emitted("action")], ["window-" + C])
+        self.assertEqual(self.session.tasks.current.target, ("example", "window-" + C, C))
 
     async def test_replacement_window_never_inherits_the_task(self):
         def reason(*args, **kwargs):

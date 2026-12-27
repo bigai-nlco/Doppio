@@ -144,6 +144,8 @@ class WindowRoute:
             ):
                 raise MissingTarget("The task window changed.")
             work.state.task_window = current.target
+            if work.task:
+                work.task.target = (current.app, current.window, current.target)
             return "command"
         if current.surface_seq > self.frame.seq:
             raise MissingTarget("The task window changed.")
@@ -183,11 +185,11 @@ class WindowRoute:
                 work.ui.check_current()
                 if not current.same_surface(work.desktop.frame):
                     raise MissingTarget("The presented window changed during discovery.")
-            if work.task:
-                work.task.target = (current.app, current.window, current.target)
             work.state.delegation = ""
             work.state.destination = ""
             work.state.marks.clear()
+        if work.task:
+            work.task.target = (current.app, current.window, current.target)
         if self.choice != "none":
             work.state.task_window = current.target
             # A request about an existing app should reach the grounded planner,
@@ -268,6 +270,8 @@ class InputRecovery:
                     raise Rejected("The task window changed again during recovery.")
                 work.desktop.metric("recovery_" + route, 1)
                 work.state.task_window = current.target
+                if work.task:
+                    work.task.target = (current.app, current.window, current.target)
                 work.state.insertion = None
                 work.state.marks.clear()
                 return work.desktop.frame

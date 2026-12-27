@@ -177,7 +177,7 @@ class NativeDesktop:
         before_input: Callable[[], Awaitable[None]] | None = None,
         *,
         observed: Callable[[], None] | None = None,
-        check_action: Callable[[dict], None] | None = None,
+        check_action: Callable[[dict, Frame], None] | None = None,
     ):
         self.emit = emit
         self.metric = metric
@@ -779,8 +779,6 @@ class NativeDesktop:
         current = self.frame
         if not self.permitted() or not frame or not current or not frame.same_surface(current):
             raise Rejected("Control requires an approved, current window")
-        if self.check_action:
-            self.check_action(action)
         if approval is not None and (
             approval not in {"purchase", "admin"}
             or routine
@@ -842,6 +840,8 @@ class NativeDesktop:
                 self.ensure_current()
                 if invalidated.is_set() or not self.permitted() or not current.same_view(self.frame):
                     raise Rejected("Input target changed. No input was dispatched.")
+        if self.check_action:
+            self.check_action(action, frame)
         if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
             raise Rejected("Input target changed. No input was dispatched.")
         if action["op"] in {"press", "fill", "insert"} and (
