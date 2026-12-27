@@ -31,7 +31,9 @@ async def spoken_task(models: Decisions, book: TaskBook, text: str, intent: str)
         )
     try:
         result = await models.ask({"utterance": text, "intent": intent}, {"task_number": prompt})
-    except Uncertain:
+    except Uncertain as exc:
+        if not digits and intent in {"revise_task", "supplement_task"}:
+            raise Uncertain("Could not confirm the target of this change.") from exc
         result = {}
     choice = result.get("task_number")
     # A model cannot override a literal ID or silently replace it with an offer.

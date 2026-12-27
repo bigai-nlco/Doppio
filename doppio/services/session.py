@@ -703,7 +703,8 @@ class SessionController:
         if local:
             intent, route, direct = local[0], None, None
         else:
-            intent, route, direct = await self.intents.resolve_turn(text, source)
+            with self.task_manager.resolving(work, request, origin):
+                intent, route, direct = await self.intents.resolve_turn(text, source)
             self.check_current()
         if (
             awaiting_controls
@@ -719,7 +720,8 @@ class SessionController:
             # A cold scan finished during routing. Reconsider an unresolved
             # window once with the new evidence. Never redirect a bound turn.
             self.record("routing_refreshed", 1)
-            intent, route, direct = await self.intents.resolve_turn(text, source)
+            with self.task_manager.resolving(work, request, origin):
+                intent, route, direct = await self.intents.resolve_turn(text, source)
             self.check_current()
             if not origin.same_surface(self.frame):
                 raise Rejected("Window changed while identifying the task.")

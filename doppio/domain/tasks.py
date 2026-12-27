@@ -137,12 +137,15 @@ class Task:
                 return "checklist"
             return None
         if self.proof == "gesture":
-            if (
-                self.receipt != "acknowledged"
-                or not self.progress
-                or self.progress[-1].operation not in {"press", "click", "scroll", "key", "open", "drag"}
-                or len(self.progress) > 1
+            # A manual arrow may first acquire a play lease. The lease posts no
+            # input, so its acknowledgement needs no intervening screen change.
+            operations = tuple(step.operation for step in self.progress)
+            if operations != ("play", "move") and not (
+                len(operations) == 1
+                and operations[0] in {"press", "click", "scroll", "key", "open", "drag", "move"}
             ):
+                return None
+            if any(step.outcome not in {"acknowledged", "observed"} for step in self.progress):
                 return None
         elif self.proof in {"guidance", "response"} and self.progress:
             return None

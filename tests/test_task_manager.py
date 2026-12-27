@@ -54,6 +54,49 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
             self.work, 1, request, request.local[0] if request.local else intent
         )
 
+    def test_acknowledged_manual_moves_do_not_fill_the_task_book(self):
+        book = self.manager.book
+        for index in range(17):
+            item = book.begin("Move right", self.frame)
+            if index == 0:
+                item.propose({"op": "play", "autonomous": False}, False)
+                item.acknowledge(True)
+            item.propose({"op": "move", "direction": "right"}, False)
+            item.acknowledge(True)
+            if index % 2:
+                item.observed()
+            item.proof = "gesture"
+            book.finish(self.work.state, failed=False)
+            self.assertEqual(item.status, "finished")
+        self.assertEqual(len(book.records), 16)
+
+    def test_gesture_proof_requires_one_confirmed_input(self):
+        for operations in (
+            (("play", True),),
+            (("play", False), ("move", True)),
+            (("play", True), ("move", False)),
+            (("move", True), ("move", True)),
+            (("click", True), ("move", True)),
+            (("play", True), ("click", True)),
+            (("move", None),),
+        ):
+            with self.subTest(operations=operations):
+                item = self.manager.book.create("Move right", self.frame)
+                for op, ok in operations:
+                    item.propose({"op": op}, False)
+                    if ok is not None:
+                        item.acknowledge(ok)
+                item.proof = "gesture"
+                self.assertIsNone(item.completion)
+
+    def test_protected_manual_move_cannot_finish_on_receipt(self):
+        item = self.manager.book.create("Move right", self.frame)
+        item.propose({"op": "move", "direction": "right"}, True)
+        item.acknowledge(True)
+        item.observed()
+        item.proof = "gesture"
+        self.assertIsNone(item.completion)
+
     async def test_failed_change_requires_explicit_revision_before_resume(self):
         task = (await self.admit("Inspect the draft")).task
         await self.admit("/pause")

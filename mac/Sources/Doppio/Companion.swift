@@ -5,14 +5,19 @@ import SwiftUI
 /// Session-only, never derived from a task title or a model response.
 struct TaskRequests {
   private var instructions: [Int: String] = [:]
-  private var resumed: (id: Int, turn: Int)?
+  private var queued: Set<Int> = []
+  private var queueTurn: Int?
+  private var resumed: (id: Int, turn: Int, viaNext: Bool)?
 
   mutating func update(
     _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil
   ) {
     let live = rows.filter(\.liveRequest)
     instructions = instructions.filter { id, _ in live.contains { $0.id == id } }
+    let pending = queued
+    queued = queued.filter { id in live.contains { $0.id == id && $0.status == .paused } }
     if let revised {
+      queued.remove(revised)
       // The service identifies the task. Only this turn's local submission supplies text.
       resumed = nil
       guard live.contains(where: { $0.id == revised }),
@@ -28,22 +33,43 @@ struct TaskRequests {
       }
       return
     }
-    let running = live.filter { $0.status == .running }
-    guard running.count == 1, let row = running.first, let submitted else {
+    guard let submitted else {
       resumed = nil
       return
     }
     let command = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
       .split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
+    let running = live.filter { $0.status == .running }
+    if command.first == "/queue" {
+      resumed = nil
+      // The first snapshot after invalidation can still contain only the old rows.
+      let added = rows.filter { row in !previous.contains { $0.id == row.id } }
+      guard !added.isEmpty, queueTurn != turn else { return }
+      queueTurn = turn
+      guard command.count == 2, running.isEmpty, added.count == 1, let row = added.first,
+        row.liveRequest, row.status == .paused, row.resumable, row.parent == nil,
+        !row.handoff, row.steps == 0, row.proposals == 0, row.receipt == .none, row.progress.isEmpty
+      else { return }
+      queued.insert(row.id)
+      instructions[row.id] = String(command[1])
+      return
+    }
+    guard running.count == 1, let row = running.first else {
+      resumed = nil
+      return
+    }
     let prior = previous.first { $0.id == row.id }
-    if command.first == "/resume" {
-      guard command.count == 2, command[1] == String(row.id),
-        prior?.resumable == true || (resumed?.id == row.id && resumed?.turn == turn)
+    let viaNext = command.first == "/next"
+    if viaNext || command.first == "/resume" {
+      let repeated = resumed?.id == row.id && resumed?.turn == turn && resumed?.viaNext == viaNext
+      let eligible = prior?.resumable == true && (!viaNext || pending.contains(row.id))
+      guard viaNext ? command.count == 1 : (command.count == 2 && command[1] == String(row.id)),
+        repeated || (eligible && resumed?.turn != turn)
       else {
         resumed = nil
         return
       }
-      resumed = (row.id, turn)
+      resumed = (row.id, turn, viaNext)
       return
     }
     resumed = nil
@@ -57,8 +83,10 @@ struct TaskRequests {
 
   func resolve(_ submitted: String, turn: Int) -> String {
     let command = submitted.split(whereSeparator: { $0.isWhitespace })
-    guard command.first == "/resume" else { return submitted }
-    guard let resumed, resumed.turn == turn, command.count == 2, command[1] == String(resumed.id)
+    let viaNext = command.first == "/next"
+    guard viaNext || command.first == "/resume" else { return submitted }
+    guard let resumed, resumed.turn == turn, resumed.viaNext == viaNext,
+      viaNext ? command.count == 1 : (command.count == 2 && command[1] == String(resumed.id))
     else { return "" }
     return instructions[resumed.id] ?? ""
   }
