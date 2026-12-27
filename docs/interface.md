@@ -136,6 +136,70 @@ The [create-avatar skill](../skills/create-avatar/SKILL.md) documents the vector
 
 ## Conversation memory
 
-Doppio keeps a short summary, recent requests and actions, and any question awaiting an answer. When you pause, it stops sharing and listening immediately. Before the session deadline, choose **Resume Doppio**, submit a new instruction or click the microphone to pick up the conversation.
+Doppio keeps a short summary, recent requests and actions, and any question awaiting an answer. In a text-only question, quote a distinctive phrase to help Doppio find an earlier request in the same conversation or task. You can also ask about a recent reply or a change in the shared foreground window. [Session memory](backend.md#session-memory) is limited. Ask about a visual change straight away. Earlier views are available for selection for two seconds. A comparison started in time can finish later if the view stays unchanged. Switching windows or pausing clears the buffer. When you pause, it stops sharing and listening immediately. Before the session deadline, choose **Resume Doppio**, submit a new instruction or click the microphone to pick up the conversation.
+
+For a short answer, Doppio may check locally whether the label in your question and the proposed value appeared together in an earlier message. The reviewer can see the matching phrase from your question and the proposed value. If several messages match equally well, quote a distinctive phrase to identify the one you mean.
 
 The timer keeps running during a pause. If the session ends or reaches its time limit (30 minutes by default), Doppio clears that context automatically. Your saved preferences and custom instructions stay in place.
+
+## Saved memory
+
+To keep a preference or a workflow tip across sessions, type `/memory help` in the bar. Finish the current task first. A management command can interrupt running work. Speech and dictation cannot create saved entries. Doppio does not automatically save conversations, pictures or task results as tips.
+
+| Typed command | Result |
+|---|---|
+| `/memory save preference global TEXT` | Save a preference for any application. |
+| `/memory save preference app TEXT` | Limit it to the shared foreground application. |
+| `/memory save experience app TEXT` | Save a workflow tip for that application. |
+| `/memory learn on` and `/memory learn off` | Start or stop suggestions for this session. Learning starts off. |
+| `/memory pending` | Preview the latest suggestion, scope, topic, possible replacement and confirmation code. |
+| `/memory accept CODE` and `/memory reject CODE` | Save the preview locally with sharing off, or discard it. |
+| `/memory topic ID WORDS` | Restrict an entry to a searchable topic. This clears sharing and workflow reuse. |
+| `/memory expire ID DAYS` or `/memory expire ID never` | Set a new lifetime of 1 to 3,650 days from now, or cancel expiry before it happens. |
+| `/memory audit` | Check capacity, conflicts for the current services and entries due within seven days. Dates use UTC. |
+| `/memory find WORDS` | Search text and topics locally across global entries and the current app, including disabled entries. Results show metadata only. |
+| `/memory resolve ID` | Keep this enabled entry and disable the others in its conflict group. |
+| `/memory correct ID TEXT` | Preview a correction alongside the original. Use `accept` or `reject` with the displayed code. |
+| `/memory feedback` | Show this session’s verified workflow comparisons for the current application. |
+| `/memory reset ID` | Clear comparisons and remove pauses for this method. Sharing permissions stay the same. |
+| `/memory reuse ID` | Allow an enabled, verified app experience to inform the first planning step. |
+| `/memory route ID` | Let intent routing see a match for an enabled note. |
+| `/memory consult ID` | After `reuse`, allow one optional lookup of the verified method in the same app. |
+| `/memory list` and `/memory show ID` | List IDs, scopes and sharing status, or display one entry locally. |
+| `/memory enable ID` and `/memory disable ID` | Allow or stop sharing a matching entry for questions. Enable an app entry while sharing that application. |
+| `/memory edit ID TEXT` and `/memory delete ID` | Replace the text and turn sharing off, or remove the entry. |
+
+Replace `ID` with the number alone and `TEXT` with one line of up to 240 characters. You can keep 24 entries and enable four. Entries and sharing choices survive Stop. Storage is local plaintext. Keep secrets out.
+
+### Reviewing saved notes
+
+Run `/memory audit`, then use `/memory show ID` to compare the flagged entries. Enabled notes of the same kind, scope and service configuration with identical topic terms are withheld together, even when the words are reordered. This check can miss paraphrases. Use `/memory resolve ID` in the relevant app to choose one. The other entries stay on disk with sharing off.
+
+Use `/memory correct ID TEXT` even with learning off. The local preview uses the same five-minute confirmation window as a suggestion. Acceptance keeps the ID, scope, topic and expiry, clears verified phases and turns off all sharing. Use `/memory enable ID` to share the new text. The immediate `edit` command skips the preview. Expired entries are removed on the next storage access.
+
+### Learning and review
+
+With learning on, Doppio can send a short typed message to the reasoning service after a successful conversational answer, or a typed goal and broad workflow phases after a verified task. This extra call can incur charges. For example, describe a lasting preference for chart colors, then type `/memory pending`. If extraction is still running, check again shortly. Review the suggestion before typing `/memory accept CODE` with the displayed code. Only the latest suggestion is held for up to five minutes. A new suggestion or a change to storage invalidates the old code. A confirmed change to the same topic replaces the earlier note. Choosing `/memory learn off`, pausing or stopping clears the suggestion and turns learning off.
+
+### Sharing and reuse
+
+Saving leaves sharing off. Use `/memory enable ID` to let the configured reasoning and decision services receive the note for questions. An application scope covers multiple documents and windows. Changing either model name or endpoint requires enabling again for that combination. Answers supplied with notes appear as text only and stay out of conversation history, so you may need to repeat the context of a follow-up. Disabling or deleting cannot recall data already sent.
+
+You can ask what a saved preference or method says. Doppio can report a relevant non-sensitive detail from an enabled note. A note cannot prove that an action took place or authorize another one.
+
+Up to two notes are selected for a question. A preference without a topic is a general default for its scope. Add a topic to narrow it. The question takes priority over the current task. A shared fragment alone may be too ambiguous to select a note. Include numbers and single-letter labels from your topic. An app preference takes precedence over a global preference on the same topic. Matching can miss paraphrases.
+
+A verified experience can additionally be enabled for planning with `/memory reuse ID` in the original application. Only broad phases such as inspection and selection can reach the planner. Manually written or edited tips cannot be used this way. Automatic reuse requires a match for the complete topic.
+
+Two additional choices start off, including for previously enabled notes.
+
+- After `/memory enable ID`, use `/memory route ID` to help distinguish a question about a familiar topic from a new task. The intent service can see the kind and scope of a match and terms from your current request. For a verified method with reuse enabled, a complete topic match can also include broad phases. The note text stays out of this routing request.
+- After `/memory reuse ID`, use `/memory consult ID` to allow a new task to look up a method when its full topic is missing. For example, you can refer to the previous method when only one is approved for lookup in this app. A lookup adds one planning call and may incur a charge. When the result is a written explanation, the independent answer reviewer can receive the same phase names. The agent must still check the current view and permissions.
+
+Use `/memory list` to see the active choices. Repeat `/memory enable ID` to return to question-only sharing or use `/memory disable ID` to stop all sharing. Editing the note or changing its topic clears all sharing and removes any recorded phases.
+
+### Workflow feedback
+
+Use `/memory feedback` to see how often a supplied method matched the phases of a verified task. The report separates automatic topic matches (`exact`) from requested methods (`lookup`). An identical sequence counts as aligned. Any other sequence with a shared phase counts as partial. Disjoint means the two sequences have no phase in common. These counts cannot tell whether the method caused the task to succeed.
+
+Two consecutive disjoint comparisons pause that method on the affected path. If the method previously shared a phase with a verified task on that path, it takes three. The same rule applies separately to repeated goals on similar forms when complete control information is available. An unrelated success on another form cannot clear that local pause. Check `/memory audit` for pauses and `/memory feedback` for the number of paused contexts. When a later eligible task independently uses a shared phase, Doppio can offer the method again on the next task. To restore it sooner, type `/memory reset ID` in the app. Pausing or stopping the session clears these counters. Saved notes and permissions stay in place.

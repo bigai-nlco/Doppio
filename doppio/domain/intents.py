@@ -78,7 +78,7 @@ class Intent(BaseModel):
     )
     mention: str | None = Field(default=None, min_length=1, max_length=200, repr=False)
     view: Literal["list", "progress", "detail"] | None = None
-    scope: Literal["visible", "document"] | None = None
+    scope: Literal["visible", "recent", "document"] | None = None
     form: Literal["explain", "point", "both"] | None = None
     answer_type: Literal["value", "select", "confirm", "reject"] | None = None
     mode: (
@@ -255,6 +255,7 @@ class Snapshot:
     focus: int | None
     listed: tuple[int, ...] = ()
     recent: int | None = None
+    saved_ids: frozenset[int] = frozenset()
 
     @classmethod
     def capture(cls, book: TaskBook, epoch: int, turn: int, question: object, *, preview=False):
@@ -295,6 +296,7 @@ class Snapshot:
             id(question),
             entries,
             focus.id if focus else None,
+            saved_ids=frozenset(t.id for t in book.records.values() if t.bookmark),
         )
 
     def compatible(self, other: "Snapshot") -> bool:
@@ -308,6 +310,7 @@ class Snapshot:
             and self.question_id == other.question_id
             and self.question == other.question
             and self.entries == other.entries
+            and self.saved_ids == other.saved_ids
         )
 
     def matches(self, phrase: str) -> tuple[int, ...]:
@@ -315,9 +318,15 @@ class Snapshot:
             return tuple(n for n, _, _ in self.entries if str(n) == phrase[1:])
         return tuple(n for n, goal, _ in self.entries if phrase.strip().casefold() in goal.casefold())
 
+    def model_entries(self) -> tuple[tuple[int, str, str], ...]:
+        """Keep stable local IDs and ordering without exposing saved note contents."""
+        return tuple(
+            (n, "" if n in self.saved_ids else goal[:500], status) for n, goal, status in self.entries
+        )
+
     def context(self) -> dict:
         return {
-            "tasks": [{"id": n, "goal": g[:500], "status": s} for n, g, s in self.entries],
+            "tasks": [{"id": n, "goal": g, "status": s} for n, g, s in self.model_entries()],
             "focus": self.focus,
             "listed_order": list(self.listed),
             "recent_target": self.recent,

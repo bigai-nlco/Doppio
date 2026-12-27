@@ -1,6 +1,5 @@
 """Bounded conversational state and per-session settings."""
 
-from collections import deque
 from dataclasses import dataclass, field
 from typing import NotRequired, TypedDict
 
@@ -9,6 +8,7 @@ from .annotations import resolve_overlay
 from .capabilities import APPLICATIONS, PARENT_SERVICE
 from .captions import CaptionMark, CaptionSurface
 from .events import Control
+from .memory import WorkingMemory
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -201,15 +201,12 @@ class InsertionProof:
 
 
 @dataclass(slots=True, repr=False)
-class Conversation:
-    memory: str = ""
+class Conversation(WorkingMemory):
     destination: str = ""
     task_window: str | None = None
     clarification: Clarification | None = None
     delegation: str = ""
     play_until: float = 0
-    history: deque[dict] = field(default_factory=lambda: deque(maxlen=12))
-    spans: deque[dict] = field(default_factory=lambda: deque(maxlen=20))
     marks: dict[str, dict] = field(default_factory=dict)
     captions: CaptionSurface = field(default_factory=CaptionSurface)
     scores: dict[str, int] = field(default_factory=dict)
@@ -222,15 +219,6 @@ class Conversation:
             prior = {"request": previous["request"], "question": previous["question"]}
             current["earlier"] = [*previous.get("earlier", []), prior][-3:]
         self.clarification = current
-
-    def interrupt(self, turn: int, *, awaiting_evidence: bool) -> None:
-        if not self.spans or self.spans[-1]["turn"] != turn:
-            return
-        self.spans[-1] = {
-            **self.spans[-1],
-            "interrupted": True,
-            "unconfirmed_operation": awaiting_evidence,
-        }
 
     @property
     def caption(self) -> CaptionMark | None:
@@ -262,7 +250,5 @@ class Conversation:
     def forget(self) -> None:
         self.suspend()
         self.clarification = None
-        self.history.clear()
-        self.spans.clear()
+        self.clear_memory()
         self.scores.clear()
-        self.memory = ""

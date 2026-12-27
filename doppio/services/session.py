@@ -11,15 +11,19 @@ from ..config import SERVICES, Config
 from ..core.agent import execute, plan_steps
 from ..core.attention import Attention, attend, speech_attention
 from ..core.intent import interruption, interruption_query
-from ..core.ports import Policy, Voice
+from ..core.ports import MemoryExtractor, Policy, Voice
+from ..core.saved_memory import SavedMemory, verified_phases
 from ..core.workflows.context import Work
+from ..core.workflows.visual_memory import VisualWindow
 from ..domain import events
 from ..domain.actions import Overlay
 from ..domain.context import Conversation, Frame, Settings
 from ..domain.decisions import LocalAudioError, Rejected, Uncertain
 from ..domain.intents import Interruption, Snapshot
+from ..domain.memory import MemoryStamp
 from ..domain.perception import SceneRevision, SceneSnapshot
-from ..domain.tasks import TaskBook
+from ..domain.saved_memory import Phase
+from ..domain.tasks import TaskBook, surface
 from .intent import Candidate, IntentCache
 from .jobs import Jobs
 from .observation import ObservationPolicy
@@ -66,7 +70,7 @@ class InteractionHold:
     workspace_changed: bool = False
     timer: asyncio.TimerHandle | None = None
     text: str = ""
-    memory: str = ""
+    memory: MemoryStamp = MemoryStamp(0, "")
     vote: asyncio.Task[Interruption] | None = None
     intent: Candidate | None = None
     committed: bool = False
@@ -81,7 +85,9 @@ class SessionController:
         voice: Voice,
         output: Callable[[dict], None],
         record: Callable[[str, float], None],
+        saved_memory: SavedMemory | None = None,
     ):
+        self.saved_memory = saved_memory
         self.models = policy
         self.cfg = config
         self.speech = voice
@@ -103,6 +109,7 @@ class SessionController:
         self._turn_attention: Attention | None = None
         self._muted = False
         self.turns = Turns(self)
+        self.visual_memory = VisualWindow()
         self.desktop = NativeDesktop(
             self.emit,
             self.record,
@@ -125,6 +132,7 @@ class SessionController:
             config.asr.wire == "batch",
             self.desktop.perception,
             self.tasks,
+            saved_memory=saved_memory,
         )
         self.confirmation: PendingQuestion | None = None
         self._spoken_review: str | None = None
@@ -168,7 +176,18 @@ class SessionController:
         """The session's task book, also used for read-only intent context."""
         return self.task_manager.book
 
+    def visual_binding(self) -> tuple:
+        task = self.tasks.current or self.tasks.interrupted
+        return (
+            self.epoch,
+            self.tasks.generation,
+            task.id if task else None,
+            task.spec.version if task else 0,
+        )
+
     def _publish_tasks(self, *, revised: int | None = None) -> None:
+        if self.visual_memory.binding and self.visual_memory.binding != self.visual_binding():
+            self.visual_memory.clear()
         if self.task_updates and self.active:
             snapshot = self.task_manager.snapshot()
             self.emit(
@@ -209,7 +228,7 @@ class SessionController:
         )
 
     def _finished(self, name: str, error: BaseException | None) -> None:
-        if name == "intent":
+        if name in {"intent", "learn"}:
             # A speculative error matters only if the transcript is committed.
             return
         if error and name == "interruption":
@@ -268,6 +287,7 @@ class SessionController:
             speech_onset=speech_onset,
             submission=submission,
         )
+        self.scheduler.cancel("learn")
         self.scheduler.cancel("work")
         self.scheduler.cancel("tts")
         self.scheduler.cancel("interruption")
@@ -349,7 +369,7 @@ class SessionController:
         return await interruption(
             self.models,
             text,
-            hold.memory,
+            hold.memory.summary,
             working=hold.working,
             speaking=hold.speaking,
             goal=hold.goal,
@@ -385,12 +405,12 @@ class SessionController:
             or not self.cfg.runtime.interruption_prefetch
         ):
             return
-        if text and hold.text == text and hold.memory == self.state.memory[-500:]:
+        if text and hold.text == text and hold.memory == self.state.memory_stamp:
             return
         self._discard_preview(hold)
         if not text or not self.intents.can_preview():
             return
-        hold.text, hold.memory = text, self.state.memory[-500:]
+        hold.text, hold.memory = text, self.state.memory_stamp
         if self.intents.delay:
             hold.timer = asyncio.get_running_loop().call_later(
                 self.intents.preview_delay(), self._begin_preview, hold
@@ -413,7 +433,7 @@ class SessionController:
             hold.intent = self.intents.preview(text)
             return
         query = interruption_query(
-            text, hold.memory, working=hold.working, speaking=hold.speaking, goal=hold.goal
+            text, hold.memory.summary, working=hold.working, speaking=hold.speaking, goal=hold.goal
         )
         candidate = self.intents.preview(text, joint=query)
 
@@ -460,7 +480,7 @@ class SessionController:
             self.record("speech_prediction_lead_ms", (time.monotonic() - hold.predicted_at) * 1000)
         if (
             hold.text != text
-            or hold.memory != self.state.memory[-500:]
+            or hold.memory != self.state.memory_stamp
             or not hold.vote
             or (hold.vote.done() and (hold.vote.cancelled() or hold.vote.exception() is not None))
         ):
@@ -479,7 +499,7 @@ class SessionController:
             vote, hold.vote = hold.vote, None
             choice = await vote
         else:
-            hold.memory = self.state.memory[-500:]
+            hold.memory = self.state.memory_stamp
             predict = hold.source == "speech" and self.cfg.runtime.interruption_prefetch
             if predict and self.cfg.runtime.interruption_joint:
                 self._predict_pair(hold, text)
@@ -500,7 +520,7 @@ class SessionController:
             and not hold.workspace_changed
             and not self.state.clarification
             and hold.snapshot.compatible(self.turns.capture())
-            and hold.memory == self.state.memory[-500:]
+            and hold.memory == self.state.memory_stamp
         )
         if choice is Interruption.INTERRUPT:
             if hold.intent and unchanged:
@@ -595,12 +615,15 @@ class SessionController:
         if self.active:
             self.record("session_stop", 1)
         self.settings = None
+        if self.saved_memory:
+            self.saved_memory.reset()
         self.turns.reset()
         self.intents.cancel()
         self.revoke()
         # A pause releases every resource except the original conversation deadline.
         self.scheduler.cancel_all(keep=None if forget else "limit")
         self.microphone.reset()
+        self.visual_memory.clear()
         self.desktop.reset()
         self.task_manager.shutdown(forget=forget)
         if forget:
@@ -646,6 +669,7 @@ class SessionController:
             case events.Takeover():
                 if msg.serial <= self.takeover_serial:
                     return
+                self.visual_memory.clear()
                 self.takeover_serial = msg.serial
                 self.state.insertion = None
                 self.record("takeover", 1)
@@ -663,6 +687,7 @@ class SessionController:
                     self.overlay(Overlay(op="overlay", clear=True))
                 self.emit("idle")
             case events.ViewChanged():
+                self.visual_memory.clear()
                 self.turns.reference = None
                 self.turns.pending = None
                 self.state.insertion = None
@@ -680,9 +705,12 @@ class SessionController:
                 prior = self.frame
                 windows = self.desktop.windows if self._hold else ()
                 self.desktop.observe(msg)
+                if self.frame is not prior:
+                    self.visual_memory.observe(prior, self.frame, self.visual_binding())
                 if self._hold and self.desktop.windows != windows:
                     self._hold.workspace_changed = True
                 if prior and not prior.same_surface(self.frame):
+                    self.scheduler.cancel("learn")
                     self.turns.reference = None
                     self.turns.pending = None
                     self.state.insertion = None
@@ -693,6 +721,8 @@ class SessionController:
                     self.overlay(Overlay(op="overlay", clear=True))
             case events.Controls():
                 self.desktop.labels(msg)
+                if self.frame and self.frame.controls_incomplete:
+                    self.visual_memory.clear()
             case events.Receipt():
                 if self.confirmation and msg.id == self.confirmation.id:
                     self._close_question()
@@ -714,6 +744,8 @@ class SessionController:
                 self.revoke()
                 self.state.forget()
                 self.tasks.clear()
+                if self.saved_memory:
+                    self.saved_memory.pending = None
                 self.turns.clear_draft()
                 self.overlay(Overlay(op="overlay", marks=[], clear=True))
                 self.emit("idle")
@@ -731,6 +763,41 @@ class SessionController:
     def submit(self, text: str, source: str) -> None:
         if not self.active or not text.strip():
             return
+        if source == "typed" and text.split(maxsplit=1)[0].casefold() == "/memory":
+            # Reserve even malformed commands before speculation, dictation and interruption
+            # voting. Neither the command nor its local response enters conversation memory.
+            if self.confirmation or self.turns.dictating or self._hold or self.microphone.busy:
+                self.emit("error", message="Finish the current interaction before managing memory.")
+                return
+            self.intents.cancel()
+            checking = (
+                text.split(maxsplit=1)[1:] == ["pending"]
+                and "learn" in self.jobs
+                and not self.jobs["learn"].done()
+            )
+            if not checking:
+                self.scheduler.cancel("learn")
+            if "work" in self.jobs:
+                self.revoke()
+            else:
+                self._advance_aside()
+            parts = text.split(maxsplit=1)
+            app = self.frame.app if surface(self.frame) else None
+            if checking:
+                message = "Still checking. Try /memory pending again shortly."
+            elif not self.saved_memory:
+                message = "Local memory storage is unavailable."
+            elif len(text) > 5000:
+                message = "Memory command too long."
+            else:
+                previous = self.saved_memory.pending
+                message = self.saved_memory.command(parts[1] if len(parts) > 1 else "", app)
+                if self.saved_memory.pending is not previous:
+                    self._expire_candidate()
+            self.emit("reply", text=message, spoken=False)
+            self.emit("idle")
+            return
+        self.scheduler.cancel("learn")
         if source == "speech" and (held := self.confirmation):
             if (
                 self.listening
@@ -825,6 +892,10 @@ class SessionController:
         if self.active:
             self.microphone.heard(event, text)
 
+    def _published_task_reply(self, text: str) -> None:
+        if task := self.tasks.current:
+            self.tasks.timeline.record(task, "reply", text)
+
     def _work(self) -> Work:
         return Work(
             models=self.models,
@@ -838,7 +909,54 @@ class SessionController:
             instructions=self.cfg.runtime.instructions,
             max_steps=self.cfg.runtime.max_steps,
             submitted_at=self.first_output,
+            published=self._published_task_reply,
+            saved_memory=self.saved_memory,
         )
+
+    def learn(self, text: str, phases: list[Phase]) -> None:
+        memory = self.saved_memory
+        if not memory or not memory.learning or not isinstance(self.models, MemoryExtractor):
+            return
+        if not text.strip() or len(text) > 800 or text.lstrip().startswith("/"):
+            return
+        owner = self.epoch, self.takeover_serial, surface(self.frame)
+        app = self.frame.app if owner[-1] else None
+
+        async def suggest():
+            try:
+                async with asyncio.timeout(8):
+                    raw = await self.models.extract_memory(
+                        dict(kind="experience" if phases else "preference", text=text, phases=phases)
+                    )
+                if (
+                    not self.active
+                    or not memory.learning
+                    or self.jobs.get("learn") is not asyncio.current_task()
+                    or owner != (self.epoch, self.takeover_serial, surface(self.frame))
+                ):
+                    return
+                if memory.propose(raw, text, app, phases):
+                    self.record("memory_candidate", 1)
+                    self._expire_candidate()
+            except Exception:
+                # A failed optional request must never publish provider data or fail the turn.
+                self.record("memory_candidate_failed", 1)
+
+        self.scheduler.start("learn", suggest())
+
+    def _expire_candidate(self) -> None:
+        self.scheduler.cancel("forget_candidate")
+        memory = self.saved_memory
+        if not memory or not memory.pending:
+            return
+        until = memory.pending.until
+
+        async def forget():
+            await asyncio.sleep(max(0, until - time.monotonic()))
+            if memory.pending and memory.pending.until == until:
+                memory.pending = None
+
+        self.scheduler.start("forget_candidate", forget())
 
     async def run(self, text: str, source: str) -> None:
         self.check_current()
@@ -855,6 +973,16 @@ class SessionController:
             while continuation := await self.task_manager.finish(work, self.epoch, request.source):
                 await self._continue(continuation, request.source)
                 completed = self.tasks.current
+            if (
+                completed
+                and self.saved_memory
+                and self.saved_memory.learning
+                and source == "typed"
+                and completed.goal == text
+                and completed.target == surface(self.frame)
+                and (phases := verified_phases(completed))
+            ):
+                self.learn(text, phases)
             # A displayed return offer establishes a referent even with several
             # other paused goals. Never infer it from the newest task number.
             if (
@@ -961,14 +1089,8 @@ class SessionController:
         if isinstance(decision, Continuation):
             await self._continue(decision, source)
         elif isinstance(decision, Start):
-            if decision.intent in {"reply_only", "screen_reply"}:
-                # An aside must not answer a pending question or inherit a desktop shortcut.
-                state = replace(self.state, clarification=None)
-                await plan_steps(
-                    replace(work, state=state), text, source, guide=True, intent=decision.intent
-                )
-                if not self.tasks.current and not self.tasks.interrupted:
-                    self.state.memory = state.memory
+            if decision.intent in {"reply_only", "screen_reply", "screen_history"}:
+                await self.turns.read(work, text, source, decision.intent)
                 return
             if decision.intent != intent:
                 # A reclassified request must not inherit a shortcut from another goal.
@@ -1108,3 +1230,4 @@ class SessionController:
         self._closed = True
         self.shutdown()
         await self.scheduler.close()
+        await self.visual_memory.drain()

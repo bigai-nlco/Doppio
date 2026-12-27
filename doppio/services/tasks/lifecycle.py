@@ -36,7 +36,7 @@ async def resume(
                 )
             if not item.target or surface(work.desktop.frame) != item.target:
                 raise Rejected("Return to the original foreground window before updating this task.")
-            item.amend("", request.answer)
+            book.amend(item, "", request.answer)
             item.guidance_only |= not work.settings.control or asks_for_instructions(request.answer)
             if item.handoff:
                 item.pending_answer = request.answer
@@ -70,7 +70,7 @@ async def resume(
         return None
     # Never forward a child's words or ignored speech as a parent's new instruction.
     text = update or "Resume the paused task."
-    work.state.spans.append({"turn": work.ui.turn, "source": source, "text": text})
+    work.state.remember(work.ui.turn, source, text, task_id=item.id)
     return Continuation(item, text, context)
 
 
@@ -108,6 +108,14 @@ async def finish(book: TaskBook, work: Work) -> Task | None:
                 spoken=False,
             )
     finished = book.finish(work.state, failed=False)
+    if finished and work.saved_memory and work.workflow_use.task is finished:
+        outcome = work.saved_memory.assess(work.workflow_use, finished, work.desktop.frame)
+        if outcome:
+            work.desktop.metric(outcome, 1)
+        elif finished.status == "review" and finished.proposals and not work.workflow_use.withheld:
+            # A method was supplied, but the task lacks independent proof of completion.
+            # Keep it out of both positive feedback and the mismatch streak.
+            work.desktop.metric("workflow_review_required", 1)
     if finished and finished.status == "finished":
         return book.parent_of(finished)
     return None

@@ -109,7 +109,7 @@ class Admission:
                 item = book.create(op.text, self.frame)
                 self.previous = item.id
                 if op.constraint:
-                    item.amend("", "", constraint=op.constraint)
+                    book.amend(item, "", "", constraint=op.constraint)
                 item.status = "paused"
                 item.queued = True
                 item.guidance_only = not self.control
@@ -130,7 +130,7 @@ class Admission:
             item.guidance_only = not self.control
             self.previous = item.id
             if op.constraint:
-                item.amend("", "", constraint=op.constraint)
+                book.amend(item, "", "", constraint=op.constraint)
             item.read_only = document
             return Start("command", item)
         if not item:
@@ -157,7 +157,7 @@ class Admission:
             return item.label()
         if k in {"revise_task", "supplement_task"}:
             return amend_task(
-                book, self.frame, item, k, op.text, control=self.control, grouped=self.grouped
+                book, state, self.frame, item, k, op.text, control=self.control, grouped=self.grouped
             )
         if item.status == "watching" or (item.queued and k != "resume_task"):
             raise Rejected("Choose a resumable task.")
@@ -169,7 +169,7 @@ class Admission:
                 raise Rejected("Return to the original task window before editing.")
             if item is book.current or item is book.interrupted:
                 book.detach(state)
-            item.amend("", "", constraint=op.text)
+            book.amend(item, "", "", constraint=op.text)
             item.guidance_only |= not self.control
             return item.label(details=True)
         if k == "handback_task":
@@ -184,6 +184,8 @@ class Admission:
         if not surface(self.frame) or not item.bookmark and item.target != surface(self.frame):
             raise Rejected("Return to the original task window before resuming.")
         if op.constraint:
-            item.amend("", "", constraint=op.constraint)
+            book.amend(item, "", "", constraint=op.constraint)
+            if item is book.current or item is book.interrupted:
+                state.summarize("")
             item.guidance_only |= not self.control
         return Resume(item)

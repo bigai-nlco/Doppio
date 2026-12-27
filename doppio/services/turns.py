@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from ..core.agent import plan_steps
+from ..core.memory import RecallContext, brief, reply_context
 from ..core.ports import SemanticModel
 from ..core.semantics import MODE_ROUTES, NUMBER_ROUTES, Clarify, normalize
 from ..domain.decisions import Rejected
@@ -127,6 +128,7 @@ class Turns:
         if pending and not pending.turn.snapshot.compatible(stamp):
             self.pending = None
             raise Rejected("Task choices changed. Please restate the request.")
+        memory = s.state.memory_stamp
         evidence = stamp.context() | dict(
             utterance=request.text,
             source=request.source,
@@ -135,7 +137,7 @@ class Turns:
             has_foreground=bool(surface(s.frame)),
             proactive=s.settings.proactive,
             muted=self.muted,
-            context=s.state.memory[-500:],
+            context=brief(s.state.memory),
             task_context=s.tasks.intent_context(),
             task_options=pending.options() if pending else None,
         )
@@ -159,6 +161,7 @@ class Turns:
             s.check_current()
             if (
                 self.pending is not pending
+                or memory != s.state.memory_stamp
                 or not stamp.compatible(self.capture())
                 or surface(s.frame) != origin
                 or (s.frame.surface_seq if s.frame else None) != surface_seq
@@ -263,6 +266,108 @@ class Turns:
                 return
         s.reply(f"Mode: {value}", spoken=False)
 
+    async def read(self, work, text, source, route, form=None):
+        """Run a read-only reply against an isolated copy. Only idle chat can commit."""
+        s = self.owner
+        s.check_current()
+        compare = route == "screen_history"
+        if compare:
+            route = "screen_reply"
+        stamp = self.capture()
+        memory = s.state.memory_stamp
+        bound = s.tasks.current or s.tasks.interrupted
+        idle = not (bound or s.state.clarification or self.pending)
+        # A just-finished task stays the referent for one immediate follow-up only.
+        scope = bound
+        if idle and s.state.spans:
+            last = s.tasks.records.get(s.state.spans[-1].get("_task"))
+            if last and last.status == "finished" and last.target == surface(s.frame):
+                scope = last
+        binding = s.visual_binding()
+
+        def view_key():
+            return (
+                (s.epoch, s.takeover_serial, surface(s.frame), s.frame.surface_seq) if s.frame else None
+            )
+
+        view = view_key()
+        app = s.frame.app if surface(s.frame) else None
+        context = (scope.spec.revision or scope.goal) if scope else ""
+        selected = ()
+        recall = None
+        replies = []
+        if (
+            route in {"reply_only", "screen_reply"}
+            and not self.pending
+            and not self.dictating
+            and (
+                not scope
+                or (scope.recallable and not scope.bookmark and scope.target == surface(s.frame))
+            )
+        ):
+            recall = RecallContext.capture(s.tasks.timeline, scope, view=view)
+            if s.saved_memory:
+                selected = s.saved_memory.selection(app, text, context=context)
+                recall.saved = s.saved_memory.project(selected)
+            if route == "screen_reply":
+                recall.compare = compare
+                recall.visual = s.visual_memory
+                recall.binding = binding
+                recall.paint = s.desktop.image_revision
+        state = reply_context(
+            s.state,
+            task_id=scope.id if scope else None,
+            quote_request=text if route == "reply_only" else "",
+            recall=recall,
+        )
+
+        if scope and (scope.target != surface(s.frame) or not scope.recallable or scope.bookmark):
+            state.clear_memory()
+        includes_screen_text = recall and any(e.view is not None for e in recall.events)
+
+        def check_reply():
+            if (
+                memory != s.state.memory_stamp
+                or not stamp.compatible(self.capture())
+                or binding != s.visual_binding()
+                or (includes_screen_text and view_key() != view)
+                or (
+                    recall
+                    and recall.saved
+                    and (
+                        view_key() != view
+                        or not s.saved_memory
+                        or s.saved_memory.selection(app, text, context=context) != selected
+                    )
+                )
+                or (scope and recall and (scope.spec != recall.spec or scope.target != surface(s.frame)))
+            ):
+                raise Rejected("The conversation changed during the reply.")
+
+        success = await plan_steps(
+            replace(work, state=state, published=replies.append),
+            text,
+            source,
+            guide=True,
+            intent=route,
+            guide_form=form,
+            check_reply=check_reply,
+            recall=recall,
+        )
+        s.check_current()
+        check_reply()
+        if success and replies and recall and idle and route == "reply_only" and source == "typed":
+            s.learn(text, [])
+        if success and replies and recall and not recall.saved:
+            screen = view if route == "screen_reply" else None
+            s.tasks.timeline.record(scope, "request", text, view=screen)
+            s.tasks.timeline.record(scope, "reply", replies[-1], view=screen)
+            if idle:
+                s.state.remember(s.turn, source, text)
+                if not recall.used:
+                    s.state.summarize(state.memory)
+        return success
+
     async def execute(self, work, request: Request, turn: Turn):
         s = self.owner
         s.check_current()
@@ -272,7 +377,7 @@ class Turns:
             return
         if turn.resolution == "needs_clarification":
             question = (
-                self.pending.question()
+                self.pending.question(local=True)
                 if self.pending
                 else "Please clarify the intended task or operation."
             )
@@ -314,6 +419,7 @@ class Turns:
                     self.remember(target=batch.previous)
             elif isinstance(decision, Start):
                 item = decision.task
+                s.state.remember(s.turn, request.source, op.text, task_id=item.id)
                 s._publish_tasks()
                 if op.ask_first:
                     # No planner, desktop shortcut or permission can be attached to a question.
@@ -344,15 +450,9 @@ class Turns:
                 self.mode(op.mode)
             elif k in READ:
                 route = {"reply": "reply_only", "ask_screen": "screen_reply", "guide": "guide"}[k]
-                state = replace(s.state, clarification=None)
-                success = await plan_steps(
-                    replace(s._work(), state=state),
-                    op.text,
-                    request.source,
-                    guide=True,
-                    intent=route,
-                    guide_form=op.form,
-                )
+                if k == "ask_screen" and op.scope == "recent":
+                    route = "screen_history"
+                success = await self.read(s._work(), op.text, request.source, route, op.form)
                 if not success:
                     if n + 1 < len(turn.intents):
                         s.reply(

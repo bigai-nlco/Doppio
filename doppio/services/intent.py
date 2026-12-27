@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from ..core.candidates import OperationTable
 from ..core.evidence import intent_evidence
 from ..core.intent import InterruptionQuery, interpret
+from ..core.memory import routing_context
 from ..core.ports import Decisions, Metric, Perception
+from ..core.saved_memory import SavedMemory
 from ..core.scope import names_button
 from ..core.semantics import MODE_ROUTES, NUMBER_ROUTES
 from ..core.shortcuts import DirectChoices
@@ -18,6 +20,7 @@ from ..core.workflows.windows import WindowRoute
 from ..domain.context import Conversation, Frame
 from ..domain.decisions import Rejected
 from ..domain.intents import Snapshot
+from ..domain.memory import MemoryStamp
 from ..domain.perception import HintsReady
 from ..domain.tasks import TASK_INTENTS, TURN_INTENTS, TaskBook
 from .jobs import Jobs
@@ -37,6 +40,7 @@ class Candidate:
     committed: asyncio.Event = field(default_factory=asyncio.Event)
     finished: float | None = None
     context: tuple | None = None
+    memory: MemoryStamp | None = None
 
     def completed(self, _task) -> None:
         self.finished = time.monotonic()
@@ -52,10 +56,13 @@ class IntentCache:
         batch: bool,
         desktop: Perception,
         tasks: TaskBook | None = None,
+        *,
+        saved_memory: SavedMemory | None = None,
     ):
         self.models = models
         self.desktop = desktop
         self.tasks = tasks
+        self.saved_memory = saved_memory
         self.preselected_goal = False
         self.state = state
         self.scheduler = scheduler
@@ -88,7 +95,12 @@ class IntentCache:
             self._current = None
 
     async def _interpret(
-        self, text: str, source: str, *, preview: bool = False, joint: InterruptionQuery | None = None
+        self,
+        text: str,
+        source: str,
+        *,
+        preview: bool = False,
+        joint: InterruptionQuery | None = None,
     ) -> Prediction:
         route = None
         direct = None
@@ -159,6 +171,25 @@ class IntentCache:
                 await wait_for_commit()
             self.metric("field_menu", len(direct.table.fields))
         revision = self.desktop.control_revision
+        # Speculative transcripts and interruption votes cannot disclose personal signals.
+        use_memory = (
+            admit
+            and not speculative()
+            and not preview
+            and not joint
+            and source in {"typed", "speech"}
+            and not (self.state.clarification or self.state.delegation)
+        )
+
+        def signals():
+            if not use_memory:
+                return None
+            return routing_context(self.tasks, self.state, self.desktop.frame, self.saved_memory, text)
+
+        evidence = signals()
+        if evidence:
+            self.metric("intent_memory", 1)
+        frame = self.desktop.frame
         intent = await interpret(
             self.models,
             self.state,
@@ -166,6 +197,7 @@ class IntentCache:
             source,
             continuous=self.route_applications,
             interrupted=interrupted,
+            routing_memory=evidence,
             admit=admit,
             joint=joint,
             windows=route,
@@ -178,6 +210,14 @@ class IntentCache:
                 and not any(item["role"].endswith("Field") for item in self.desktop.controls)
             ),
         )
+        if evidence and intent not in {"ignore", "stop", "cancel"}:
+            current = self.desktop.frame
+            moved = frame and (not frame.same_surface(current) or current.surface_seq > frame.seq)
+            if moved and direct and direct.attempted and direct.table:
+                # Retire the nomination here, before the ordinary table review.
+                self.metric("table_surface_changed", 1)
+            if moved or signals() != evidence:
+                raise Rejected("Memory or foreground changed during routing. Repeat the request.")
         if (
             intent in TASK_INTENTS
             or intent in TURN_INTENTS
@@ -238,7 +278,6 @@ class IntentCache:
         state = self.state
         return (
             self._task_context(),
-            state.memory,
             state.task_window,
             state.delegation,
             state.play_until,
@@ -261,6 +300,7 @@ class IntentCache:
             snapshot=self._snapshot(preview=True),
             hypothesis=index,
             committed=gate,
+            memory=self.state.memory_stamp,
             context=deepcopy(self._context()),
         )
         candidate.prediction.add_done_callback(candidate.completed)
@@ -271,6 +311,8 @@ class IntentCache:
         self._current = candidate
 
     def _current_view(self, candidate: Candidate) -> bool:
+        if candidate.memory and candidate.memory != self.state.memory_stamp:
+            return False
         if candidate.snapshot and not candidate.snapshot.compatible(self._snapshot()):
             return False
         if candidate.context is not None and candidate.context != self._context():
@@ -304,6 +346,7 @@ class IntentCache:
             snapshot=self._snapshot(),
             hypothesis=index,
             committed=gate,
+            memory=self.state.memory_stamp,
         )
         self._current.prediction.add_done_callback(self._current.completed)
 

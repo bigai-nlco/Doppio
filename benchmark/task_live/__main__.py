@@ -130,13 +130,14 @@ class ObservedPolicy(DesktopModels):
 
 
 class Trial:
-    def __init__(self, tab, policy, name):
+    def __init__(self, tab, policy, name, *, hint_store=None, capture_interval=2):
         self.tab = tab
+        self.capture_interval = capture_interval
         self.name = name
         self.seq = 0
         self.ev = []
         self.interrupted = False
-        self.session = TracedSession(policy, self.ev.append)
+        self.session = TracedSession(policy, self.ev.append, hint_store=hint_store)
         self.send(
             "control",
             mode="start",
@@ -193,7 +194,7 @@ class Trial:
         async with asyncio.timeout(65):
             while self.session.jobs.keys() & {"work", "interruption"}:
                 await asyncio.sleep(0.025)
-                if time.monotonic() - fresh > 2:
+                if time.monotonic() - fresh > self.capture_interval:
                     await self.capture()
                     fresh = time.monotonic()
                 batch = self.ev[n:]
@@ -213,8 +214,7 @@ class Trial:
                     )
                     if ok:
                         pre = await self.tab.read()
-                        pending = self.session.pending.get(e["id"])
-                        if pending is None or pending.future.done():
+                        if not self.session._waiting(e["id"]):
                             self.denied.append(a["op"])
                             continue
                         await self.tab.click(a["x"], a["y"])

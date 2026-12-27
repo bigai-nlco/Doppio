@@ -56,6 +56,8 @@ A frame change can be unrelated to the request. Check the actual controls, pixel
 - The [moving target](../benchmark/README.md#moving-target) measures actual browser input. Its clock includes browser rendering and event delivery. Keep it separate from the controller measurement.
 - [OSWorld](osworld.md) measures guest task outcomes. Host boot time, model time, simulated-user steps and evaluator time have different boundaries.
 
+For [workflow feedback](interface.md#workflow-feedback), `workflow_supplied` counts planning attempts with phase names, including requested lookups. `workflow_aligned`, `workflow_partial` and `workflow_disjoint` count comparisons after verified completion. Their sum can be smaller than the number of attempts. `workflow_resumed` counts automatic recoveries after a withheld method matches again. `workflow_review_required` counts foreground tasks closed for review after a supplied method and an input proposal. These tasks earn no alignment score. A match alone gives no estimate of improvement over a run without memory. Use the [paired Chromium tasks](../benchmark/README.md#multi-step-memory-comparison) to check page state, completion, steps and usage together.
+
 ## Reading the interaction trace
 
 For an instrumented session, group records by `session` and `epoch`. Join requests on `span` and use `parent` for the enclosing decision. `hypothesis` links a partial speech prediction to its adoption or cancellation. `provisional` records whether the prediction was still uncommitted at the event time. A call can start before speech commitment and finish after it. Use the submission timestamp to classify the call.

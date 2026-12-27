@@ -36,6 +36,7 @@ class Resume:
 
 def amend_task(
     book: TaskBook,
+    state: Conversation,
     frame: Frame | None,
     item: Task,
     intent: str,
@@ -63,7 +64,11 @@ def amend_task(
     # A revision can clear obsolete evidence. Decide authority before that happens.
     attached = item is book.current or item is book.interrupted
     ongoing = attached and item.status != "review" and not item.needs_review
-    item.amend(text if intent == "revise_task" else "", text if intent == "supplement_task" else "")
+    book.amend(
+        item, text if intent == "revise_task" else "", text if intent == "supplement_task" else ""
+    )
+    if attached and intent == "revise_task":
+        state.summarize("")
     if explicit and intent == "revise_task":
         item.revision_pending = False
     # An amendment can outlive this control setting while waiting for handback.
@@ -88,7 +93,7 @@ def admit(
     text, local = request.text, request.local
     if intent == "unclear_task":
         return "Which goal do you mean? Use /tasks, /resume NUMBER or /new TEXT."
-    if intent in {"reply_only", "screen_reply"}:
+    if intent in {"reply_only", "screen_reply", "screen_history"}:
         return Start(intent)
     if intent == "separate_task":
         book.capacity()
@@ -118,7 +123,7 @@ def admit(
             return "Choose a paused task with /resume NUMBER or give a new instruction."
         if intent == "handback_task":
             return Resume(item)
-        return amend_task(book, frame, item, intent, text, control=control, explicit=bool(local))
+        return amend_task(book, state, frame, item, intent, text, control=control, explicit=bool(local))
     if intent == "insert_task":
         return Start("command", book.insert(state, text, frame))
     if local or intent in TASK_INTENTS:
@@ -149,4 +154,4 @@ def admit(
                 return f"You have control. Use /resume {held.id} to return to the question."
             return Resume(held, answer=text)
         book.detach(state)
-    return Start(intent, book.begin(text, frame))
+    return Start(intent, book.begin(text, frame, recallable=intent != "content"))

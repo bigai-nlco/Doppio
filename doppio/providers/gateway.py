@@ -79,6 +79,9 @@ class Models:
     ) -> Plan:
         return await self._reasoning.reason(state, image, mode=mode, fmt=fmt, effort=effort)
 
+    async def extract_memory(self, state: dict) -> str:
+        return await self._reasoning.extract_memory(state)
+
     async def interpret_turn(self, state: dict) -> str:
         return await self._reasoning.interpret_turn(state)
 

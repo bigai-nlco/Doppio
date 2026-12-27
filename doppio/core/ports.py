@@ -27,6 +27,11 @@ class SemanticModel(Protocol):
     async def interpret_turn(self, state: dict) -> str: ...
 
 
+@runtime_checkable
+class MemoryExtractor(Protocol):
+    async def extract_memory(self, state: dict) -> str: ...
+
+
 class Reasoning(Protocol):
     async def read_insertion(self, comparison: str) -> str | None: ...
 

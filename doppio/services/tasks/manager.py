@@ -95,6 +95,7 @@ class TaskManager:
     def record_proposal(self, token: str, action: dict, protected: bool) -> None:
         if item := self.book.current:
             item.propose(action, protected)
+            self.book.timeline.record(item, "proposed", action["op"], operation=item.proposals)
             self._proposal = (item, token)
 
     def record_receipt(self, token: str, ok: bool, *, not_delivered: bool = False) -> None:
@@ -104,10 +105,17 @@ class TaskManager:
         if item is self.book.current and token == expected and item.receipt == "pending":
             self._proposal = None
             item.acknowledge(ok, not_delivered=not_delivered)
+            # A refused preflight leaves the previous milestone in place.
+            if item.progress and item.progress[-1].number == item.proposals:
+                step = item.progress[-1]
+                self.book.timeline.record(item, step.outcome, step.operation, operation=step.number)
             self._publish()
 
     def record_observation(self) -> None:
         if item := self.book.current:
+            if item.progress and item.progress[-1].outcome == "acknowledged":
+                step = item.progress[-1]
+                self.book.timeline.record(item, "observed", step.operation, operation=step.number)
             item.observed()
             self._publish()
 

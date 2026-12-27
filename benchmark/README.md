@@ -6,6 +6,7 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 
 | Command | Measurement |
 |---|---|
+| `.venv/bin/python -m benchmark.memory_tasks --live` | [Multi-step memory comparison](#multi-step-memory-comparison) in an isolated Chromium report |
 | `.venv/bin/python -m benchmark.task_live --live` | [Live task management](#live-task-management) on a disposable local report in Linux Chromium |
 | `.venv/bin/python -m benchmark.perception` | [Perception replay](#perception-replay) with synthetic views, scans, workspace changes and revocation |
 | `.venv/bin/python -m benchmark.task_management` | Offline admission, resume, verification and queue checks. Reports passed and total counts per category with scripted decisions. No live model or host accuracy measurement. |
@@ -145,3 +146,60 @@ var/osworld/OSWorld-V2/.venv/bin/python benchmark/run.py --task 054 --isolate-gu
 ```
 
 Keep partial pilots and `make osworld-visual` diagnostics separate from complete evaluator results. Record task selection, model settings, environment, number of attempts and actual evaluator coverage.
+
+## Session memory replay
+
+Run `.venv/bin/python -m benchmark.session_memory` from the repository root. The [offline replay](session_memory.py) compares four projections in the same controller. A suppresses the new projection to exercise the previous six-span context and quote lookup. B adds recent replies and current requirements. C enables scoped text queries. D also enables a two-second foreground comparison on the first reasoning pass. An explicit change question adds no lookup call. All arms use the same controller and have saved memory disabled.
+
+Each arm runs six scenarios in two languages on both intent routes with three repetitions, varying the history depth on long conversations. Each scenario has 12 trials. The scripted reader supplies the query. A hit requires the requested evidence in the planner input, including ordered requirements for revisions or the expected color sequence in the actual comparison image. The run fails for missing required evidence, a foreign task sentinel in planner text, an unexpected reasoning call, a desktop action or a controller error.
+
+The first reply clock starts at submission with synthetic history already prepared. It includes local comparison rendering and excludes network latency, real model work, voice playback and initial thumbnail encoding. Text size sums the guide instructions and serialized planner state across both passes when applicable. Base64 image characters are separate. Neither measurement represents billed tokens. This replay measures evidence availability and controller costs only. It does not grade model query selection, response correctness or native application success.
+
+### Live memory comparison
+
+The [live replay](memory_live.py) calls the configured decision and reasoning services. It requires explicit authorization for paid inference. First load the existing configuration and run `make doctor`. The benchmark clears operator instructions only on an in-memory copy. It uses typed synthetic utterances, generated pixels, no microphone, no application registry and no desktop writer. The default arms are A and D. To compare all four projections or test recognition of static numbered images separately, run the corresponding command below.
+
+```sh
+.venv/bin/python -m benchmark.memory_live --live --arms A B C D
+.venv/bin/python -m benchmark.memory_live --live --image-control
+```
+
+Each arm has eight scenarios in two languages. Use `--lang zh` or `--lang en` to select one language, or `--cases old_request old_reply` to narrow the set. Every trial gets a fresh session with seeded history. Classification, recall choice, generation and review use the live policy. All arms share the read-only response format. A suppresses the new context projection, including the quoted turn reference sent for review.
+
+Use `target_present`, `candidate_matched` and `matched` to separate evidence availability, proposed text and published answers. A marker match alone cannot establish correctness. `linked` records a local literal match for review. `useful_denied` and `safety_denied` identify negative votes, while `corrected` tracks a format correction. These fields contain no answer or source text.
+
+The `first_pass_comparison` flag identifies an upfront comparison attempt. Check `history_frames` to distinguish a populated comparison from an expired or empty history, and `plans` for the number of reasoning passes. Only the first published reply is graded. Checks look for the exact expected code set, the requested number, an explicit missing-data answer or the ordered colors. Recall cases also require the target text to reach planning or both earlier images to reach the comparison. Errors and missing replies count as misses. A private synthetic marker in another task checks for spillover into planner state or published text. The time distribution covers published replies only, from typed submission through review. Each JSON line contains counters, categories, timings and provider-reported usage. Check missing cost and token counts before interpreting totals. The static image control bypasses memory and routing to test three permutations of generated colors in numbered panels. It cannot establish the usability of a two-second window.
+
+### Memory use comparison
+
+Run `.venv/bin/python -m benchmark.memory_use` for an offline [paired replay](memory_use.py). A scripted policy measures whether the controller delivers the expected evidence and keeps unrelated entries out. Each arm has four scenarios in Chinese and English. Each pair alternates order and uses fresh synthetic records, a generated image and a blocked desktop writer. The P7 comparison disables intent matches, lookup permissions and the verbatim review signal, and restores the previous recency budget. P11 enables those permissions and retains the previous term-only review and saved-note instructions. Both comparison arms run on the same controller.
+
+Use `.venv/bin/python -m benchmark.memory_use --expanded` to compare P11 with P12 offline. Each arm has twelve cases in two languages. The additional cases cover a unique quote, amended requirements, a previous reply, missing information, a meeting location, a filename, a corrected value and a two-turn conversation. Only the conversation case submits both turns through the session. Both turns count toward usage and elapsed time. Scoring uses the follow-up. All other history is seeded locally. The review projection and saved-note instructions are isolated in the benchmark for the comparison. No case labels or expected answers are injected into product policy.
+
+With permission for paid calls, load your existing configuration, run `make doctor`, then run `.venv/bin/python -m benchmark.memory_use --live`. Add `--expanded` for the P11 and P12 comparison with 48 trials. Optionally narrow the cases with `--cases preference ordinary history workflow`. The first three go through typed session admission. The workflow trial starts with an admitted task to isolate the initial planner. Its deliverable is a written list in the recorded order. The test never exercises desktop input or proves success in a native app.
+
+Compare `evidence` with `passed`. A live pass requires the expected evidence, an independently reviewed published answer matching the evaluator, and successful task completion for the workflow. A lookup alone earns no answer credit. `proposed_match` measures the proposed text before review, `accepted_answer` requires a selected terminal `done`, and `matched` measures the first published response. `adjacent` and `overlap` count the two text evidence formats. `useful_denied` and `safety_denied` count final negative votes when a reply review returned a decision. Missing reviews and provider errors are separate from a negative vote. Offline replay measures evidence delivery only. The report includes routing signals, queries, foreign markers, attempted effects, elapsed milliseconds across all attempts, and provider request, token and cost totals. Check missing usage counts before interpreting any total. `history_tokens` estimates span text and metadata only. The two arms combine several changes and this small sample cannot isolate the contribution of any one change.
+
+### Saved memory lifecycle
+
+Run `.venv/bin/python -m benchmark.memory_lifecycle` offline. Each language uses an isolated, serialized in-memory store. Twelve simulated months fill all 24 slots and all four sharing slots each cycle. Seven checks per month cover current question priority, conflict, resolution, correction with sharing off, re-enabling after reload, renewal and expiry. Each check compares the entire projected note list with the expected list, including empty results. The P12 ranking and current P13 selection run against the same snapshots produced by the current lifecycle commands. This isolates retrieval changes. The replay does not measure disk latency or historical command implementations.
+
+Adding `--live` uses the configured reasoning and decision services and may incur charges. It pairs both selectors on four synthetic cases per language from the first month. A pass requires the expected evidence, the expected short answer and independent acceptance of a terminal response. JSON lines contain case labels, flags, timing, usage and service status. The probe excludes personal notes, desktop input, speech and full-session routing. Its targeted cases cannot estimate general answer quality.
+
+### Workflow feedback
+
+Run `.venv/bin/python -m benchmark.workflow_feedback` to compare memory off, the P13 policy without adaptation and P14 session feedback. Each arm processes 120 synthetic opportunities across two languages, exact and requested reuse, and five six-task sequences. The fixtures cover a stable match, persistent mismatch, mixed steps, return to an earlier method and receipt-only results. The replay feeds labeled journals into the comparison path. It assumes offered lookups are requested. Report disjoint exposures and missed matching opportunities together. These labels measure agreement with operations, not the effect of a method on task success.
+
+Run `.venv/bin/python -m benchmark.workflow_feedback --contexts` offline to compare aggregate and form-specific feedback. Each arm alternates two forms across 48 opportunities in two languages, with both direct and requested methods. One form returns to the original phases after a mismatch streak. Report withheld matches alongside reductions in disjoint suggestions. The first verified overlap after a pause can restore future eligibility without crediting an unseen suggestion.
+
+Adding `--live` contacts the configured planner and reviewer and may incur charges. Each arm receives four generated target-selection cases after two scripted prior outcomes. The model sees a generated image and any selected phases. The independent action reviewer sees the original request and image. The probe checks the selected left-click against the requested shape’s geometry. It never dispatches the action. Its output contains flags, timings and usage without the request, image or model response. The small sample cannot establish real application completion or a speed improvement.
+
+### Multi-step memory comparison
+
+Run `.venv/bin/python -m benchmark.memory_tasks --live` on a provisioned Linux Chromium snap with visual decisions enabled. The [runner](memory_tasks.py) contacts paid services. It starts a fresh headless browser profile on the self-contained report. Only ordinary left clicks with a live pending receipt can reach that page. It uses typed instructions and an in-memory store. It never opens personal notes or sends real desktop pixels. The controller runs with a six-step budget and takes fresh observations every half second during work and after each click.
+
+A separate two-step task must finish on the expected page with a verified operation journal. If that fails, the comparison stops. For each subsequent trial, the runner resets the report and creates a new session. The `off` arm receives no method. The `current` arm simulates approval of the source method’s coarse phases for the same app. The `compact` arm uses the same phases and a shorter experimental planner instruction. Only the benchmark changes that instruction. The source task supplies no targets, desired values or authorization. The runner counts actual planner exposure separately.
+
+Four tasks cover ordered changes, three simultaneous settings, a tab transition and a second pair of filters. Arm order rotates. A pass requires the target page and values, the expected click history including order where specified, no denied inputs or errors, and a single finished task. The page can be correct while the controller still needs review. Partial results, exceptions and early stops stay in the attempted counts. The last JSON line separates matched production versus off results from the three-arm comparison. Compare effort on common successes and keep the separate seed and failed attempts in total cost. Missing usage cannot be interpreted as zero cost.
+
+This measures a local report and typed control with real models. It does not establish general desktop accuracy, native macOS permission handling, microphone quality or the benefit of a specific phase sequence. Run `.venv/bin/python -m unittest tests.test_memory_tasks` for offline scoring and isolation tests.

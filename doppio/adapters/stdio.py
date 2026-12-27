@@ -9,6 +9,7 @@ from ..domain.events import MESSAGES, Observation
 from ..metrics import Metrics
 from ..providers.gateway import Models
 from ..runtime import Session
+from .saved_memory import HintFile
 
 MAX_LINE = 4 * 1024 * 1024
 
@@ -18,7 +19,7 @@ def write(message: dict) -> None:
 
 
 async def serve(models: Models) -> int:
-    session = Session(models, write)
+    session = Session(models, write, hint_store=HintFile.local())
     session.task_updates = True
     override = os.getenv("DOPPIO_METRICS_PATH", "")
     models.metric = Metrics(

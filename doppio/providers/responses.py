@@ -5,16 +5,18 @@ import json
 import time
 from collections.abc import Callable
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from ..config import Reasoner
 from ..core.tracing import timed
-from ..domain.actions import OutcomeOutline, Plan, Point
+from ..domain.actions import OutcomeOutline, Plan, Point, RecallPlan, WorkflowPlan
 from ..domain.annotations import PointerObservation
 from ..domain.decisions import InvalidPlan, Rejected
 from . import prompts
 from .http import JsonProvider
 from .vision import TextDetail, target_detail
+
+READ_RESPONSE = TypeAdapter(Plan | RecallPlan)
 
 
 async def events(stream):
@@ -100,6 +102,11 @@ class Responses(JsonProvider[Reasoner]):
             return added
         return None
 
+    async def extract_memory(self, state: dict) -> str:
+        return await self._json(
+            prompts.MEMORY_EXTRACTION, json.dumps(state, ensure_ascii=False), "", "jpg", "none"
+        )
+
     async def outline(self, spec: dict, image: str) -> OutcomeOutline:
         raw = await self._json(
             prompts.OUTLINE,
@@ -177,14 +184,31 @@ class Responses(JsonProvider[Reasoner]):
             )
         result = await self._json(
             prompts.instructions(mode, state),
-            request + json.dumps(state, ensure_ascii=False),
+            request
+            + json.dumps(
+                state, ensure_ascii=False, separators=(",", ":") if state.get("reply_only") else None
+            ),
             image,
             fmt,
             effort,
         )
         try:
+            if mode == "guide" and state.get("reply_only") and state.get("recall_available"):
+                return READ_RESPONSE.validate_json(result)
             return Plan.model_validate_json(result)
-        except ValidationError:
+        except ValidationError as exc:
+            # Only examine the second schema for an explicit lookup. A malformed
+            # or unoffered query cannot fall through to ordinary plan correction.
+            if mode == "mac" and any(
+                error["loc"] == ("workflow_query",) for error in exc.errors(include_input=False)
+            ):
+                try:
+                    lookup = WorkflowPlan.model_validate_json(result)
+                except ValidationError:
+                    raise Rejected("Invalid workflow lookup.") from None
+                if lookup.workflow_query not in state.get("workflow_choices", ()):
+                    raise Rejected("Workflow lookup is unavailable.") from None
+                return lookup
             # Never expose or replay the invalid model output.
             self.metric("invalid_plan", 1)
             raise InvalidPlan("The completed response did not match the action format.") from None

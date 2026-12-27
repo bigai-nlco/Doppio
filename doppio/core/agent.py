@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from ..domain.actions import (
@@ -18,6 +19,7 @@ from ..domain.actions import (
     Plan,
     Play,
     Press,
+    RecallPlan,
     Revise,
     Round,
     Scan,
@@ -27,6 +29,7 @@ from ..domain.actions import (
     Track,
     TypeText,
     Wait,
+    WorkflowPlan,
 )
 from ..domain.annotations import resolve_overlay
 from ..domain.capabilities import EDITOR_KEYS, PARENT_SERVICE, available, editor_command
@@ -54,6 +57,7 @@ from .attention import attend
 from .candidates import OperationTable, range_editor
 from .evidence import reviewable
 from .intent import control_candidate, edit_mark
+from .memory import RECENT_OPERATIONS, RecallContext, budget_history, compact_reply, planning_context
 from .scope import asks_for_instructions, may_have_more_steps, names_button
 from .shortcuts import DirectChoices
 from .workflows.captions import acknowledge_edit, apply_change
@@ -91,8 +95,6 @@ from .workflows.stages import review_phases
 from .workflows.video import scan
 from .workflows.visual_links import visual_result
 from .workflows.windows import InputRecovery, WindowRoute
-
-RECENT_OPERATIONS = 6
 
 
 @dataclass(slots=True)
@@ -154,16 +156,16 @@ def verify(action: Action, allowed: set[str], work: Work, frame: Frame | None) -
             raise Rejected("Field changed. No text was dispatched.")
 
 
-def snapshot(work: Work, text: str, source: str, frame: Frame | None, allowed: set[str]) -> dict:
+def snapshot(
+    work: Work, text: str, source: str, frame: Frame | None, allowed: set[str], *, conversation=False
+) -> dict:
     state = {
         "available_ops": sorted(allowed),
         "microphone_listening": work.ui.listening,
         "current_request": text,
         "source": source,
-        "recent_user_spans": list(work.state.spans)[-6:],
+        **planning_context(work.state, conversation=conversation),
         "preferences": [work.instructions, work.settings.instructions],
-        "memory": work.state.memory,
-        "recent_operations": list(work.state.history)[-RECENT_OPERATIONS:],
         "marks": list(work.state.marks.values()),
         "app": frame.app if frame and not frame.desktop else None,
         "assisted_enabled": work.settings.assisted,
@@ -325,6 +327,8 @@ async def _ask_about_progress(work: Work, text: str, source: str, verification: 
         raise Rejected("Please check what changed before continuing.")
     work.state.ask(text, plan.say, previous)
     work.ui.reply(plan.say, spoken=work.settings.voice and not work.state.captions.text_only)
+    if work.published:
+        work.published(plan.say)
     if work.state.captions.enabled:
         work.ui.emit("overlay", marks=work.state.caption_reply(plan.say))
     work.ui.emit("question")
@@ -411,11 +415,11 @@ async def _execute(
         work.state.task_window = None
         work.state.destination = ""
         work.state.delegation = ""
-        work.state.memory = ""
+        work.state.clear_memory()
         work.ui.emit("release")
         return
-    if source != "proactive":
-        work.state.spans.append({"source": source, "text": text, "turn": work.ui.turn})
+    if source != "proactive" and intent != "content":
+        work.state.remember(work.ui.turn, source, text, task_id=work.task.id if work.task else None)
     if source in {"speech", "typed"} and intent != "content" and asks_for_instructions(text):
         work.state.delegation = ""
         await plan_steps(work, text, source, guide=True)
@@ -611,6 +615,8 @@ async def plan_steps(
     instruction: DirectChoices | None = None,
     resumed_task: dict | None = None,
     guide_form: str | None = None,
+    check_reply: Callable[[], None] | None = None,
+    recall: RecallContext | None = None,
 ) -> bool | None:
     initialized = bool(table and table.initialize)
     traversal = bool(
@@ -645,6 +651,50 @@ async def plan_steps(
     # Only the effective instruction can supply a literal or authorize navigation follow-up.
     effective_request = (resumed_task["revision"] or resumed_task["goal"]) if resumed_task else text
 
+    workflow = workflow_view = None
+
+    def check_memory() -> None:
+        work.ui.check_current()
+        if workflow and (
+            not workflow_view.current(work.desktop)
+            or not work.saved_memory
+            or work.saved_memory.workflow_options(work.task, workflow_view.frame, text) != workflow
+        ):
+            raise Rejected("The workflow or shared view changed during planning.")
+        if check_reply:
+            check_reply()
+        if recall:
+            recall.check_fresh()
+        if work.state.memory_stamp != stamp or (work.task and work.task.spec != spec):
+            raise Rejected("The task changed during planning. Please check the latest instructions.")
+
+    async def repair_reply(context: dict) -> Plan:
+        nonlocal corrected_format
+        check_memory()
+        if (
+            corrected_format
+            or intent != "reply_only"
+            or not guide
+            or image
+            or not context.get("reply_only")
+        ):
+            raise InvalidPlan("Reply cannot be corrected.")
+        corrected_format = True
+        work.desktop.metric("reply_format_correction", 1)
+        terminal = context | {"correct_reply_format": True}
+        terminal.pop("recall_available", None)
+        async with asyncio.timeout(5):
+            replacement = await work.models.reason(terminal, "", mode="guide", effort="none")
+        check_memory()
+        if (
+            isinstance(replacement, (WorkflowPlan, RecallPlan))
+            or replacement.more
+            or len(replacement.alternatives) != 1
+            or replacement.alternatives[0].op not in {"done", "fail"}
+        ):
+            raise Rejected("A corrected reply must be terminal.")
+        return replacement
+
     async def recover(before: Frame | None, reason: str = "") -> bool:
         nonlocal initial, table, observed_input
         current = work.desktop.frame
@@ -673,6 +723,9 @@ async def plan_steps(
         return True
 
     for step in range(1 if proactive else work.max_steps):
+        workflow = workflow_view = None
+        consulted = method = None
+        ambiguous_history = False
         work.ui.check_current()
         recovery.check()
         frame = work.desktop.frame
@@ -805,7 +858,9 @@ async def plan_steps(
                 allowed &= {"ask", "fail", "done", "overlay"}
         if work.task and work.task.read_only:
             allowed &= {"scroll", "ask", "done", "fail", "wait"}
-        state = snapshot(work, text, source, frame, allowed)
+        stamp = work.state.memory_stamp
+        spec = work.task.spec if work.task else None
+        state = snapshot(work, text, source, frame, allowed, conversation=intent == "reply_only")
         if work.task and work.task.read_only:
             state["read_only_document"] = True
         checklist_view = None
@@ -856,9 +911,10 @@ async def plan_steps(
             goal.resume(state, work.desktop)
             if navigation_progress == "activated_button" and goal.inspect_first(work.desktop.controls):
                 if await goal.complete(work, state, frame):
+                    check_memory()
                     if work.task:
                         work.task.proof = "visual"
-                    work.state.memory = ""
+                    work.state.summarize("")
                     return
                 await goal.distinguish_step(work, state, frame)
             goal.constrain(state, allowed)
@@ -899,9 +955,19 @@ async def plan_steps(
                 image = ""
             allowed = {"done", "fail"}
             state.update(available_ops=sorted(allowed), reply_only=True)
+            if recall and not recall.used:
+                state.update(recall.initial(frame))
+                if recall.compare:
+                    if not observation or not frame or not observation.current(work.desktop):
+                        raise Rejected("No current foreground view for comparison.")
+                    image = await recall.compare_now(state, frame)
+                    check_memory()
+                    if not observation.current(work.desktop):
+                        raise Rejected("The shared view changed during comparison.")
             if intent == "reply_only":
                 for key in ("app", "controls", "marks", "active_service", "foreground_workspace"):
                     state.pop(key, None)
+            ambiguous_history = compact_reply(state)
         if not step and intent == "clarify":
             allowed = {"ask"}
             state = {
@@ -985,7 +1051,8 @@ async def plan_steps(
                 reinspected = True
                 continue
         if continuation == "stop":
-            work.state.memory = ""
+            check_memory()
+            work.state.summarize("")
             return
         if (
             not continuation
@@ -993,9 +1060,10 @@ async def plan_steps(
             and not selected
             and await goal.complete(work, state, frame)
         ):
+            check_memory()
             if work.task:
                 work.task.proof = "visual"
-            work.state.memory = ""
+            work.state.summarize("")
             return
         if goal.incomplete and goal.incomplete.same_view(frame):
             # The comparison may have happened after the menu was built.
@@ -1030,44 +1098,102 @@ async def plan_steps(
                 attention = await attend(work.desktop.perception, prior_scene, previous_scene)
                 work.ui.check_current()
                 state["scene_attention"] = attention.hint()
+            # Supply only coarse historical phases to the first ordinary planner.
+            # The independent reviewer, policy and dispatch still see the original state.
+            planner_state = state
+            if (
+                not step
+                and not guide
+                and source in {"typed", "speech"}
+                and intent == "command"
+                and not resumed_task
+                and not answered
+                and not table
+                and work.settings.control
+                and work.saved_memory
+                and work.task
+                and frame
+                and image
+            ):
+                workflow = work.saved_memory.workflow_options(
+                    work.task, frame, text, track=work.workflow_use
+                )
+                if workflow:
+                    workflow_view = Observation.capture(work.desktop, frame)
+                    check_memory()
+                    if "exact" in workflow:
+                        method = workflow["exact"]
+                        planner_state = state | {"prior_workflow": list(method.phases)}
+                        work.desktop.metric("workflow_supplied", 1)
+                    else:
+                        planner_state = state | {"workflow_choices": sorted(workflow)}
+            if not guide:
+                planner_state = budget_history(planner_state, "plan")
             try:
                 plan = await work.models.reason(
-                    state, image, mode="guide" if guide else "mac", effort=work.settings.effort
+                    planner_state, image, mode="guide" if guide else "mac", effort=work.settings.effort
                 )
             except InvalidPlan:
                 work.ui.check_current()
-                # A new managed task can also repair its very first malformed
-                # plan before any proposal. Never replay a prior external effect.
-                fresh_task = (
-                    not step
-                    and work.task is not None
-                    and not work.task.resumed
-                    and not work.task.proposals
-                    and not work.task.question
-                    and work.settings.control
-                    and not proactive
-                )
-                if (
-                    corrected_format
-                    or guide
-                    or not (state.get("continuous") or fresh_task)
-                    or not image
-                    or not frame
-                    or not frame.same_view(work.desktop.frame)
-                    or time.monotonic() - frame.received >= 6
-                ):
-                    raise
-                # One bounded replacement per turn, before selection. Transport
-                # failures, refusals and dispatched operations never enter here.
-                corrected_format = True
-                work.desktop.metric("plan_correction", 1)
-                async with asyncio.timeout(4):
-                    plan = await work.models.reason(
-                        state | {"correct_plan_format": True}, image, mode="mac", effort="none"
+                if guide and intent == "reply_only" and not image:
+                    plan = await repair_reply(state)
+                else:
+                    # A new managed task can also repair its very first malformed
+                    # plan before any proposal. Never replay a prior external effect.
+                    fresh_task = (
+                        not step
+                        and work.task is not None
+                        and not work.task.resumed
+                        and not work.task.proposals
+                        and not work.task.question
+                        and work.settings.control
+                        and not proactive
                     )
-                work.ui.check_current()
-                if not frame.same_view(work.desktop.frame):
-                    raise Rejected("The view changed before the corrected step was ready.") from None
+                    if (
+                        corrected_format
+                        or guide
+                        or not (state.get("continuous") or fresh_task)
+                        or not image
+                        or not frame
+                        or not frame.same_view(work.desktop.frame)
+                        or time.monotonic() - frame.received >= 6
+                    ):
+                        raise
+                    # One bounded replacement per turn, before selection. Transport
+                    # failures, refusals and dispatched operations never enter here.
+                    method = None
+                    corrected_format = True
+                    work.desktop.metric("plan_correction", 1)
+                    async with asyncio.timeout(4):
+                        plan = await work.models.reason(
+                            state | {"correct_plan_format": True}, image, mode="mac", effort="none"
+                        )
+                    work.ui.check_current()
+                    if not frame.same_view(work.desktop.frame):
+                        raise Rejected("The view changed before the corrected step was ready.") from None
+            if isinstance(plan, WorkflowPlan):
+                check_memory()
+                if (
+                    not workflow
+                    or plan.workflow_query not in planner_state.get("workflow_choices", ())
+                    or plan.workflow_query not in workflow
+                    or not workflow_view
+                ):
+                    raise Rejected("Workflow lookup was not offered.")
+                # Rebuild the prompt from the original state. The silent lookup never
+                # goes to the reviewer, a memory write, fast path or desktop dispatch.
+                method = workflow[plan.workflow_query]
+                consulted = tuple(method.phases)
+                work.desktop.metric("workflow_supplied", 1)
+                followup = budget_history(state | {"prior_workflow": list(consulted)}, "plan")
+                work.desktop.metric("workflow_lookup", 1)
+                async with asyncio.timeout(8):
+                    plan = await work.models.reason(
+                        followup, image, mode="mac", effort=work.settings.effort
+                    )
+                check_memory()
+                if isinstance(plan, (WorkflowPlan, RecallPlan)):
+                    raise Rejected("Only one workflow lookup is allowed.")
         if needs_review_frame:
             # Planning can span several paints. Retain only a scoped verb or
             # literal, never a vote or a point, and review the current view once.
@@ -1082,7 +1208,43 @@ async def plan_steps(
                     if literal:
                         quick = plan
                     work.desktop.metric("editor_plan_refreshed", 1)
-        work.ui.check_current()
+        check_memory()
+        if (
+            recall
+            and recall.compare
+            and (
+                isinstance(plan, RecallPlan)
+                or plan.more
+                or len(plan.alternatives) != 1
+                or plan.alternatives[0].op not in {"done", "fail"}
+                or not observation
+                or not observation.current(work.desktop)
+            )
+        ):
+            raise Rejected("The comparison requires a current read-only answer.")
+        if isinstance(plan, WorkflowPlan):
+            raise Rejected("Workflow lookup outside initial planning.")
+        if isinstance(plan, RecallPlan):
+            if not guide or not recall or intent not in {"reply_only", "screen_reply"}:
+                raise Rejected("Recall is available only for questions.")
+            state, image = await recall.resolve(plan.recall, state, image, frame)
+            check_memory()
+            if intent == "screen_reply" and (not observation or not observation.current(work.desktop)):
+                raise Rejected("The shared view changed before recall.")
+            try:
+                plan = await work.models.reason(state, image, mode="guide", effort=work.settings.effort)
+            except InvalidPlan:
+                plan = await repair_reply(state)
+            check_memory()
+            if (
+                isinstance(plan, (RecallPlan, WorkflowPlan))
+                or plan.more
+                or len(plan.alternatives) != 1
+                or plan.alternatives[0].op not in {"done", "fail"}
+            ):
+                raise Rejected("Recall requires a single read-only answer.")
+            if observation and not observation.current(work.desktop):
+                raise Rejected("The shared view changed during recall.")
         if frame and not frame.same_surface(work.desktop.frame) and await recover(frame):
             navigation_progress = state.get("navigation_progress", "")
             continue
@@ -1142,7 +1304,8 @@ async def plan_steps(
         ):
             # The planner has inspected a fresh post-input image. A silent
             # terminal step has no speech, authority or further action to vet.
-            work.state.memory = plan.memory
+            check_memory()
+            work.state.summarize(plan.memory)
             if work.task:
                 work.task.proof = "visual"
             work.desktop.metric("silent_finish", 1)
@@ -1217,10 +1380,24 @@ async def plan_steps(
             if preselected:
                 action = plan.alternatives[0]
             else:
-                action = await work.models.select(
-                    plan, state | {"literal_edit": True} if quick is plan else state, image
-                )
+                review = state | {"literal_edit": True} if quick is plan else state
+                if ambiguous_history:
+                    review = review | {"ambiguous_history": True}
+                if (
+                    consulted
+                    and plan.say.strip()
+                    and not plan.more
+                    and len(plan.alternatives) == 1
+                    and proposed.op == "done"
+                    and not state.get("verify_outcome")
+                ):
+                    # Only a terminal explanation gets independent, controller-sourced
+                    # evidence. No action reviewer receives historical advice.
+                    review = state | {"consulted_method": list(consulted)}
+                action = await work.models.select(plan, review, image)
         except NeedsEvidence:
+            if recall and recall.used:
+                raise
             # This branch is exclusively pre-dispatch. Never repeat an input
             # or reuse a selection, authorization or reply from the old view.
             work.ui.check_current()
@@ -1512,6 +1689,12 @@ async def plan_steps(
             or not reviewable(work.desktop, work.desktop.frame)
         ):
             raise Rejected("The view changed during resumed planning. Inspect before continuing.")
+        check_memory()
+        if method is not None and work.task:
+            work.workflow_use.bind(work.task, method, workflow_view.frame, lookup=consulted is not None)
+        # Once independently authorized, dispatch and outcome checks own subsequent
+        # observations. A successful action may itself repaint the original view.
+        workflow = workflow_view = None
         if frame and not frame.foreground and isinstance(action, Press) and plan._routine is not action:
             raise MissingTarget("This control requires a foreground window.")
         if quick is plan and isinstance(action, (Fill, Insert, Revise)):
@@ -1522,11 +1705,25 @@ async def plan_steps(
             surface = work.state.captions
             if isinstance(action, Captions):
                 surface = surface.change(action, plan.say)
-            silent = surface.text_only or (isinstance(action, Overlay) and action.silent)
+            # Saved hints are shared only with the opted-in reasoning and decision
+            # services. An answer can quote a hint, so keep it out of speech synthesis.
+            silent = (
+                surface.text_only
+                or (isinstance(action, Overlay) and action.silent)
+                or bool(recall and recall.saved)
+            )
             if proactive and action.op == "done" and plan.suggest_task and plan.say.strip():
                 work.ui.suggest(plan.say)
             else:
                 work.ui.reply(plan.say, spoken=work.settings.voice and not proactive and not silent)
+                if (
+                    work.published
+                    and not proactive
+                    and source != "content"
+                    and action.op in {"done", "ask"}
+                    and plan.say.strip()
+                ):
+                    work.published(plan.say)
         # The approved text and the caption are published in the same event-loop
         # turn. TTS may lag on a batch API. Never make the display wait for it.
         if isinstance(action, Captions):
@@ -1536,7 +1733,9 @@ async def plan_steps(
             if not isinstance(action, Overlay):
                 work.ui.emit("overlay", marks=marks)
         if not proactive:
-            work.state.memory = plan.memory
+            if action.op != "fail":
+                work.state.summarize(plan.memory)
+                stamp = work.state.memory_stamp
             if action.op == "ask":
                 work.state.ask(state["current_request"] if resumed_task else text, plan.say, answered)
                 work.ui.emit("question")
@@ -1880,7 +2079,8 @@ async def plan_steps(
                         and frame
                         and await insertion_complete(work, state, action, frame, current)
                     ):
-                        work.state.memory = ""
+                        check_memory()
+                        work.state.summarize("")
                         if work.task:
                             work.task.proof = "visual"
                         work.desktop.metric("silent_finish", 1)

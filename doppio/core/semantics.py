@@ -19,6 +19,7 @@ LEGACY = {
     "update_constraint": "update_constraint",
     "reply_only": "reply",
     "screen_reply": "ask_screen",
+    "screen_history": "ask_screen",
     "content": "dictate",
     "list_tasks": "query_tasks",
     "cancel": "cancel_task",
@@ -60,6 +61,8 @@ def normalize(route: str, text: str, snapshot: Snapshot) -> Turn | None:
         args["answer_type"] = "value"
     elif route == "command":
         args["schedule"] = "now"
+    if route == "screen_history":
+        args["scope"] = "recent"
     if route == "enqueue_one":
         args["schedule"] = "queue"
     if route == "insert_task":
@@ -87,20 +90,22 @@ class Clarify:
     turn: Turn
     answers: dict[tuple[int, str], int] = field(default_factory=dict)
 
-    def options(self):
+    def options(self, *, local=False):
         missing = self.turn.missing[0]
         if missing.field == "schedule":
             return [(1, "Do the new task first"), (2, "Queue the new task for later")]
-        return [(n, g[:500]) for n, g, _ in self.turn.snapshot.entries if n in missing.candidates]
+        snapshot = self.turn.snapshot
+        entries = snapshot.entries if local else snapshot.model_entries()
+        return [(n, g[:500]) for n, g, _ in entries if n in missing.candidates]
 
-    def question(self) -> str:
+    def question(self, *, local=False) -> str:
         slot = self.turn.missing[0]
         what = {"dependency": "prerequisite", "target": "task", "schedule": "order"}[slot.field]
         subject = ""
         if slot.field == "schedule":
             subject = " (" + " ".join(self.turn.intents[slot.index].intent.text.split())[:100] + ")"
         return f"Which {what} for step {slot.index + 1}{subject}? Reply with #ID.\n" + "\n".join(
-            f"#{n} · {' '.join(g.split())[:72]}" for n, g in self.options()
+            f"#{n} · {' '.join(g.split())[:72]}" for n, g in self.options(local=local)
         )
 
     def select(self, number: int, current: Snapshot) -> Turn:

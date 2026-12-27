@@ -829,7 +829,7 @@ async def launch_destination(work: Work, text: str, action: Open, frame: Frame) 
             await landing_frame(work, action, frame, pace=0)
     work.state.destination = key
     work.state.clarification = None
-    work.state.memory = ""
+    work.state.summarize("")
     return True
 
 

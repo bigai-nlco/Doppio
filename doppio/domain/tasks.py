@@ -7,6 +7,7 @@ from typing import Literal
 from .context import Clarification, Conversation, Frame
 from .decisions import Rejected
 from .events import SavedTask
+from .memory import Timeline
 from .planning import PRIORITIES, Evidence, Priority, Proof, TaskPlan, TaskSpec, ViewKey
 
 Status = Literal["running", "waiting", "paused", "watching", "finished", "cancelled", "failed", "review"]
@@ -23,8 +24,9 @@ TASK_INTENTS = {
     "revise_task": "Explicitly amend the interrupted task, keeping its goal. Exclude unrelated new requests.",
 }
 TURN_INTENTS = {
-    "reply_only": "Conversation, acknowledgement, status or a question answerable without pixels. No action, annotation, future commitment or answer to a pending question.",
-    "screen_reply": "Answer a question from the current shared view in one reply, without changing anything, pointing, switching windows or tracking a goal.",
+    "reply_only": "Any direct answer available in words alone, including general knowledge, explanations, chat, recalling a message or describing current requirements. No desktop action, tracking, task listing, or answer to a pending clarification.",
+    "screen_reply": "Answer about the current shared view only. No history, pointing, scrolling or input.",
+    "screen_history": "The user explicitly asks to compare earlier pixels with now, or describe a just-seen screen change. Read-only, no input.",
     "unclear_task": "It is unclear which unfinished goal to update or whether to start a new one. Ask before proceeding.",
 }
 Surface = tuple[str, str, str | None]
@@ -115,6 +117,7 @@ class Task:
     remaining: str = ""
     last_reviewed: int = 0
     order_check: tuple[int, int, int] | None = field(default=None, repr=False)
+    recallable: bool = True
 
     @property
     def spec(self) -> TaskSpec:
@@ -393,6 +396,7 @@ class Task:
         if revision:
             self.pending_answer = ""
         if revision or constraint:
+            self.summary = ""
             self.obsolete = False
             self.checklist = None
             self.plan = None
@@ -553,6 +557,8 @@ class TaskBook:
     """One foreground owner and bounded, independently addressable reminders."""
 
     def __init__(self):
+        self.timeline = Timeline()
+        self.generation = 0
         self.records: dict[int, Task] = {}
         self.current: Task | None = None
         self.interrupted: Task | None = None
@@ -562,6 +568,8 @@ class TaskBook:
         self.offered: int | None = None
 
     def clear(self) -> None:
+        self.generation += 1
+        self.timeline.events.clear()
         self.records.clear()
         self.automatic = False
         self.offered = None
@@ -584,7 +592,7 @@ class TaskBook:
             keys.add(note.key)
 
     def save_guidance(self, goal: str, frame: Frame | None) -> Task:
-        item = self.create(goal, frame)
+        item = self.create(goal, frame, recallable=False)
         item.status = "paused"
         item.guidance_only = True
         return item
@@ -705,15 +713,24 @@ class TaskBook:
             ),
         )
 
-    def create(self, goal: str, frame: Frame | None, *, watch=False) -> Task:
+    def create(self, goal: str, frame: Frame | None, *, watch=False, recallable=True) -> Task:
         if oldest := self.capacity():
+            self.timeline.discard(oldest)
             del self.records[oldest]
         self._serial += 1
         item = Task(self._serial, goal, "watching" if watch else "running", surface(frame))
         self.records[item.id] = item
+        item.recallable = recallable
+        self.timeline.record(item, "request", goal)
         if watch:
             self.watch_serial = item.id
         return item
+
+    def amend(self, item: Task, revision="", detail="", *, constraint="") -> None:
+        before = len(item.changes)
+        item.amend(revision, detail, constraint=constraint)
+        for kind, text in item.changes[before:]:
+            self.timeline.record(item, kind, text)
 
     def interrupt(self, state: Conversation, epoch: int, frame: Frame | None, *, manual: bool) -> None:
         task = self.current
@@ -722,34 +739,43 @@ class TaskBook:
             for item in self.records.values():
                 if item.status in {"paused", "review"} and (item.handoff or item is self.interrupted):
                     item.interrupt_at(epoch, frame, True)
+                    self.timeline.record(item, "takeover")
         if task and (task.status == "running" or manual and task.status == "waiting"):
             task.interrupt_at(epoch, frame, manual)
+            self.timeline.record(task, "takeover" if manual else "interrupted")
             task.checkpoint(state)
+            if task.bookmark:
+                state.clear_memory()
+                state.clarification = None
             task.status = "review" if task.needs_review else "paused"
             self.interrupted = task
             self.current = None
 
     def detach(self, state: Conversation) -> None:
+        self.generation += 1
+        if active := self.current or self.interrupted:
+            self.timeline.record(active, "detached")
         if self.current:
             self.current.status = "review" if self.current.needs_review else "paused"
             self.current = None
         self.interrupted = None
         # Drop task-local references without discarding visible annotations or preferences.
-        state.memory = state.destination = state.delegation = ""
+        state.destination = state.delegation = ""
         state.play_until = 0
         state.task_window = state.insertion = state.clarification = None
-        state.history.clear()
-        state.spans.clear()
+        state.clear_memory()
 
-    def begin(self, text: str, frame: Frame | None) -> Task:
+    def begin(self, text: str, frame: Frame | None, *, recallable=True) -> Task:
         if self.current is None:
             self.capacity()
         self.offered = None
         self.interrupted = None
         if self.current is None:
-            self.current = self.create(text, frame)
+            self.generation += 1
+            self.current = self.create(text, frame, recallable=recallable)
         elif self.current.status != "running":
-            self.current.amend("", text)
+            self.current.recallable &= recallable
+            self.amend(self.current, "", text)
             self.current.status = "running"
         return self.current
 
@@ -764,13 +790,14 @@ class TaskBook:
             item.plan.reflect("resumed")
         self.offered = None
         self.current = item
+        self.timeline.record(item, "resumed")
         if item.bookmark:
             item.target = surface(frame)
         item.resumed = True
         item.guidance_only |= guidance
         item.incomplete = False
         item.status = "running"
-        state.memory = item.summary
+        state.summarize(item.summary)
         context = item.context()
         item.handoff = False
         return context
@@ -791,6 +818,11 @@ class TaskBook:
         else:
             item.status = "finished"
         self.current = None
+        self.generation += 1
+        self.timeline.record(item, item.status)
+        if item.bookmark:
+            state.clear_memory()
+            state.clarification = None
         return item
 
     def candidates(self, *, cancel=False) -> list[Task]:
@@ -819,6 +851,7 @@ class TaskBook:
         ):
             raise Rejected("Task completion needs current visual evidence.")
         task.status = "finished"
+        self.timeline.record(task, "finished")
         if task is self.interrupted:
             self.interrupted = None
         if self.offered == task.id:
@@ -873,14 +906,17 @@ class TaskBook:
             self.offered = None
         item.queued = False
         item.status = "cancelled"
+        self.timeline.discard(item.id)
 
     def complete_watch(self, item: Task) -> bool:
         if self.records.get(item.id) is not item or item.status != "watching":
             return False
         item.status = "finished"
+        self.timeline.record(item, "finished")
         return True
 
     def stop_watches(self) -> None:
         for item in self.records.values():
             if item.status == "watching":
+                self.timeline.discard(item.id)
                 item.status = "cancelled"

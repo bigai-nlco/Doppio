@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, PrivateAttr, model_serializer, model_validator
 
+from .memory import RecallQuery
 from .schema import Strict
 
 Unit = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
@@ -478,6 +479,34 @@ class Plan(Strict):
                     raise ValueError("Review one caption change at a time")
                 if item.enabled and not self.say.strip():
                     raise ValueError("An enabled caption needs a reply")
+        return self
+
+
+class WorkflowPlan(Plan):
+    """One silent question to the controller, never a dispatchable step."""
+
+    workflow_query: Literal["related", "previous"]
+
+    @model_validator(mode="after")
+    def only_query(self):
+        if self.model_fields_set != {"alternatives", "workflow_query"} or self.alternatives != [
+            Finish(op="done")
+        ]:
+            raise ValueError("Workflow queries cannot contain proposals or answers")
+        return self
+
+
+class RecallPlan(Plan):
+    """A silent request for evidence. Only the read-only planner may parse this variant."""
+
+    recall: RecallQuery
+
+    @model_validator(mode="after")
+    def check_request(self):
+        if self.model_fields_set != {"alternatives", "recall"} or self.alternatives != [
+            Finish(op="done")
+        ]:
+            raise ValueError("Recall cannot include an answer, a plan or an operation")
         return self
 
 
