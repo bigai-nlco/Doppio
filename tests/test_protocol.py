@@ -122,6 +122,20 @@ class ProtocolContract(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 adapter.validate_python(message | change)
 
+    def test_clarified_amendment_requires_the_revised_row_and_a_committed_turn(self):
+        message = CASES["clarified_task"]
+        adapter = ADAPTERS["service"]
+        adapter.validate_python(message)
+        for change in (
+            {"clarifying": True},
+            {"amendment": message["amendment"] | {"id": 2}},
+            {"amendment": message["amendment"] | {"turn": 4}},
+            {"amendment": message["amendment"] | {"turn": False}},
+            {"revised": None},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                adapter.validate_python(message | change)
+
     def test_resume_identifies_one_running_task(self):
         message = CASES["resumed_task"]
         adapter = ADAPTERS["service"]

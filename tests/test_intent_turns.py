@@ -818,6 +818,72 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.s.desktop.awaiting_evidence)
         self.assertEqual(len([e for e in self.events if e["event"] == "action"]), 1)
 
+    async def unresolved_group(self):
+        self.s.task_updates = True
+        item = self.paused("Select East")
+        await self.say(
+            dict(kind="revise_task", text="Use West for #1. ", reference="number", mention="#1"),
+            dict(kind="create_task", text="Prepare a report"),
+        )
+        self.assertIsNotNone(self.s.turns.pending)
+        self.assertFalse(item.revision)
+        return item
+
+    async def test_unresolved_group_blocks_resuming_the_old_goal(self):
+        item = await self.unresolved_group()
+        self.assertTrue(item.revision_pending)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.reason.assert_not_awaited()
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.snapshot()["resumable"])
+
+    async def test_answer_completes_the_bound_revision_and_queued_clause(self):
+        item = await self.unresolved_group()
+        origin = self.s.turn
+        self.send("say", text="#2")
+        await self.settle()
+        self.assertFalse(item.revision_pending)
+        self.assertIn("West", item.revision)
+        self.assertTrue(self.s.tasks.records[2].queued)
+        queued = next(e["queued"] for e in self.events if "queued" in e)
+        self.assertEqual(queued["turn"], origin)
+        self.assertEqual(queued["start"], len("Use West for #1. "))
+
+    async def test_clarified_revision_refers_to_original_submission(self):
+        self.s.task_updates = True
+        a, b = self.paused("First report"), self.paused("Other report")
+        text = "Use Title for the report"
+        await self.say(dict(kind="revise_task", text=text, reference="name", mention="report"))
+        origin = self.s.turn
+        self.assertFalse(a.revision_pending or b.revision_pending)
+        self.send("say", text="#1")
+        await self.settle()
+        self.assertEqual(a.revision, text)
+        self.assertFalse(b.revision)
+        event = next(e for e in self.events if e.get("revised") == a.id)
+        self.assertEqual(event["amendment"], dict(id=a.id, turn=origin, start=0, end=len(text)))
+        self.assertTrue(any(e.get("clarifying") and e["turn"] == origin for e in self.events))
+
+    async def test_grouped_resumes_publish_a_finished_boundary(self):
+        self.s.task_updates = True
+        self.paused("First", queued=True)
+        self.paused("Second", queued=True)
+        self.send("frame", app="editor", window="one", image="fresh", seq=2)
+        await self.say(
+            dict(kind="resume_task", text="Resume #1, ", reference="number", mention="#1"),
+            dict(kind="resume_task", text="then resume #2", reference="number", mention="#2"),
+        )
+        rows = [e for e in self.events if e["event"] == "tasks"]
+        start, end = [i for i, e in enumerate(rows) if e.get("resumed")]
+        self.assertEqual((rows[start]["resumed"], rows[end]["resumed"]), (1, 2))
+        self.assertTrue(
+            any(
+                {r["id"]: r["status"] for r in e["items"]} == {1: "finished", 2: "paused"}
+                for e in rows[start + 1 : end]
+            )
+        )
+
     async def test_transport_failure_during_semantic_routing_blocks_resume(self):
         task = self.paused("Select the old heading")
         self.parse.side_effect = TimeoutError()

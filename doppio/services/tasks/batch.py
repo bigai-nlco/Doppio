@@ -32,6 +32,7 @@ class Admission:
     proactive: bool
     control: bool
     grouped: bool = False
+    held_revisions: frozenset[int] = frozenset()
     watch: int | None = None
     previous: int | None = None
     paused_parent: int | None = None
@@ -41,6 +42,7 @@ class Admission:
             raise Rejected("Clarify the request before changing a task.")
         # Simulate all local operations against an isolated bounded task book, including
         # capacity, update limits, prerequisites and changes made earlier in the group.
+        self.held_revisions = turn.held_revisions
         preview = deepcopy(self)
         for i, entry in enumerate(turn.intents):
             k = entry.intent.kind
@@ -157,7 +159,14 @@ class Admission:
             return item.label()
         if k in {"revise_task", "supplement_task"}:
             return amend_task(
-                book, self.frame, item, k, op.text, control=self.control, grouped=self.grouped
+                book,
+                self.frame,
+                item,
+                k,
+                op.text,
+                control=self.control,
+                grouped=self.grouped,
+                explicit=k == "revise_task" and item.id in self.held_revisions,
             )
         if item.status == "watching" or (item.queued and k != "resume_task"):
             raise Rejected("Choose a resumable task.")

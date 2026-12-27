@@ -9,6 +9,7 @@ struct TaskRequests {
   private var running: (id: Int, turn: Int, submission: String)?
   private var queued: Set<Int> = []
   private var pausedAdmissionTurn: Int?
+  private var clarification: (turn: Int, text: String)?
   private var routing: (turn: Int, text: String)?
   private var resumed: (id: Int, turn: Int, submission: String)?
 
@@ -16,6 +17,7 @@ struct TaskRequests {
     running = nil
     resumed = nil
     pausedAdmissionTurn = nil
+    clarification = nil
     routing = nil
   }
 
@@ -29,7 +31,8 @@ struct TaskRequests {
 
   mutating func update(
     _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil,
-    resumedID: Int? = nil, queuedSpan: QueuedSpan? = nil
+    resumedID: Int? = nil, queuedSpan: TaskSpan? = nil,
+    amendment: TaskSpan? = nil, clarifying: Bool = false
   ) {
     let previousRouting = routing
     routing = nil
@@ -43,13 +46,22 @@ struct TaskRequests {
     }
     let pending = queued
     queued = queued.filter { id in live.contains { $0.id == id && $0.status == .paused } }
+    if clarifying {
+      clarification = submitted.map { (turn, $0) }
+    }
     if let revised {
       queued.remove(revised)
-      // The service identifies the task. Only this turn's local submission supplies text.
+      // A clarification answer chooses the row. It never supplies the correction.
+      let correction: String?
+      if let span = amendment {
+        correction = span.id == revised ? clause(span, turn: turn, submitted: submitted) : nil
+      } else {
+        correction = submitted
+      }
       resumed = nil
       let previousText = instructions.removeValue(forKey: revised)
       guard live.contains(where: { $0.id == revised }),
-        previous.contains(where: { $0.id == revised && $0.liveRequest }), let submitted
+        previous.contains(where: { $0.id == revised && $0.liveRequest }), let submitted = correction
       else {
         priorInstructions[revised] = nil
         return
@@ -78,7 +90,8 @@ struct TaskRequests {
     if let span = queuedSpan {
       guard added.count == 1, let row = added.first, row.id == span.id,
         row.liveRequest, row.status == .paused, !submitted.hasPrefix("/"),
-        let text = span.text(in: submitted), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let text = clause(span, turn: turn, submitted: submitted),
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       else { return }
       instructions[row.id] = text
       queued.insert(row.id)
@@ -153,6 +166,13 @@ struct TaskRequests {
     } else if !submitted.hasPrefix("/") {
       instructions[row.id] = submitted
     }
+  }
+
+  private func clause(_ span: TaskSpan, turn: Int, submitted: String?) -> String? {
+    guard let submitted else { return nil }
+    if span.turn == turn { return span.text(in: submitted) }
+    guard let clarification, span.turn == clarification.turn, span.turn < turn else { return nil }
+    return span.text(in: clarification.text)
   }
 
   func resolve(
@@ -1299,7 +1319,8 @@ struct TaskRequests {
           rows, previous: taskRows, turn: turn,
           submitted: request?.epoch == epoch && request?.turn == turn ? request?.text : nil,
           revised: msg["revised"] as? Int, resumedID: msg["resumed"] as? Int,
-          queuedSpan: QueuedSpan(msg["queued"]))
+          queuedSpan: TaskSpan(msg["queued"]), amendment: TaskSpan(msg["amendment"]),
+          clarifying: msg["clarifying"] as? Bool == true)
         taskRows = rows
         automaticReturn = msg["automatic"] as? Bool ?? false
         taskNotes.update(rows)
