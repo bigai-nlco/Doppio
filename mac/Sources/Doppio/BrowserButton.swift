@@ -4,6 +4,23 @@ import Carbon
 /// Foreground web controls may depend on the browser's pointer event sequence.
 /// Resolve its point locally, once. Never try a second activation after posting.
 @MainActor enum BrowserButton {
+  /// A first hit can report a layout group. Use that lookup for the page,
+  /// then require the resolved control itself at the point before AXPress.
+  /// Never act on a group, settle by polling or retry an uncertain post.
+  static func press(
+    pageAtPoint: () -> (page: URL, send: Bool)?, ownsPoint: () -> Bool,
+    valid: () -> Bool, post: () -> Bool
+  ) throws -> UInt64 {
+    try Task.checkCancellation()
+    guard let hit = pageAtPoint(), !hit.send, ownsPoint(), valid() else {
+      throw Failure("View changed")
+    }
+    try Task.checkCancellation()
+    let start = HostClock.nowNS
+    guard post() else { throw Failure("Control activation unconfirmed") }
+    return start
+  }
+
   static func click(
     _ item: Control, on surface: Surface, valid: () -> Bool
   ) throws -> UInt64 {
@@ -16,13 +33,17 @@ import Carbon
       let page = Accessibility.webAncestor(item.element, pid: surface.pid)
     else { throw Failure("View changed") }
     return try click(at: item.point, valid: valid) {
-      if field {
-        guard let match = BrowserFields.at(item.point, on: surface),
-          CFEqual(match.element, item.element), match.title == item.title
-        else { return false }
+      guard let current = Accessibility.document(surface), CFEqual(current, page) else {
+        return false
       }
-      guard let current = Accessibility.document(surface), CFEqual(current, page),
-        let hit = Chrome.webTarget(item.point, on: surface), !hit.send,
+      if field {
+        let target =
+          item.role == "AXFocusTarget"
+          ? BrowserFields.at(item.point, on: surface)
+          : BrowserFields.named(at: item.point, on: surface)
+        guard BrowserFields.matches(item, hit: target) else { return false }
+      }
+      guard let hit = Chrome.webTarget(item.point, on: surface), !hit.send,
         Accessibility.attribute(current, kAXURLAttribute) as? URL == hit.page,
         Accessibility.attribute(item.element, kAXEnabledAttribute) as? Bool != false,
         Accessibility.ownsPoint(item, on: surface, passiveChildrenOnly: !field)

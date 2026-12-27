@@ -17,6 +17,119 @@ final class ControlScanTests: XCTestCase {
     return ControlScan(items: roles.map { ["role": $0] }, page: URL(string: path))
   }
 
+  func testActiveFieldRepaintCanStartAScanImmediatelyAfterHeartbeat() {
+    var schedule = ControlScan.Schedule()
+    let initial = frame(1, 1, 1)
+    XCTAssertTrue(schedule.start(initial, changed: true))
+    schedule.editor = initial.surface
+    XCTAssertTrue(schedule.start(frame(2, 1.4, 1), changed: false))
+    XCTAssertFalse(schedule.start(frame(3, 1.43, 2, window: 8), changed: true))
+    XCTAssertFalse(schedule.start(frame(4, 1.45, 2, foreground: false), changed: true))
+    XCTAssertFalse(schedule.start(frame(5, 1.47, 1), changed: false))
+    XCTAssertTrue(schedule.start(frame(6, 1.5, 2), changed: true))
+    XCTAssertFalse(schedule.start(frame(7, 1.55, 3), changed: true))
+    XCTAssertTrue(schedule.start(frame(8, 1.9, 4), changed: true))
+  }
+
+  func testHeartbeatInterruptedByEditorPaintCanScanOnlyTheNewForegroundView() {
+    let start = frame(3, 1.4, 1)
+    let end = frame(4, 1.44, 2)
+    var observation = sample()
+    XCTAssertFalse(observation.interruptedEditor(from: start, through: end))
+    observation.tabOrigin = "0123456789abcdef"
+    XCTAssertTrue(observation.interruptedEditor(from: start, through: end))
+    for other in [
+      frame(5, 1.5, 1), frame(5, 1.5, 2, window: 9), frame(3, 1.5, 2),
+      frame(5, 1.5, 2, foreground: false), frame(5, 2.1, 2),
+    ] {
+      XCTAssertFalse(observation.interruptedEditor(from: start, through: other))
+    }
+    observation.incomplete = true
+    XCTAssertFalse(observation.interruptedEditor(from: start, through: end))
+  }
+
+  func testNavigationRequiresStableForegroundScanAndOneBoundGesture() throws {
+    let id = "0123456789abcdef"
+    let item: Message = ["id": id, "label": "City", "role": "AXEmptyField"]
+    var scan = ControlScan(items: [item], page: nil, tabOrigin: id)
+    func origin(_ foreground: Bool, _ digest: UInt8) -> Bool? {
+      let start = frame(1, 1, 1, app: "test", foreground: foreground)
+      let end = frame(2, 1.1, digest, app: "test", foreground: foreground)
+      let msg = scan.message(epoch: 1, from: start, through: end)
+      return (msg?["items"] as? [Message])?.first?["tab_origin"] as? Bool
+    }
+    XCTAssertEqual(origin(true, 1), true)
+    XCTAssertNil(origin(true, 2))
+    XCTAssertNil(origin(false, 1))
+    scan.drawing = true
+    XCTAssertNil(origin(true, 1))
+    scan.drawing = false
+    scan.incomplete = true
+    XCTAssertNil(origin(true, 1))
+    var key: Message = ["key": "tab", "modifiers": ["shift"], "origin": id]
+    XCTAssertEqual(try FieldWriter.navigationOrigin(key), id)
+    key["modifiers"] = ["cmd"]
+    XCTAssertThrowsError(try FieldWriter.navigationOrigin(key))
+    key["modifiers"] = [String]()
+    key["key"] = "enter"
+    XCTAssertThrowsError(try FieldWriter.navigationOrigin(key))
+    key["key"] = "tab"
+    key["origin"] = "short"
+    XCTAssertThrowsError(try FieldWriter.navigationOrigin(key))
+    key.removeValue(forKey: "origin")
+    XCTAssertNil(try FieldWriter.navigationOrigin(key))
+  }
+
+  func testTextAreaNavigationRequiresAnOccupiedOrdinaryWebLeaf() {
+    let plain: [String: AnyObject] = [
+      kAXFocusedAttribute: true as NSNumber, kAXRoleAttribute: "AXTextArea" as NSString,
+      kAXNumberOfCharactersAttribute: 5 as NSNumber,
+    ]
+    func accepts(
+      _ changes: [String: AnyObject] = [:], browser: Bool = true, leaf: Bool = true,
+      role: String = "AXInsertField"
+    ) -> Bool {
+      FieldWriter.navigationField(
+        role: role, attributes: plain.merging(changes) { _, new in new },
+        browser: browser, leaf: { leaf })
+    }
+    XCTAssertTrue(accepts())
+    let closed: [String: AnyObject] = [
+      kAXExpandedAttribute: false as NSNumber, "AXHasPopup": false as NSNumber,
+      "AXPopupValue": "false" as NSString, "AXSelectedChildren": [] as NSArray,
+    ]
+    XCTAssertTrue(accepts(closed))
+    XCTAssertTrue(
+      accepts(
+        closed.merging([kAXRoleAttribute: "AXTextField" as NSString]) { _, new in new },
+        role: "AXFocusedField"))
+    for value in [
+      "listbox" as NSString, "menu" as NSString, "true" as NSString, "" as NSString, 0 as NSNumber,
+    ] as [AnyObject] {
+      XCTAssertFalse(accepts(["AXPopupValue": value]))
+    }
+    XCTAssertFalse(accepts(["AXSelectedChildren": [NSNull()] as NSArray]))
+    XCTAssertFalse(accepts(["AXSelectedChildren": "" as NSString]))
+    XCTAssertFalse(accepts(browser: false))
+    XCTAssertFalse(accepts(leaf: false))
+    XCTAssertFalse(accepts(role: "AXFocusedField"))
+    XCTAssertFalse(accepts([kAXNumberOfCharactersAttribute: 0 as NSNumber]))
+    XCTAssertFalse(accepts([kAXFocusedAttribute: false as NSNumber]))
+    XCTAssertFalse(accepts([kAXSubroleAttribute: "AXSecureTextField" as NSString]))
+    XCTAssertFalse(accepts([kAXRoleAttribute: "AXComboBox" as NSString]))
+    XCTAssertFalse(accepts([kAXRoleAttribute: "AXTextField" as NSString]))
+    XCTAssertTrue(
+      accepts(
+        [kAXRoleAttribute: "AXTextField" as NSString], browser: false, leaf: false,
+        role: "AXFocusedField"))
+    for key in [
+      kAXExpandedAttribute, "AXHasPopup", "AXPopupValue", "AXAutocomplete",
+      "AXMarkedTextRange", "AXSelectedChildren",
+    ] {
+      XCTAssertFalse(accepts([key: true as NSNumber]))
+    }
+  }
+
   func testIncompleteScanRetiresOnlyCurrentBindingsWithoutRouteOrShortcut() throws {
     let start = frame(3, 10, 1)
     let scan = ControlScan(items: [], page: nil, incomplete: true)

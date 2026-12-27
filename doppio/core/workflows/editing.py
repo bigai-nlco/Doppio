@@ -8,7 +8,7 @@ from ...domain.actions import Click, Fill, Insert, Key, Plan, SelectText, TypeTe
 from ...domain.capabilities import editor_command
 from ...domain.context import Frame
 from ...domain.decisions import MissingTarget, Rejected, Uncertain, UnconfirmedInsertion, question
-from ..candidates import Field, range_editor, workspace_controls
+from ..candidates import Field, range_editor, same_named_field, workspace_controls
 from ..perception import edit_comparison
 from ..ports import Decisions, Desktop
 from .context import Work
@@ -48,7 +48,20 @@ async def editor_review_frame(work: Work, state: dict, before: Frame, plan: Plan
         return None
     action = plan.alternatives[0]
     controls = state.get("controls", [])
-    if isinstance(action, SelectText):
+    if isinstance(action, (Fill, Insert)):
+        if (
+            before.app != "com.google.Chrome"
+            or not before.target
+            or not before.bindings
+            or plan.more
+            or state.get("pending_question")
+            or (isinstance(action, Fill) and len(action.fields) != 1)
+        ):
+            return None
+        entry = action if isinstance(action, Insert) else action.fields[0]
+        if entry.text not in state["current_request"]:
+            return None
+    elif isinstance(action, SelectText):
         if range_editor(controls) is None or action.text not in state["current_request"]:
             return None
     elif not editor_command(state.get("shortcut_scope"), action) or any(
@@ -70,7 +83,17 @@ async def editor_review_frame(work: Work, state: dict, before: Frame, plan: Plan
         await desktop.visible_controls(budget=0.35)
         work.ui.check_current()
         frame = current()
-    if not same_editor(desktop, state, action):
+    if isinstance(action, (Fill, Insert)):
+        if (
+            desktop.service != state.get("active_service")
+            or any(
+                c.get("modal") or (c["id"] == entry.id and c.get("enabled") is False)
+                for c in (*controls, *desktop.controls)
+            )
+            or not same_named_field(before, frame, action)
+        ):
+            raise MissingTarget("The original field is no longer visible.")
+    elif not same_editor(desktop, state, action):
         raise MissingTarget("The editor changed before review.")
     return frame
 

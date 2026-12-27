@@ -13,6 +13,7 @@ final class AXScanTests: XCTestCase {
   private var tree = [CFHashCode: [AXUIElement]]()
   private var requests = [(CFHashCode, [String])]()
   private var childReads = 0
+  private var childRequest = 33
   private var now = 0.0
   private var interrupt: (() -> Void)?
   private var failed: AXUIElement?
@@ -50,7 +51,7 @@ final class AXScanTests: XCTestCase {
       },
       children: { node, count in
         self.childReads += 1
-        XCTAssertEqual(count, 33)
+        XCTAssertEqual(count, self.childRequest)
         if let failed = self.failed, CFEqual(failed, node) { throw AXScanFailure.readFailed }
         return Array(self.tree[CFHash(node), default: []].prefix(count))
       })
@@ -85,6 +86,63 @@ final class AXScanTests: XCTestCase {
     attributes[CFHash(last)]?[kAXRoleAttribute] = "AXSheet" as NSString
     XCTAssertEqual(scan().failure, .childLimit)
     XCTAssertTrue(scan().controls.isEmpty)
+  }
+
+  func testOutOfRangeChildReadRequiresAnIndependentZeroCount() {
+    XCTAssertTrue(AXReader.confirmedLeaf(.success, count: 0))
+    for n in [-1, 1, 32, 33] {
+      XCTAssertFalse(AXReader.confirmedLeaf(.success, count: n))
+    }
+    for status in [
+      AXError.failure, .illegalArgument, .cannotComplete, .invalidUIElement, .attributeUnsupported,
+      .noValue,
+    ] {
+      XCTAssertFalse(AXReader.confirmedLeaf(status, count: 0))
+    }
+  }
+
+  func testWebScanCompletesPastNativeLimitsAndRejectsOverflows() throws {
+    let web = Surface(app: Chrome.bundle, pid: target.pid, id: target.id, bounds: target.bounds)
+    func page() -> AXScan { Accessibility.scanTree(web, root: root, reader: reader) }
+    childRequest = 129
+    for i in 0..<60 {
+      let group = add("AXGroup")
+      for _ in 0..<6 { add("AXStaticText", to: group) }
+      add(title: "Button \(i)", to: group)
+    }
+    XCTAssertEqual(page().controls.count, 60)
+    XCTAssertNil(ControlScan.webItems(page().controls))
+    for _ in 60..<128 { add() }
+    XCTAssertEqual(page().controls.count, 128)
+    add()
+    XCTAssertEqual(page().failure, .childLimit)
+    XCTAssertTrue(page().controls.isEmpty)
+  }
+
+  func testWebProjectionNeverDropsOneDuplicateOrAdvertisesPartialFields() throws {
+    let web = Surface(app: Chrome.bundle, pid: target.pid, id: target.id, bounds: target.bounds)
+    childRequest = 129
+    for _ in 0..<49 { add("AXLink") }
+    for _ in 0..<2 { add(title: "New") }
+    let field = add("AXTextField", title: "Title")
+    attributes[CFHash(field)]?[kAXNumberOfCharactersAttribute] = 0 as NSNumber
+    let scan = Accessibility.scanTree(
+      web, root: root, reader: reader, pageURL: URL(string: "https://example.org/"))
+    XCTAssertNil(scan.failure)
+    let items = try XCTUnwrap(ControlScan.webItems(scan.controls))
+    XCTAssertEqual(items.map(\.title), ["Title", "New", "New"])
+    XCTAssertEqual(Set(items.map(\.id)).count, 3)
+    var modal = scan.controls
+    modal[0].dialog = 1
+    XCTAssertNil(ControlScan.webItems(modal))
+    let tooMany = Array(repeating: try XCTUnwrap(items.first), count: 51)
+    XCTAssertNil(ControlScan.webItems(tooMany))
+    // The fixture injects a failure only on a descendant read. Trigger
+    // one after every eligible control has already been visited.
+    failed = add("AXGroup")
+    let incomplete = Accessibility.scanTree(web, root: root, reader: reader)
+    XCTAssertEqual(incomplete.failure, .readFailed)
+    XCTAssertTrue(incomplete.controls.isEmpty)
   }
 
   func testExactNodeLimitAndUnvisitedDescendant() {
@@ -198,6 +256,50 @@ final class AXScanTests: XCTestCase {
     XCTAssertEqual(result.controls.first?.dialog, CFHash(sheet))
     add("AXDialog")
     XCTAssertTrue(scan().controls.isEmpty)
+  }
+
+  func testModelessWebPanelRetainsScopedNamesAndNoActions() throws {
+    let web = Surface(app: Chrome.bundle, pid: target.pid, id: target.id, bounds: target.bounds)
+    let url = URL(string: "https://example.org/notes")!
+    childRequest = 129
+    add("AXButton", title: "Behind")
+    let panel = add("AXGroup")
+    attributes[CFHash(panel)]?[kAXSubroleAttribute] = "AXApplicationDialog" as NSString
+    attributes[CFHash(panel)]?[kAXParentAttribute] = root
+    add("AXButton", title: "Share", to: panel)
+    let title = add("AXTextField", title: "Title", to: panel)
+    let body = add("AXTextArea", title: "Contents", to: panel)
+    attributes[CFHash(title)]?[kAXNumberOfCharactersAttribute] = 0 as NSNumber
+    for field in [title, body] { attributes[CFHash(field)]?[kAXParentAttribute] = panel }
+    func page() -> AXScan {
+      Accessibility.scanTree(web, root: root, reader: reader, seeds: [title, body], pageURL: url)
+    }
+    func probe() -> AXScan {
+      Accessibility.scanTree(
+        web, root: root, reader: reader, seeds: [title], discovery: .nearbyFields, pageURL: url)
+    }
+    let items = try XCTUnwrap(ControlScan.webItems(page().controls))
+    XCTAssertEqual(items.map(\.role), ["AXEmptyField", "AXInsertField"])
+    XCTAssertTrue(
+      items.allSatisfy { $0.panelField && $0.dialog == CFHash(panel) && $0.json["modal"] == nil })
+    let named = try XCTUnwrap(items.first)
+    XCTAssertEqual(probe().controls.first?.id, named.id)
+    XCTAssertTrue(requests.allSatisfy { !$0.1.contains(kAXValueAttribute) })
+    attributes[CFHash(title)]?[kAXParentAttribute] = root
+    XCTAssertNotEqual(probe().controls.first?.id, named.id)
+    attributes[CFHash(title)]?[kAXParentAttribute] = panel
+    attributes[CFHash(panel)]?[kAXModalAttribute] = true as NSNumber
+    XCTAssertEqual(probe().failure, .ambiguousDialog)
+    XCTAssertTrue(page().controls.allSatisfy { $0.json["modal"] as? Bool == true })
+    attributes[CFHash(panel)]?[kAXModalAttribute] = false as NSNumber
+    attributes[CFHash(panel)]?[kAXSubroleAttribute] = "AXAlertDialog" as NSString
+    XCTAssertEqual(probe().failure, .ambiguousDialog)
+    XCTAssertTrue(page().controls.allSatisfy { !$0.panelField })
+    attributes[CFHash(panel)]?[kAXSubroleAttribute] = "AXDialog" as NSString
+    add("AXSheet")
+    XCTAssertEqual(page().failure, .ambiguousDialog)
+    XCTAssertFalse(AXReader.isPanel("AXSheet", "AXDialog", modal: false))
+    XCTAssertFalse(AXReader.isPanel("AXGroup", "AXSystemDialog", modal: false))
   }
 
   func testScopedFieldLookupIgnoresUnrelatedOverflow() {

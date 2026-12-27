@@ -86,7 +86,7 @@ class Decider(Endpoint):
 
 
 class Speech(Endpoint):
-    wire: Literal["vllm", "dashscope", "batch", "elevenlabs"] = "vllm"
+    wire: Literal["vllm", "dashscope", "batch", "elevenlabs", "sglang"] = "vllm"
     allow_private_http: bool = False
     transport: Literal["aiohttp", "system"] = "aiohttp"
 
@@ -106,7 +106,8 @@ class Speech(Endpoint):
     @property
     def private_http(self) -> bool:
         url = urlsplit(self.base_url)
-        if self.wire != "batch" or not self.allow_private_http or url.scheme != "http":
+        schemes = {"batch": ("http",), "sglang": ("http", "ws")}
+        if not self.allow_private_http or url.scheme not in schemes.get(self.wire, ()):
             return False
         try:
             ip = ipaddress.IPv4Address(url.hostname)
@@ -120,6 +121,7 @@ class Speech(Endpoint):
 
 class Recognition(Speech):
     language: str = Field(default="auto", pattern=r"^(auto|[a-z]{2,3})$")
+    decode_interval_ms: int = Field(default=600, ge=200, le=30000)
     silence_ms: int = Field(
         default_factory=lambda data: 200 if data.get("wire") == "batch" else 300, ge=96, le=3000
     )
@@ -143,8 +145,16 @@ class VoiceReference(Strict):
 
 
 class Synthesis(Speech):
-    voice: str = Field(default="Katerina", min_length=1, max_length=128)
-    mandarin_voice: str | None = Field(default="Cherry", min_length=1, max_length=128)
+    voice: str = Field(
+        default_factory=lambda data: "default" if data.get("wire") == "sglang" else "Katerina",
+        min_length=1,
+        max_length=128,
+    )
+    mandarin_voice: str | None = Field(
+        default_factory=lambda data: None if data.get("wire") == "sglang" else "Cherry",
+        min_length=1,
+        max_length=128,
+    )
     reference_wav: str = ""
     reference_text: str = Field(default="", max_length=1024)
     language: Literal[

@@ -66,6 +66,28 @@ final class ModelSettingsTests: XCTestCase {
     XCTAssertEqual(asr.api, .elevenlabs)
   }
 
+  func testStreamingPresetAndPrivateNetworkConsent() throws {
+    var asr = try draft(.asr)
+    var tts = try draft(.tts)
+    asr.select(.sglang)
+    tts.select(.sglang)
+    XCTAssertEqual(asr.baseURL, "ws://127.0.0.1:8000/v1")
+    XCTAssertEqual(tts.baseURL, "http://127.0.0.1:8001/v1")
+    XCTAssertEqual(tts.voice, "default")
+    XCTAssertEqual(asr.auth, .none)
+    asr.language = "zh"
+    asr.setURL("ws://10.0.0.2:8000/v1")
+    asr.allowPrivateHTTP = true
+    let values = try XCTUnwrap(asr.request["changes"] as? Message)
+    XCTAssertEqual(values["wire"] as? String, "sglang")
+    XCTAssertEqual(values["language"] as? String, "zh")
+    XCTAssertEqual(values["allow_private_http"] as? Bool, true)
+    XCTAssertEqual(values["decode_interval_ms"] as? Int, 600)
+    XCTAssertEqual(values["silence_ms"] as? Int, 300)
+    asr.setURL("ws://10.0.0.3:8000/v1")
+    XCTAssertFalse(asr.allowPrivateHTTP)
+  }
+
   @MainActor func testEditorAndReloadUseTheSameDisposableConfiguration() async throws {
     let root = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { url, _ in
       url.deletingLastPathComponent()
@@ -139,7 +161,7 @@ final class ModelSettingsTests: XCTestCase {
     XCTAssertFalse(model.active || model.mic || model.automaticStartPending)
     XCTAssertEqual(model.bridge.configURL, file)
     let next = try await client.request(["role": "asr"], using: model.bridge)
-    XCTAssertEqual(try ModelDraft(role: .asr, response: next).api, .vllm)
+    XCTAssertEqual(try ModelDraft(role: .asr, response: next).api, .sglang)
   }
 
   @MainActor func testMissingRecognitionKeyOnlyBlocksMicrophone() throws {

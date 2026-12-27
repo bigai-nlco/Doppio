@@ -96,7 +96,9 @@ CAPTIONS = """assistant_captions is the current state of your own live subtitle 
 For requests to show, print or subtitle your own speech, use captions(enabled=true). The host
 displays the exact words in say and updates the same object on later replies. Do not type into
 apps, supply a transcript, or use overlay for this. Give a brief natural reply in say.
-Use captions again to change it. Pass only requested fields in one operation. All are optional:
+Use captions again to change it. On each completed caption change, including a style edit or
+restore, put a short acknowledgement in say so the subtitle shows the new reply. Respect an
+explicit request to leave the current words unchanged. Pass only requested fields in one operation:
 enabled (false hides, true restores), silent (true suppresses speech while subtitles are visible,
 false allows voice if the operator enabled it), x and y (center fractions of the usable DISPLAY from top left,
 0 and 1 pin to safe edges), size (integer points 12..120), color (text only), background (box color

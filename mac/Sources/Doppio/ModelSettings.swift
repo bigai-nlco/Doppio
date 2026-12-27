@@ -22,10 +22,11 @@ enum ModelRole: String, CaseIterable, Identifiable {
 }
 
 enum SpeechAPI: String, CaseIterable {
-  case vllm, dashscope, batch, elevenlabs
+  case sglang, vllm, dashscope, batch, elevenlabs
 
   var title: String {
     switch self {
+    case .sglang: "Qwen3 · SGLang-Omni"
     case .vllm: "Qwen3 · vLLM"
     case .dashscope: "Qwen3 · DashScope"
     case .batch: "Qwen3 · Batch"
@@ -36,6 +37,11 @@ enum SpeechAPI: String, CaseIterable {
   func defaults(for role: ModelRole) -> (model: String, url: String, voice: String) {
     let input = role == .asr
     switch self {
+    case .sglang:
+      return (
+        input ? "Qwen/Qwen3-ASR-1.7B" : "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        input ? "ws://127.0.0.1:8000/v1" : "http://127.0.0.1:8001/v1", "default"
+      )
     case .vllm:
       return (
         input ? "Qwen/Qwen3-ASR-1.7B" : "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
@@ -86,6 +92,9 @@ struct ModelDraft {
   var voice: String
   var mandarinVoice: String
   var language: String
+  var allowPrivateHTTP: Bool
+  var silenceMS: Int
+  var decodeIntervalMS: Int
 
   init(role: ModelRole, response: Message) throws {
     guard let revision = response["revision"] as? String,
@@ -110,6 +119,9 @@ struct ModelDraft {
     voice = fields["voice"] as? String ?? ""
     mandarinVoice = fields["mandarin_voice"] as? String ?? ""
     language = fields["language"] as? String ?? "auto"
+    allowPrivateHTTP = fields["allow_private_http"] as? Bool ?? false
+    silenceMS = fields["silence_ms"] as? Int ?? 300
+    decodeIntervalMS = fields["decode_interval_ms"] as? Int ?? 600
   }
 
   var canKeepKey: Bool { hasKey && baseURL == originalURL && api == originalAPI }
@@ -125,6 +137,7 @@ struct ModelDraft {
   mutating func setURL(_ url: String) {
     guard url != baseURL else { return }
     baseURL = url
+    allowPrivateHTTP = false
     clearCredentials()
   }
 
@@ -146,7 +159,9 @@ struct ModelDraft {
     baseURL = preset.url
     voice = preset.voice
     mandarinVoice = ""
-    language = "auto"
+    language = provider == .sglang && role == .asr ? "en" : "auto"
+    allowPrivateHTTP = false
+    if provider == .sglang { silenceMS = 300 }
     clearCredentials()
   }
 
@@ -165,6 +180,10 @@ struct ModelDraft {
     case .asr:
       changes["wire"] = api.rawValue
       if api != .vllm { changes["language"] = trimmed(language) }
+      if api == .sglang {
+        changes["silence_ms"] = silenceMS
+        changes["decode_interval_ms"] = decodeIntervalMS
+      }
     case .tts:
       changes["wire"] = api.rawValue
       changes["voice"] = trimmed(voice)
@@ -173,6 +192,9 @@ struct ModelDraft {
         changes["mandarin_voice"] = alternate.isEmpty ? NSNull() : alternate as Any
         changes["language"] = language
       }
+    }
+    if role == .asr || role == .tts {
+      changes["allow_private_http"] = allowPrivateHTTP
     }
     return ["role": role.rawValue, "revision": revision, "changes": changes]
   }
@@ -301,7 +323,21 @@ struct ModelForm: View {
     case .decision:
       Toggle("Allow this model to inspect shared images", isOn: $draft.images)
     case .asr:
-      if draft.api != .vllm {
+      if draft.api == .sglang {
+        Picker("Language", selection: $draft.language) {
+          Text("Server default").tag("auto")
+          Text("English").tag("en")
+          Text("Mandarin").tag("zh")
+          if !["auto", "en", "zh"].contains(draft.language) {
+            Text(draft.language).tag(draft.language)
+          }
+        }
+        Stepper(
+          "End pause · \(draft.silenceMS) ms", value: $draft.silenceMS, in: 96...3000, step: 50)
+        Stepper(
+          "Partial interval · \(draft.decodeIntervalMS) ms", value: $draft.decodeIntervalMS,
+          in: 200...30000, step: 100)
+      } else if draft.api != .vllm {
         TextField("Language", text: $draft.language, prompt: Text("auto, en, zh…"))
       }
     case .tts:
@@ -310,7 +346,7 @@ struct ModelForm: View {
         prompt: Text(draft.api == .elevenlabs ? "ElevenLabs voice ID" : "Speaker name"))
       if draft.api != .elevenlabs {
         TextField("Mandarin voice", text: $draft.mandarinVoice, prompt: Text("Use primary voice"))
-        if draft.api == .batch || draft.api == .dashscope {
+        if draft.api == .batch || draft.api == .dashscope || draft.api == .sglang {
           Picker("Language", selection: $draft.language) {
             ForEach(
               [
@@ -331,6 +367,10 @@ struct ModelForm: View {
     case .decision: return "Use a Choice API service or OpenRouter Decisions."
     case .asr, .tts:
       switch draft.api {
+      case .sglang:
+        return draft.role == .asr
+          ? "Use a realtime WebSocket base ending in /v1. The server detects speech and selects the model."
+          : "Use the HTTP base ending in /v1. CustomVoice streams 24 kHz audio with a built-in speaker."
       case .elevenlabs:
         return draft.role == .asr
           ? "Use a Scribe realtime model. Leave the language on auto for automatic detection."
@@ -361,6 +401,13 @@ struct ModelForm: View {
         TextField("Model ID", text: $draft.modelID)
         TextField("Base URL", text: Binding(get: { draft.baseURL }, set: { draft.setURL($0) }))
         options
+        if (draft.role == .asr || draft.role == .tts)
+          && (draft.api == .sglang || draft.api == .batch)
+          && ["ws", "http"].contains(URL(string: draft.baseURL)?.scheme)
+          && !["localhost", "127.0.0.1", "[::1]"].contains(URL(string: draft.baseURL)?.host)
+        {
+          Toggle("Allow unencrypted audio on a private LAN", isOn: $draft.allowPrivateHTTP)
+        }
         Picker("Authentication", selection: $draft.auth) {
           ForEach(KeySource.allCases.filter { $0 != .saved || draft.canKeepKey }, id: \.self) {
             Text($0.rawValue).tag($0)

@@ -2,6 +2,8 @@
 
 A voice request can spend time in speech detection, transcription, model calls, native validation and the target application. Pick an observable start and finish before comparing runs. Use a monotonic clock within each process. Never subtract a Python timestamp from a Mac timestamp.
 
+For SGLang-Omni, `asr_ready_ms` measures socket setup through the server acknowledgement. `asr_first_partial_ms` runs from the server's speech-start event to the first nonempty hypothesis. `asr_finalize_ms` runs from the speech-stop event to the final transcript. This last metric excludes the server's end pause. To measure perceived delay, replay identical 16 kHz clips at their native rate, timestamp the final input sample and the client's committed utterance, and count split, empty and missing results. Separate time to first PCM from audible device playback.
+
 ## Paired controller replay
 
 Run `.venv/bin/python -m benchmark.decision_replay --transitions --runs 2 --decision-ms 376 --reason-ms 1870` to exercise duplicate-window routing, a planned outcome, prompt redraw, explicit preflight refusal, uncertain delivery and superseded result comparisons. Use the same harness with each controller revision. The fixture deliberately makes the full duplicate-window question uncertain and the local question answerable. The result measures the cost of those paths. It cannot predict how often a real model will take either path.
@@ -55,6 +57,12 @@ A frame change can be unrelated to the request. Check the actual controls, pixel
 - [OSWorld](osworld.md) measures guest task outcomes. Host boot time, model time, simulated-user steps and evaluator time have different boundaries.
 
 ## Reading the interaction trace
+
+For an instrumented session, group records by `session` and `epoch`. Join requests on `span` and use `parent` for the enclosing decision. `hypothesis` links a partial speech prediction to its adoption or cancellation. `provisional` records whether the prediction was still uncommitted at the event time. A call can start before speech commitment and finish after it. Use the submission timestamp to classify the call.
+
+Count `decision_submitted` and `reasoning_submitted` at the HTTP boundary. These are attempts, including cancelled work, and do not establish provider billing. The `_visual` and `_structured` counters distinguish requests with and without an image. The first text delta, provider duration, planning, escalation and review timers overlap. Measure the critical path on the monotonic timeline from speech end through commitment, dispatch and receipt. Check the visible result independently. Keep failures and clarification turns in the denominator.
+
+`field_menu` counts eligible candidates. `form_scan_empty` and `form_scan_incomplete` describe the inventory at commitment. `form_init` and `form_verified` distinguish starting an in-place editor from acquiring new fields. `empty_field_revalidated` counts a matched empty field after a repaint. `insertion_revalidated` counts a second approved insertion review followed by another repaint with the identical field binding. The Mac still requires the reviewed pixels or the original focused caret and length before posting. `field_view_age_ms` measures the time since the most recent distinct image reached the controller when it proposes an entry. `field_repaint_ms` measures the interval between image changes when the previous image had editor evidence. Neither metric identifies the cause of a repaint. Older native refusals can distinguish a changed review, window, target or write. None of those counters grants retry authority.
 
 Separate the stopping decision from checking the result. `goal_intent_ms` times a standalone text-only goal decision. It can overlap a visual review inside `selection_ms`. `goal_completion_ms` times the later comparison request, including any escalation. Both timers include cancelled waits. Use the union of overlapping intervals for elapsed time and count individual requests separately for cost. `goal_vote_*` records the chosen scope. `goal_scope_text` and `goal_completion_pending` distinguish reasoner requests for instruction scope and completion.
 

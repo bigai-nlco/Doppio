@@ -43,6 +43,33 @@ class Frame:
     bindings: tuple[ControlBinding, ...] = field(default=(), repr=False, compare=False)
     # Native window transition, bound to one preceding capture and committed turn.
     transition: tuple[int, str, int] | None = None
+    # A sequenced, complete inventory only. A new image has no stamp until
+    # its own scan arrives. A changed then restored inventory gets a new stamp.
+    control_revision: int | None = None
+    tab_origin: str | None = field(default=None, repr=False)
+
+    def same_form(self, earlier: "Frame") -> bool:
+        return bool(
+            self.foreground
+            and self.target
+            and self.bindings
+            and earlier.bindings
+            and self.control_revision is not None
+            and self.control_revision == earlier.control_revision
+            and not self.controls_incomplete
+            and not earlier.controls_incomplete
+            and self.incomplete_seq == earlier.incomplete_seq
+            and self.surface_seq <= earlier.seq <= self.seq
+            and (
+                self.continues(earlier)
+                or (self.captured_at_ns == earlier.captured_at_ns and self.same_view(earlier))
+            )
+        )
+
+    def same_focus(self, earlier: "Frame", origin: str) -> bool:
+        return bool(
+            origin and origin == self.tab_origin == earlier.tab_origin and self.same_form(earlier)
+        )
 
     def rebound(self, prior: "Frame", turn: int) -> bool:
         if not (
