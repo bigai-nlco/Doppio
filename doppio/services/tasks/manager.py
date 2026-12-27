@@ -8,9 +8,12 @@ from ...core.workflows.checklist import StaleChecklist
 from ...core.workflows.context import Work
 from ...domain.context import Conversation, Frame
 from ...domain.decisions import Rejected
+from ...domain.intents import Turn
 from ...domain.tasks import Task, TaskBook, surface
 from . import admission, lifecycle
 from .admission import Request, Resume, Start
+from .batch import Admission, report
+from .commands import list_tasks
 from .lifecycle import Continuation
 from .monitoring import review_pending, visual_watches
 from .references import spoken_task
@@ -55,9 +58,35 @@ class TaskManager:
             self._publish()
             item.check_revision()
 
+    def report(self, view: str) -> str:
+        return report(self.book, view)
+
+    def list_tasks(self, argument: str) -> str:
+        return list_tasks(self.book, argument)
+
+    def admit_turn(self, work: Work, turn: Turn) -> Admission:
+        """End provisional routing before an ordered turn can start its first operation."""
+        work.ui.check_current()
+        self._routing = None
+        self._speech_interruption = None
+        if any(entry.intent.kind == "watch_task" for entry in turn.intents) and not visual_watches(work):
+            raise Rejected("Visual review is unavailable for watches.")
+        batch = Admission(
+            self.book,
+            work.state,
+            work.desktop.frame,
+            work.settings.proactive,
+            work.settings.control,
+            grouped=len(turn.intents) > 1,
+        )
+        batch.check(turn)
+        return batch
+
     def check_action(self, action: dict, frame: Frame | None) -> bool:
         """Validate task authority and request strict view binding for resumed input."""
         item = self.book.current
+        if item and item.read_only and action["op"] != "scroll":
+            raise Rejected("Document reading permits scrolling only.")
         if item and item.resumed:
             item.check_new_action(action, frame)
             return True

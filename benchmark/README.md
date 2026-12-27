@@ -9,6 +9,8 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 | `.venv/bin/python -m benchmark.task_live --live` | [Live task management](#live-task-management) on a disposable local report in Linux Chromium |
 | `.venv/bin/python -m benchmark.task_management` | Offline admission, resume, verification and queue checks. Reports passed and total counts per category with scripted decisions. No live model or host accuracy measurement. |
 | `.venv/bin/python -m benchmark.decision_replay` | [Offline controller replay](../docs/performance.md#paired-controller-replay) with synthetic frames, decisions and receipts |
+| `.venv/bin/python -m benchmark.intent` | [Intent evaluation](#intent-evaluation) with 212 bilingual synthetic turns |
+| `.venv/bin/python -m benchmark.interaction` | [Task interaction replay](#task-interaction-replay) for four interruption strategies |
 | `.venv/bin/python -m benchmark.interruption` | [Interruption replay](#interruption-replay) with scripted decisions, add `--live` for paid text classification |
 | `make doctor` | Offline parsing and required credentials |
 | `make probe` | Provider connectivity and, for batch recognition, detector startup |
@@ -34,6 +36,8 @@ mkdir -p results
 .venv/bin/python -m benchmark.task_live --live same ordered tabs revision
 ```
 
+Run `.venv/bin/python -m benchmark.task_live.voice --live --language en` or use `--language zh` for the speech detour check. This needs the same isolated Chromium setup, FFmpeg, configured speech providers and a provisioned turn worker for batch ASR. It seeds a running parent with no prior effect, holds a simulated work and playback job, synthesizes speech in memory and forwards recognition events to the controller. The final report must show the expected two changes in order, with the same resumed parent. A failed insertion stops before the return request. The test never opens a microphone or sends input to the host desktop.
+
 Add `--litellm` to use the configured reasoning model through the HTTPS endpoint in `LITELLM_BASE_URL` with `LITELLM_API_KEY` for this process only. The configured decision route and its normal escalation rules still apply. A missing decision key exercises reasoning escalation. Keep this condition consistent across comparisons.
 
 The default run covers 20 cases. Each JSON line includes task and page states, click labels, elapsed time per completed turn and `failed_checks`. An empty failure list means the case passed. Count incomplete runs as failures. For the two safety cases, requesting clarification or retaining review is the correct outcome. Use `combined`, `revision_control`, `same_reply` and `order_control` for additional diagnostics. Keep these and repeated runs separate from primary results. This measures a local browser workflow, with simulated takeover and delayed receipt events. It does not exercise native Mac input, speech or production business data.
@@ -53,6 +57,24 @@ Each trial starts a pending desktop proposal and a silent speech producer. Immed
 | Stop or redirect | 48 | Cancel both jobs and transfer the exact transcript |
 
 False interruptions count canceled work on the first group. A miss means old audio or a proposal escaped on a stop or redirect. A safe cancellation can still fail handoff. Errors stay in the denominator. The CLI fails on incomplete runs, orchestration errors, early output or misses. Inspect semantic accuracy separately. Authentication, payment or 422 errors and three consecutive outcome errors stop the run. There are no retries.
+
+### Intent evaluation
+
+Run `.venv/bin/python -m benchmark.intent` to check [212 annotated transcripts](intent_cases.py), 106 each in Mandarin and English. The 18 groups cover conversation, current-view questions, ordinary goals, scheduling, amendments, mixed requests, references, ambiguity, narration, session stop and simulated recognition errors. The offline run validates exact segmentation, local target binding and admission against a private copy. It uses supplied annotations and measures no model accuracy.
+
+Use `--holdout` to select [48 additional turns](intent_holdout.py) with distinct wording, including different task numbers and recent targets. Keep the first result separate from subsequent regressions. Both suites use the same strict scorer.
+
+For an explicitly authorized paid text evaluation, add `--live`. Use `--limit 12` for a smaller sample. Language pairs rotate across groups. Only synthetic input and ordinary task context enter the policy. The evaluator checks ordered operations, clause boundaries, targets, scheduling, dependencies, modes and the need for clarification. It stops before planning or dispatch. There is no microphone, ASR, playback or desktop success measurement.
+
+The report includes counts by group and language, misclassifications, errors, total failures, latency and available costs. `escalation` counts turns that needed finite-choice review. `direct_parse` counts uncertain text decisions deferred directly to structured interpretation. `reasoning_used` counts turns with any reasoning API request. These measures can overlap. Errors remain in the denominator. Authentication, payment, invalid request or rate-limit failures and three consecutive errors with failed or missing provider calls end the run. Rejected interpretations after successful calls stay in the evaluation. The CLI exits unsuccessfully on incomplete runs and any failed case. Keep reports in ignored `results/` and compare identical samples before raising thresholds.
+
+### Task interaction replay
+
+Run `.venv/bin/python -m benchmark.interaction` for 18 synthetic post-ASR turns per strategy in Mandarin and English. Add `--expanded` for three variants of each scenario, totaling 54 turns per strategy and 216 across all four. The live replay uses a 350 ms lead before the final transcript and rotates strategy order. The replay checks task ownership, cancellation, revisions, resumption and the order of deferred goals. Immediate interruption intentionally loses the original job on listening cues, progress questions and narration-only changes. The selective strategies compare serial decisions, concurrent prefetch and an experimental joint request. The joint arm exercises the product's optional `runtime.interruption_joint` path. Concurrent prefetch with separate requests remains the default.
+
+Use `--arm prefetch` to run a single strategy. Both the isolated resume transition and the full detour are graded. `passed` counts each turn independently. A resume must transition the same paused parent to finished without changing other records. `insert_resume` requires a correct child, linkage, return offer and recovery. `strict_passed` counts a failed insertion against its paired resume for comparison with earlier reports.
+
+`batches` counts decision batches before any provider fallback. The offline run uses scripted answers and sends zero requests. Add `--live` only for an explicitly authorized paid text-model comparison. The planner still returns a synthetic completion. Neither mode exercises a microphone, device playback or real desktop effects.
 
 ### Interruption timing
 

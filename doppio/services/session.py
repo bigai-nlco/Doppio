@@ -9,19 +9,21 @@ from dataclasses import dataclass, replace
 from ..adapters.desktop import NativeDesktop
 from ..config import SERVICES, Config
 from ..core.agent import execute, plan_steps
-from ..core.intent import interruption
+from ..core.intent import interruption, interruption_query
 from ..core.ports import Policy, Voice
 from ..core.workflows.context import Work
 from ..domain import events
 from ..domain.actions import Overlay
 from ..domain.context import Conversation, Frame, Settings
 from ..domain.decisions import LocalAudioError, Rejected, Uncertain
+from ..domain.intents import Interruption, Snapshot
 from ..domain.tasks import TaskBook
 from .intent import Candidate, IntentCache
 from .jobs import Jobs
 from .observation import ObservationPolicy
 from .playback import play
 from .tasks import Continuation, Request, Start, TaskManager
+from .turns import Turns
 from .voice import VoiceInput
 
 # Bound the entire hold, including recognition and a potential reasoning fallback.
@@ -49,17 +51,20 @@ class PendingQuestion:
 
 
 @dataclass(slots=True, repr=False)
-class SpeechHold:
+class InteractionHold:
     changed: asyncio.Event
     working: bool
     speaking: bool
     deadline: asyncio.TimerHandle
     started: float
+    source: str
+    snapshot: Snapshot
+    goal: str
     workspace_changed: bool = False
     timer: asyncio.TimerHandle | None = None
     text: str = ""
     memory: str = ""
-    vote: asyncio.Task[str] | None = None
+    vote: asyncio.Task[Interruption] | None = None
     intent: Candidate | None = None
     committed: bool = False
     predicted_at: float | None = None
@@ -88,15 +93,21 @@ class SessionController:
         self.task_manager = TaskManager(self._publish_tasks)
         self.scheduler = Jobs(self._finished)
         self.jobs = self.scheduler.active
-        self._hold: SpeechHold | None = None
+        self._hold: InteractionHold | None = None
         self._output_ready = asyncio.Event()
         self._output_ready.set()
         self._muted = False
+        self.turns = Turns(self)
         self.desktop = NativeDesktop(
             self.emit,
             self.record,
             self.check_current,
-            lambda: self.active and self.settings.control and not self.task_manager.guidance_only,
+            lambda: (
+                self.active
+                and self.settings.control
+                and not self.task_manager.guidance_only
+                and not self.turns.guidance
+            ),
             self._wait_for_output,
             observed=self.task_manager.record_observation,
             check_action=self.task_manager.check_action,
@@ -118,7 +129,12 @@ class SessionController:
             self.intents,
             self._spoken_onset,
             self.submit,
-            lambda: self.confirmation is not None or self._hold is not None,
+            lambda: (
+                self.confirmation is not None
+                or self._hold is not None
+                or self.turns.pending is not None
+                or self.turns.dictating
+            ),
             self._held_final,
             self._preview_speech,
         )
@@ -230,6 +246,9 @@ class SessionController:
     def revoke(
         self, *, takeover: int = 0, speech_onset: bool = False, submission: Request | None = None
     ) -> None:
+        if submission is None and not speech_onset:
+            self.turns.pending = None
+            self.turns.reference = None
         self.confirmation = None
         self._spoken_review = None
         if "work" in self.jobs and not self.jobs["work"].done():
@@ -263,33 +282,72 @@ class SessionController:
                 self.record("speech_onset", 1)
                 return
         self.record("speech_onset", 1)
+        if not self._begin_hold("speech"):
+            self._interrupt_active()
+
+    def _begin_hold(self, source: str) -> bool:
         working = "work" in self.jobs and not self.jobs["work"].done()
         speaking = "tts" in self.jobs and not self.jobs["tts"].done()
+        current = self.tasks.current
+        goal = (
+            current.goal
+            if working and current and current.status == "running" and self.turns.supported
+            else ""
+        )
         if (
-            self.cfg.runtime.speech_interruption == "selective"
-            and (working or speaking)
-            and not self._hold
-            and not self.confirmation
-            and not self.state.clarification
-            and not self.desktop.awaiting_evidence
-        ):
-            self._output_ready.clear()
-            self._hold = SpeechHold(
-                self.desktop.invalidated,
-                working,
-                speaking,
-                asyncio.get_running_loop().call_later(SPEECH_HOLD_SECONDS, self._expire_hold),
-                time.monotonic(),
+            self._hold
+            or self.confirmation
+            or self.state.clarification
+            or self.desktop.awaiting_evidence
+            or self.turns.dictating
+            or self.turns.pending
+            or self.state.delegation
+            or (
+                source == "speech"
+                and (self.cfg.runtime.speech_interruption != "selective" or not (working or speaking))
             )
-            return
-        self._interrupt_active()
+            or (source == "typed" and not goal)
+        ):
+            return False
+        self._output_ready.clear()
+        self._hold = InteractionHold(
+            self.desktop.invalidated,
+            working,
+            speaking,
+            asyncio.get_running_loop().call_later(
+                SPEECH_HOLD_SECONDS if source == "speech" else 2.5, self._expire_hold
+            ),
+            time.monotonic(),
+            source,
+            self.turns.capture(),
+            goal,
+        )
+        return True
+
+    def _advance_aside(self) -> None:
+        # The native bar holds typed submissions until a newer turn arrives.
+        # Retain the existing request for scope checks, never the question.
+        self.turn += 1
+        self.scheduler.cancel("tts")
+        self.emit("invalidate", aside=True)
+
+    async def _interaction_vote(self, hold: InteractionHold, text: str) -> Interruption:
+        return await interruption(
+            self.models,
+            text,
+            hold.memory,
+            working=hold.working,
+            speaking=hold.speaking,
+            goal=hold.goal,
+            source=hold.source,
+        )
 
     async def _wait_for_output(self) -> None:
         # A second onset can arrive before a released waiter runs.
         while self._hold:
             await self._output_ready.wait()
 
-    def _discard_preview(self, hold: SpeechHold) -> None:
+    def _discard_preview(self, hold: InteractionHold) -> None:
         if hold.timer:
             hold.timer.cancel()
             hold.timer = None
@@ -306,47 +364,70 @@ class SessionController:
 
     def _preview_speech(self, text: str) -> None:
         hold = self._hold
-        if not hold or hold.committed or not self.cfg.runtime.interruption_prefetch:
+        if (
+            not hold
+            or hold.source != "speech"
+            or hold.committed
+            or not self.cfg.runtime.interruption_prefetch
+        ):
             return
         if text and hold.text == text and hold.memory == self.state.memory[-500:]:
             return
         self._discard_preview(hold)
-        if not text:
+        if not text or not self.intents.can_preview():
             return
         hold.text, hold.memory = text, self.state.memory[-500:]
         if self.intents.delay:
             hold.timer = asyncio.get_running_loop().call_later(
-                self.intents.delay, self._begin_preview, hold
+                self.intents.preview_delay(), self._begin_preview, hold
             )
         else:
             self._begin_preview(hold)
 
-    def _begin_preview(self, hold: SpeechHold) -> None:
+    def _begin_preview(self, hold: InteractionHold) -> None:
         hold.timer = None
         if hold is not self._hold or hold.committed:
             return
         hold.predicted_at = time.monotonic()
-        hold.vote = self.scheduler.speculate(
-            interruption(
-                self.models, hold.text, hold.memory, working=hold.working, speaking=hold.speaking
-            )
-        )
-        hold.intent = self.intents.preview(hold.text)
+        self.intents.speculations += 1
+        self._predict_pair(hold, hold.text)
         self.record("speech_prediction_started", 1)
+
+    def _predict_pair(self, hold: InteractionHold, text: str) -> None:
+        if not self.cfg.runtime.interruption_joint:
+            hold.vote = self.scheduler.speculate(self._interaction_vote(hold, text))
+            hold.intent = self.intents.preview(text)
+            return
+        query = interruption_query(
+            text, hold.memory, working=hold.working, speaking=hold.speaking, goal=hold.goal
+        )
+        candidate = self.intents.preview(text, joint=query)
+
+        async def joint_vote():
+            await candidate.prediction
+            if query.choice is None:
+                raise Uncertain("Missing interruption decision")
+            return query.choice
+
+        hold.intent = candidate
+        hold.vote = self.scheduler.speculate(joint_vote())
+        self.record("speech_joint", 1)
 
     def _release_hold(self) -> None:
         if self._hold:
             self._discard_preview(self._hold)
             self._hold.deadline.cancel()
-            self.record("speech_hold_ms", (time.monotonic() - self._hold.started) * 1000)
+            if self._hold.source == "speech":
+                self.record("speech_hold_ms", (time.monotonic() - self._hold.started) * 1000)
             self._hold = None
             self._output_ready.set()
 
     def _expire_hold(self) -> None:
         self.microphone.supersede()
-        self.record("speech_hold_timeout", 1)
+        if self._hold and self._hold.source == "speech":
+            self.record("speech_hold_timeout", 1)
         self._interrupt_active()
-        self.emit("error", message="Speech interruption timed out. Please repeat.")
+        self.emit("error", message="Interruption decision timed out. Please repeat.")
 
     def _held_final(self, text: str) -> bool:
         if not self._hold:
@@ -373,46 +454,69 @@ class SessionController:
         self.scheduler.start("interruption", self._resolve_interruption(hold, text))
         return True
 
-    async def _resolve_interruption(self, hold: SpeechHold, text: str) -> None:
+    async def _resolve_interruption(self, hold: InteractionHold, text: str) -> None:
         started = time.monotonic()
         if hold.vote:
             self.record("speech_prediction_reused", 1)
             if hold.vote.done():
                 self.record("speech_prediction_ready", 1)
+            if hold.intent:
+                hold.intent.committed.set()
             vote, hold.vote = hold.vote, None
             choice = await vote
         else:
-            if self.cfg.runtime.interruption_prefetch:
-                hold.intent = self.intents.preview(text)
             hold.memory = self.state.memory[-500:]
-            choice = await interruption(
-                self.models, text, hold.memory, working=hold.working, speaking=hold.speaking
-            )
+            predict = hold.source == "speech" and self.cfg.runtime.interruption_prefetch
+            if predict and self.cfg.runtime.interruption_joint:
+                self._predict_pair(hold, text)
+                hold.intent.committed.set()
+                vote, hold.vote = hold.vote, None
+                choice = await vote
+            else:
+                if predict:
+                    hold.intent = self.intents.preview(text)
+                choice = await self._interaction_vote(hold, text)
         if hold is not self._hold or asyncio.current_task() is not self.jobs.get("interruption"):
             return
-        self.record("speech_decision_ms", (time.monotonic() - started) * 1000)
-        self.record("speech_" + choice, 1)
-        if choice == "interrupt":
-            if hold.intent and not hold.workspace_changed and not hold.changed.is_set():
+        if hold.source == "speech":
+            self.record("speech_decision_ms", (time.monotonic() - started) * 1000)
+            self.record("speech_" + choice, 1)
+        unchanged = (
+            not hold.changed.is_set()
+            and not hold.workspace_changed
+            and not self.state.clarification
+            and hold.snapshot.compatible(self.turns.capture())
+            and hold.memory == self.state.memory[-500:]
+        )
+        if choice is Interruption.INTERRUPT:
+            if hold.intent and unchanged:
                 self.intents.adopt(hold.intent)
                 hold.intent = None
                 self.record("speech_intent_adopted", 1)
             self._mark_interrupted()
-            self.submit(text, "speech")
+            self._submit(text, hold.source)
             return
-        if (
-            hold.changed.is_set()
-            or hold.workspace_changed
-            or self.state.clarification
-            or hold.memory != self.state.memory[-500:]
-        ):
-            self.record("speech_hold_stale", 1)
+        if not unchanged:
+            if hold.source == "speech":
+                self.record("speech_hold_stale", 1)
             self._interrupt_active()
             self.emit("idle")
             return
-        if choice == "mute":
-            self._muted = True
-            self.scheduler.cancel("tts")
+        lookup = choice in {Interruption.PROGRESS, Interruption.LIST}
+        if hold.source == "typed" or lookup or choice is Interruption.SILENT:
+            self._advance_aside()
+        if lookup:
+            if hold.source == "speech":
+                self.emit("utterance", text=text)
+            self.emit("reply", text=self.task_manager.report(choice.value), spoken=False)
+            if choice is Interruption.LIST:
+                self.turns.remember(listed=True)
+            elif self.tasks.current:
+                self.turns.remember(target=self.tasks.current.id)
+        elif choice is Interruption.SILENT:
+            self.set_narration("mute")
+        elif choice is Interruption.MUTE:
+            self.set_narration("mute_turn")
         self._release_hold()
         if "work" in self.jobs:
             self.emit("status", message="Thinking…")
@@ -477,6 +581,7 @@ class SessionController:
         if self.active:
             self.record("session_stop", 1)
         self.settings = None
+        self.turns.reset()
         self.intents.cancel()
         self.revoke()
         # A pause releases every resource except the original conversation deadline.
@@ -546,6 +651,8 @@ class SessionController:
                     self.overlay(Overlay(op="overlay", clear=True))
                 self.emit("idle")
             case events.ViewChanged():
+                self.turns.reference = None
+                self.turns.pending = None
                 self.state.insertion = None
                 self.record("view_change", 1)
                 self.intents.cancel()
@@ -564,6 +671,8 @@ class SessionController:
                 if self._hold and self.desktop.windows != windows:
                     self._hold.workspace_changed = True
                 if prior and not prior.same_surface(self.frame):
+                    self.turns.reference = None
+                    self.turns.pending = None
                     self.state.insertion = None
                     self.state.delegation = ""
                 if prior and not prior.same_surface(self.frame) and self.state.marks:
@@ -593,6 +702,7 @@ class SessionController:
                 self.revoke()
                 self.state.forget()
                 self.tasks.clear()
+                self.turns.clear_draft()
                 self.overlay(Overlay(op="overlay", marks=[], clear=True))
                 self.emit("idle")
             case events.Audio() if "asr" in self.jobs:
@@ -601,6 +711,10 @@ class SessionController:
                 except asyncio.QueueFull:
                     self.emit("mic_error", message="Recognition backlogged. Restart the microphone.")
                     self.shutdown(False)
+
+    def _request(self, text: str, source: str) -> Request:
+        # Literal dictation cannot invoke slash commands.
+        return Request(text, source) if self.turns.dictating else Request.parse(text, source)
 
     def submit(self, text: str, source: str) -> None:
         if not self.active or not text.strip():
@@ -616,7 +730,38 @@ class SessionController:
                 held.final = text
                 self.emit("confirmation_text", id=held.id, text=text)
             return
-        request = Request.parse(text, source)
+        request = self._request(text, source)
+        if request.local and request.local[0] == "list_tasks" and not self.confirmation:
+            if not self.microphone.busy and not self._hold and len(text) <= 5000:
+                self._advance_aside()
+                try:
+                    message = self.task_manager.list_tasks(request.local[1])
+                    if not request.local[1]:
+                        self.turns.remember(listed=True)
+                    else:
+                        self.turns.remember(target=int(request.local[1]))
+                except Rejected as exc:
+                    message = str(exc)
+                self.emit("reply", text=message, spoken=False)
+                if "work" not in self.jobs:
+                    self.emit("idle")
+                return
+        if (
+            source == "typed"
+            and not request.local
+            and len(text) <= 5000
+            and not self.microphone.busy
+            and self._begin_hold(source)
+        ):
+            self.intents.cancel()
+            self._held_final(text)
+            return
+        self._submit(text, source)
+
+    def _submit(self, text: str, source: str):
+        request = self._request(text, source)
+        if request.local:
+            self.turns.pending = None
         if source == "typed":
             try:
                 self.task_manager.preserve_pending(request, control=self.settings.control)
@@ -663,7 +808,9 @@ class SessionController:
             desktop=self.desktop,
             ui=self,
             state=self.state,
-            settings=self.settings,
+            settings=replace(self.settings, control=False, continuous=False)
+            if self.turns.guidance
+            else self.settings,
             visual_decisions=self.cfg.decision.images,
             instructions=self.cfg.runtime.instructions,
             max_steps=self.cfg.runtime.max_steps,
@@ -672,14 +819,25 @@ class SessionController:
 
     async def run(self, text: str, source: str) -> None:
         self.check_current()
-        request = Request.parse(text, source)
+        request = self._request(text, source)
         work = self._work()
         try:
             prepared = self.task_manager.prepare(work, request)
             if prepared:
                 await self._run_turn(work, prepared)
+            completed = self.tasks.current
             while continuation := await self.task_manager.finish(work, self.epoch, request.source):
                 await self._continue(continuation, request.source)
+                completed = self.tasks.current
+            # A displayed return offer establishes a referent even with several
+            # other paused goals. Never infer it from the newest task number.
+            if (
+                completed
+                and completed.status == "finished"
+                and completed.parent
+                and self.tasks.offered == completed.parent
+            ):
+                self.turns.remember(target=completed.parent)
         except Exception as error:
             if asyncio.current_task() is self.jobs.get("work"):
                 self.task_manager.fail(work, self.epoch, error)
@@ -700,8 +858,20 @@ class SessionController:
         started = time.monotonic()
         origin = self.frame
         awaiting_controls = not self.desktop.controls and not self.desktop.shortcut_scope
+        stamp = self.turns.capture()
         if local:
             intent, route, direct = local[0], None, None
+        elif (
+            source in {"typed", "speech"}
+            and self.turns.supported
+            and (self.turns.pending or self.turns.dictating)
+        ):
+            self.intents.cancel()
+            selected = self.turns.choose_number(request, stamp)
+            if selected:
+                await self.turns.execute(work, request, selected)
+                return
+            intent, route, direct = "semantic", None, None
         else:
             intent, route, direct = await self.intents.resolve_turn(text, source)
             self.check_current()
@@ -723,6 +893,16 @@ class SessionController:
             self.check_current()
             if not origin.same_surface(self.frame):
                 raise Rejected("Window changed while identifying the task.")
+        # A previously committed request can finish routing during an aside.
+        # Hold its admission too, so it cannot change the task under the voter.
+        await self._wait_for_output()
+        self.check_current()
+        turn = None
+        if not local and source in {"typed", "speech"}:
+            turn = await self.turns.resolve(request, intent, stamp)
+            # A speech hold may have started while the semantic model was answering.
+            await self._wait_for_output()
+            self.check_current()
         self.record("intent_ms", (time.monotonic() - started) * 1000)
         self.record(
             "intent_" + intent
@@ -737,6 +917,20 @@ class SessionController:
             or (route and not route.frame.same_surface(origin))
         ):
             raise Rejected("Window changed before the move. No key was sent.")
+        if turn and not turn.legacy:
+            if origin is not self.frame and (not origin or not origin.same_surface(self.frame)):
+                raise Rejected("Window changed while interpreting the request.")
+            await self.turns.execute(work, request, turn)
+            return
+        if intent == "semantic":
+            raise Rejected("Structured interpretation unavailable.")
+        self.turns.reference = None
+        await self._dispatch_turn(work, request, turn.legacy if turn else intent, route, direct)
+        if intent == "list_tasks" and (not local or not local[1]):
+            self.turns.remember(listed=True)
+
+    async def _dispatch_turn(self, work, request, intent, route, direct):
+        text, source = request.text, request.source
         decision = await self.task_manager.admit(work, self.epoch, request, intent)
         if isinstance(decision, Continuation):
             await self._continue(decision, source)
@@ -763,9 +957,18 @@ class SessionController:
     def suggest(self, text: str) -> None:
         self.task_manager.suggest(self._work(), text)
 
+    def set_narration(self, mode: str) -> None:
+        if mode == "mute_turn":
+            self._muted = True
+        else:
+            self.turns.muted = mode == "mute"
+            if mode == "unmute":
+                self._muted = False
+        self.scheduler.cancel("tts")
+
     def reply(self, text: str, *, spoken: bool) -> None:
         self.task_manager.record_reply(text)
-        spoken = spoken and not self._muted
+        spoken = spoken and not self._muted and not self.turns.muted
         self.emit("reply", text=text, spoken=spoken)
         if spoken:
             self._speak(text)
@@ -809,6 +1012,7 @@ class SessionController:
                 or self._hold is not None
                 or self.microphone.busy
                 or self.state.clarification is not None
+                or self.turns.pending is not None
             )
             if (
                 self.frame

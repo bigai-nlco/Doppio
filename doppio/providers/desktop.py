@@ -63,7 +63,7 @@ def escalation_reason(key: str) -> str:
         "inspect_results",
     }:
         return "goal"
-    if key in {"intent", "routing"}:
+    if key in {"intent", "routing", "interruption", "composition"}:
         return "intent"
     return "other"
 
@@ -244,6 +244,29 @@ class DesktopModels(Models):
             # with a different API key, model alias, or lower confidence threshold.
             self.metric("decision_unavailable", 1)
             accepted = {}
+        if "interruption" in questions and accepted.get("interruption") not in {None, "interrupt"}:
+            # A resolved aside cannot consume a shortcut or start work.
+            return {"interruption": accepted["interruption"]}
+        # Resolve an uncertain text-only turn directly as an ordered interpretation.
+        # Keep confirmed scheduling restrictions. No speculative model output, shortcut,
+        # native decision or unresolved interruption can be authorized by this route.
+        if (
+            not image
+            and not proposal
+            and "composition" in questions
+            and "semantic" in questions.get("intent", {}).get("criteria", {})
+            and questions.keys() <= {"intent", "composition", "interruption"}
+            and ("interruption" not in questions or accepted.get("interruption") == "interrupt")
+            and not state.get("pending_question")
+            and not state.get("arrow_control")
+            and not ({"larger", "content"} & questions["intent"]["criteria"].keys())
+            and not {"intent", "composition"} <= accepted.keys()
+            and accepted.get("intent") in {None, "semantic", "queue_only", "unclear_task", "command"}
+        ):
+            self.metric("intent_direct_parse", 1)
+            return accepted | {
+                "intent": "queue_only" if accepted.get("intent") == "queue_only" else "semantic"
+            }
         if batch is not questions:
             local = accepted.get("surface")
             target_evidence = {
@@ -289,14 +312,20 @@ class DesktopModels(Models):
         # These terminal choices leave no route or target to resolve. A
         # direction still goes through the dedicated live board check.
         intent = accepted.get("intent")
-        if (
-            "routing" in questions
-            and "intent" in questions
-            and intent
+        if "intent" in questions and (
+            accepted.get("composition")
+            in {"compound", "plain_queue", "queue", "queue_many", "reference", "by_number"}
+            or intent
             in {
                 "stop",
                 *TASK_INTENTS,
                 *TURN_INTENTS,
+                "update_constraint",
+                "mute_turn",
+                "mute_session",
+                "unmute_session",
+                "semantic",
+                "queue_only",
                 "cancel",
                 "ignore",
                 "left",
@@ -305,7 +334,11 @@ class DesktopModels(Models):
                 "down",
             }
         ):
-            return {"intent": intent}
+            # Skip shortcut questions only. Keep every semantic vote, including a pending hold.
+            questions = {
+                k: q for k, q in questions.items() if k in {"intent", "interruption", "composition"}
+            }
+            accepted = {k: v for k, v in accepted.items() if k in questions}
         # A binding denial cannot be overturned by resolving another head.
         # Preserve an explicit safety veto even if a different vote is missing.
         if (
@@ -613,7 +646,7 @@ class DesktopModels(Models):
         self.metric("reasoning_escalation", 1)
         started = time.monotonic()
         try:
-            if pending.keys() == {"interruption"}:
+            if "interruption" in pending:
                 self.metric("speech_review", 1)
             fallback = await self._reasoning.resolve(state, pending, image, fmt)
         except TimeoutError:

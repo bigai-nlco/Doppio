@@ -42,6 +42,8 @@ The version identifies a checked-in contract. There is no version field on the p
 
 [Input recovery tests](../tests/test_input_recovery.py) also check paired frame-transition metadata, refusal reasons, delivery state, partial form counts and both arrival orders for an activation receipt and fresh pixels. The optional v2 fields are produced and consumed by the paired app and service.
 
+The optional `aside` boolean on `invalidate` identifies a read-only interruption. The [scenario](fixtures/scenarios.json) checks that the paired Mac client retains the original request on a consecutive turn, ignores an old reply and drops the request on ordinary invalidation. A takeover takes precedence.
+
 ## Changing the protocol
 
 1. Update the producer and receiver together. Edit the production models for inbound

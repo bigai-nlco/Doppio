@@ -75,9 +75,14 @@ async def resume(
 
 
 def offer(book: TaskBook, item: Task, previous_reply: str) -> Resume | str:
-    book.offered = item.id
     if book.automatic and not (item.handoff or item.needs_review or item.bookmark):
+        book.offered = item.id
         return Resume(item, automatic=True)
+    return return_prompt(book, item, previous_reply)
+
+
+def return_prompt(book: TaskBook, item: Task, previous_reply: str) -> str:
+    book.offered = item.id
     if item.needs_review:
         message = f"#{item.id} needs review. Inspect the result before giving a new instruction."
     else:

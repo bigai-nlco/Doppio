@@ -160,6 +160,7 @@ class ConfirmationText(Envelope):
 class Invalidate(Envelope):
     event: Literal["invalidate"]
     takeover: Epoch | None = None
+    aside: bool = False
 
 
 class FrameAck(Envelope):

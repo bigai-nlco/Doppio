@@ -45,6 +45,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="tool",
                 direct_scope="single",
@@ -58,7 +59,13 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe("timeline")
         self.models._decision.ask.side_effect = [
             Abstained(
-                dict(intent="reply_only", direct_target="tool", direct_scope="single", table_tool="k2")
+                dict(
+                    intent="reply_only",
+                    composition="single",
+                    direct_target="tool",
+                    direct_scope="single",
+                    table_tool="k2",
+                )
             ),
             dict(useful="yes", safe="allow"),
         ]
@@ -82,7 +89,13 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         ]
         self.observe(None, buttons + [dict(self.field, role="AXLink", label="Help")])
         self.models._decision.ask.side_effect = [
-            dict(intent="command", routing="general", direct_target="visible", direct_scope="outcome"),
+            dict(
+                intent="command",
+                composition="single",
+                routing="general",
+                direct_target="visible",
+                direct_scope="outcome",
+            ),
             Abstained(dict(pick="a1", check_a1="allow", scope_a1="routine")),
         ]
         self.send("say", text="Produce a copy of the current result")
@@ -105,6 +118,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="range",
                 direct_scope="single",
@@ -127,6 +141,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe(None, [dict(self.field, role="AXFocusedField")])
         self.models._decision.ask.return_value = dict(
             intent="command",
+            composition="single",
             routing="general",
             direct_target="range",
             direct_scope="single",
@@ -145,6 +160,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="tool",
                 direct_scope="single",
@@ -192,6 +208,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="tool",
                 direct_scope="single",
@@ -222,6 +239,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="tool",
                 direct_scope="single",
@@ -248,6 +266,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe("drawing")
         self.models._decision.ask.return_value = dict(
             intent="command",
+            composition="single",
             routing="general",
             direct_target="tool",
             direct_scope="single",
@@ -261,7 +280,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
     async def test_coordinated_abstentions_use_one_constrained_resolution(self):
         self.observe("timeline")
         self.models._decision.ask.side_effect = [
-            Abstained(dict(intent="command", routing="general")),
+            Abstained(dict(intent="command", composition="single", routing="general")),
             dict(pick="a0", check_a0="allow", scope_a0="routine"),
             dict(goal="outcome"),
         ]
@@ -276,7 +295,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
     async def test_tool_only_abstention_keeps_finite_choices_and_independent_review(self):
         self.observe("drawing")
         self.models._decision.ask.side_effect = [
-            Abstained(dict(intent="command", routing="general", table_tool="k2")),
+            Abstained(dict(intent="command", composition="single", routing="general", table_tool="k2")),
             dict(pick="a0", check_a0="allow", scope_a0="routine"),
             dict(goal="outcome"),
         ]
@@ -296,6 +315,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="edit",
                 direct_scope="single",
@@ -335,6 +355,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             if "routing" in questions:
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="edit",
                     direct_scope="single",
@@ -377,7 +398,9 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             for key, role in (("a", "AXFocusedField"), ("b", "AXInsertField"))
         ]
         self.observe(None, fields)
-        self.models._decision.ask.return_value = dict(intent="command", routing="general")
+        self.models._decision.ask.return_value = dict(
+            intent="command", composition="single", routing="general"
+        )
         self.send("say", text='Select "Nacre"')
         self.assertFalse(await self.actions())
         for call in self.models._decision.ask.await_args_list:
@@ -390,6 +413,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="range",
                 direct_scope="single",
@@ -413,6 +437,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe(None, [dict(self.field, role="AXFocusedField")])
         self.models._decision.ask.return_value = dict(
             intent="command",
+            composition="single",
             routing="general",
             direct_target="range",
             direct_scope="single",
@@ -431,6 +456,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="range",
                 direct_scope="single",
@@ -470,6 +496,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 key = next(k for k, value in words.items() if value == "Équinoxe")
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="range",
                     direct_scope="single",
@@ -494,6 +521,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             if "routing" in questions:
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="range",
                     direct_scope="single",
@@ -518,6 +546,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             if "routing" in questions:
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="range",
                     direct_scope="single",
@@ -547,6 +576,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             if "routing" in questions:
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="range",
                     direct_scope="single",
@@ -572,7 +602,13 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.observe("drawing", [self.field])
         self.models._decision.ask.side_effect = [
             Abstained(
-                dict(intent="command", routing="general", direct_target="tool", direct_scope="single")
+                dict(
+                    intent="command",
+                    composition="single",
+                    routing="general",
+                    direct_target="tool",
+                    direct_scope="single",
+                )
             ),
             dict(pick="a0", check_a0="allow", scope_a0="routine"),
             dict(goal="outcome"),
@@ -587,7 +623,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.app = "example.editor"
         self.observe(None, [dict(self.field, role="AXFocusedField")])
         self.models._decision.ask.side_effect = [
-            Abstained(dict(intent="command", routing="general", table_span="s0")),
+            Abstained(dict(intent="command", composition="single", routing="general", table_span="s0")),
             dict(matches="yes", safe="allow", scope_a0="routine"),
         ]
         self.models._reasoning.resolve.return_value = dict(
@@ -605,7 +641,15 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.app = "example.editor"
         self.observe(None, [dict(self.field, role="AXFocusedField")])
         self.models._decision.ask.side_effect = [
-            Abstained(dict(intent="command", routing="general", table_span="s0", table_style="none")),
+            Abstained(
+                dict(
+                    intent="command",
+                    composition="single",
+                    routing="general",
+                    table_span="s0",
+                    table_style="none",
+                )
+            ),
             dict(useful="yes", safe="allow"),
         ]
         self.send("say", text="Explain “Northern Lights”")
@@ -619,6 +663,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             Abstained(
                 dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="tool",
                     direct_scope="single",
@@ -641,6 +686,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="range",
                 direct_scope="single",
@@ -669,6 +715,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="range",
                 direct_scope="single",
@@ -688,12 +735,13 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = [
             dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="tool",
                 direct_scope="single",
                 table_tool="k7",
             ),
-            dict(intent="cancel", routing="general"),
+            dict(intent="cancel", composition="single", routing="general"),
         ]
         self.session.intents.prepare("Use split")
         await self.session.jobs["intent"]
@@ -712,11 +760,12 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
 
         async def vote(*_):
             if started.is_set():
-                return dict(intent="stop", routing="general")
+                return dict(intent="stop", composition="single", routing="general")
             started.set()
             await finish.wait()
             return dict(
                 intent="command",
+                composition="single",
                 routing="general",
                 direct_target="tool",
                 direct_scope="single",
@@ -783,6 +832,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 if "routing" in questions:
                     return dict(
                         intent="command",
+                        composition="single",
                         routing="general",
                         direct_target="tool",
                         direct_scope="single",
@@ -811,6 +861,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             if "routing" in questions:
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="tool",
                     direct_scope="single",
@@ -846,6 +897,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 )
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="tool",
                     direct_scope="single",
@@ -875,6 +927,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 self.observe("drawing", seq=2)
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="tool",
                     direct_scope="outcome",
@@ -906,6 +959,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                     )
                     return dict(
                         intent="command",
+                        composition="single",
                         routing="general",
                         direct_target="tool",
                         direct_scope="single",
@@ -930,6 +984,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
                 self.observe(None, [field], seq=2)
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="range",
                     direct_scope="single",
@@ -954,6 +1009,7 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
             if "routing" in questions:
                 return dict(
                     intent="command",
+                    composition="single",
                     routing="general",
                     direct_target="tool",
                     direct_scope="single",

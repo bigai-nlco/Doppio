@@ -26,7 +26,9 @@ def item(key, label, role="AXEmptyField", **kw):
 TITLE = item("b", "Title")
 BODY = item("c", "Notes", "AXInsertField")
 APPROVAL = dict(target="yes", words="yes", scope="only", match="correct", safe="allow")
-CHOICE = dict(intent="command", routing="general", surface="here", direct_scope="single")
+CHOICE = dict(
+    intent="command", composition="single", routing="general", surface="here", direct_scope="single"
+)
 
 
 class FormSession(unittest.IsolatedAsyncioTestCase):

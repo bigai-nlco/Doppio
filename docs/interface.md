@@ -45,7 +45,13 @@ To carry work across sessions, enable **Restore on next start** on a note. Doppi
 
 Immediate chat and questions about the shared view can be answered without a task entry. If you ask a side question while Doppio waits for a detail, you can still answer the original question afterwards. An unrelated new goal can leave the earlier task paused. When several unfinished tasks could match, use the task number to resume the right one.
 
-Use the command field to manage tasks within this session. Submitting **any** command, including a list request, interrupts ongoing execution. Use the square Stop button to immediately cancel work and clear the session's task history and reminders.
+Ask “How far have you got?” to check progress. Voice requests use [selective interruption](turns.md#selective-interruption) by default. During ordinary foreground work Doppio holds the next input while it checks whether you only want an update. A progress question can leave the original task running. For a local lookup use `/tasks` or `/tasks 1`. Pending approvals, active speech and uncertain effects can still require a stop and recheck. Other management commands replace the running turn.
+
+You can give related instructions together. For example, “Pause the report, then resume the invoices without deleting originals.” If several tasks match, choose one of the displayed numbers by typing `#3` with the actual number. Doppio checks the group first. A failed step stops later work. Completed actions may remain. An unrelated goal while a question is open can be queued for later or inserted first.
+
+Ask for an explanation, a pointer, or both for guidance. Pointing uses the overlay. For whole-document reading Doppio can scroll when control is allowed. Ask about only the visible screen to keep the view fixed. Explicit dictation mode collects text in the bar, including slash commands. End dictation to see the collected text, up to 5,000 characters. Cancel clears it. This mode does not type into another app.
+
+Use the square Stop button to immediately cancel work and clear the session's task history and reminders.
 
 | Type | Result |
 |---|---|
@@ -55,7 +61,7 @@ Use the command field to manage tasks within this session. Submitting **any** co
 | `/queue Check totals` | Save a paused task for the current foreground window. |
 | `/priority 2 high` | Choose high, normal or low priority. Normal is the default. |
 | `/after 2 1 3` | Make queued task 2 wait for tasks 1 and 3 to finish. Use `/after 2 none` to clear. |
-| `/next` | Start one eligible queued task in this window, highest priority first and oldest first within each priority. |
+| `/next` | Start one eligible queued task in this window, highest priority first and oldest first within each priority unless you asked to move a task to the front or back. |
 | `/new Explain this chart` | Set aside the previous goal and start a separate request with a fresh task context. |
 | `/resume 1` | Recheck task 1 in its last verified foreground window. Omit the number to accept the offered return or choose the only unfinished non-watch task. |
 | `/detail Figures are in euros` | Supply an additional fact for the interrupted task. |
@@ -65,7 +71,9 @@ Use the command field to manage tasks within this session. Submitting **any** co
 | `/accept` | Save the latest offered proactive hint as paused guidance within 30 seconds on the unchanged view. Use `/resume` with its number to ask for guidance. |
 | `/watch The download shows Complete` | Request one silent visual alert for this window. Enable **Settings → Desktop → Proactive hints** first. |
 
-The queue never starts itself. A failed or cancelled prerequisite continues to block both `/next` and direct resume until you change the dependency. Use `/tasks ID` to inspect blockers, requirement versions, stage order, proposal numbers and recent evidence. At 16 records, Doppio can replace an unreferenced terminal record. Otherwise cancel an unfinished task or clear a dependency before adding another.
+If the timing of a new task is unclear, Doppio asks which step to start or queue. Choose `#1` to do that step first or `#2` to queue it. For several questions, review each step before answering. The group waits until all choices are bound. When revising several requirements together, explicitly ask to resume after the changes if you want work to continue.
+
+The queue never starts itself. For “When the download finishes, install it”, a successful reminder can unblock a queued follow-up. Use `/next` for a fresh review. The reminder grants no permission to install anything. A failed or cancelled prerequisite continues to block both `/next` and direct resume until you change the dependency. Use `/tasks ID` to inspect blockers, requirement versions, stage order, proposal numbers and recent evidence. At 16 records, Doppio can replace an unreferenced terminal record. Otherwise cancel an unfinished task or clear a dependency before adding another.
 
 For a request such as “Show totals and hide notes”, Doppio can track both results when they can be checked together in the same window. Use `/tasks 1` to see which results were visible, retained, remaining, unknown or unchecked. A retained result was visible earlier in this turn and a fresh comparison found it unaffected after changing panels. These labels describe the last check. Opening the list does not refresh them. A revision discards the previous checklist. The Mac panel still shows recent operations. Checklist details are available through the command field and stay in the current session.
 

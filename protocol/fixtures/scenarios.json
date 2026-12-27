@@ -1,4 +1,11 @@
 {
+  "aside": [
+    {"event":"utterance","epoch":1,"turn":1,"text":"Write a report"},
+    {"event":"invalidate","epoch":1,"turn":2,"aside":true},
+    {"event":"utterance","epoch":1,"turn":2,"text":"How far?"},
+    {"event":"reply","epoch":1,"turn":1,"text":"stale","spoken":false},
+    {"event":"reply","epoch":1,"turn":2,"text":"Two steps","spoken":false}
+  ],
   "revised_task": {"event":"tasks","epoch":1,"turn":3,"revised":1,"items":[{"id":1,"title":"Original title","status":"paused","steps":1,"proposals":0,"receipt":"none","resumable":true,"handoff":true}]},
   "restored_tasks": {"event":"tasks","epoch":1,"turn":1,"automatic":true,"items":[{"id":2,"title":"Check totals","status":"paused","steps":2,"proposals":1,"receipt":"none","resumable":true,"bookmark":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent":1}]},
   "stale_tasks": {"event":"tasks","epoch":1,"turn":0,"items":[]},

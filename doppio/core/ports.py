@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Callable
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from ..domain.actions import Action, Approval, OutcomeOutline, Overlay, Plan
 from ..domain.context import Frame
@@ -19,6 +19,11 @@ class Decisions(Protocol):
     async def ask(
         self, state: dict, questions: dict, image: str = "", fmt: str = "jpg"
     ) -> dict[str, str]: ...
+
+
+@runtime_checkable
+class SemanticModel(Protocol):
+    async def interpret_turn(self, state: dict) -> str: ...
 
 
 class Reasoning(Protocol):

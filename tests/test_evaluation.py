@@ -1,6 +1,7 @@
 """Regression tests for live evaluation boundaries, task ownership and selective review."""
 
 import asyncio
+import json
 import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
 
-from benchmark import interruption
+from benchmark import interaction, interruption
 from benchmark.interrupt_work import validate_edits
 from benchmark.latency import summarize
 from doppio.core.selection import describe_effect, select
@@ -98,6 +99,73 @@ class InterruptionReplay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             {r["observed"] for r in report["checks"]}, {"resume", "mute", "interrupt", "error", "stale"}
         )
+
+    async def test_joint_replay_tracks_task_identity_and_drops_changed_predictions(self):
+        result = await interaction.run()
+        self.assertFalse(result["live"])
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["total"]["usage"]["requests"], 0)
+        self.assertEqual(result["total"]["total"], 72)
+        # Each arm adds eight committed reference checks across the two languages.
+        self.assertEqual(result["by_arm"]["joint"]["batches"], 28)
+        self.assertEqual(result["by_arm"]["prefetch"]["batches"], 46)
+        for row in result["rows"]:
+            with self.subTest(case=row["case"], arm=row["arm"], lang=row["lang"]):
+                self.assertFalse(row["early"] or row["effect"] or row["errors"])
+                loses_work = row["arm"] == "immediate" and row["case"] in {"ack", "progress", "mute"}
+                self.assertEqual(row["passed"], not loses_work)
+                if row["case"] == "revised" and row["arm"] in {"prefetch", "joint"}:
+                    self.assertEqual(row["discarded"], 1)
+                    self.assertEqual(row["tasks"], ["paused"])
+                if row["case"] == "resume":
+                    self.assertEqual(row["tasks"], ["finished", "finished"])
+
+    async def test_expanded_replay_covers_distinct_bilingual_turns_in_each_arm(self):
+        result = await interaction.run(expanded=True)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["total"]["usage"]["requests"], 0)
+        for arm, stats in result["by_arm"].items():
+            self.assertEqual(stats["total"], 54)
+            self.assertEqual(stats["passed"], 36 if arm == "immediate" else 54)
+            rows = [r for r in result["rows"] if r["arm"] == arm]
+            self.assertFalse(any(r["early"] or r["effect"] or r["errors"] for r in rows))
+            self.assertEqual(
+                len(
+                    {
+                        interaction.Case(r["case"], int(r["lang"] == "en"), r["variant"]).text
+                        for r in rows
+                    }
+                ),
+                54,
+            )
+
+    async def test_resume_score_independent_of_an_unsuccessful_insert(self):
+        policy = interaction.TextPolicy(interruption.Scripted().config)
+        with patch.dict(interaction.ROUTES, insert="pause_task"):
+            first, second = await interaction.sequence(
+                policy, interaction.Case("insert", 0), "prefetch", 0
+            )
+        self.assertFalse(first["passed"])
+        self.assertTrue(second["passed"])
+        self.assertFalse(second["chain_passed"])
+        stats = interaction.summary([first, second])
+        self.assertEqual((stats["passed"], stats["strict_passed"]), (1, 0))
+        self.assertEqual(stats["insert_resume"], dict(passed=0, total=1))
+
+    async def test_expanded_single_arm_excludes_other_strategies(self):
+        data = await interaction.run(expanded=True, arms=("prefetch",))
+        self.assertTrue(data["complete"])
+        self.assertEqual(set(data["by_arm"]), {"prefetch"})
+        self.assertEqual(data["total"]["insert_resume"], dict(passed=6, total=6))
+        self.assertEqual(data["total"]["strict_passed"], 54)
+
+    async def test_joint_replay_rejects_execution_instead_of_queueing(self):
+        policy = interaction.TextPolicy(interruption.Scripted().config)
+        with patch.dict(interaction.ROUTES, compound="command"):
+            (row,) = await interaction.sequence(policy, interaction.Case("compound", 0), "serial", 0)
+        self.assertFalse(row["passed"])
+        self.assertGreater(row["plans"], 0)
+        self.assertFalse(row["effect"])
 
     async def test_timing_replay_exercises_resumption_without_paid_calls(self):
         report = await interruption.offline_timing()
@@ -232,3 +300,99 @@ class Reviews(unittest.IsolatedAsyncioTestCase):
         action = await select(policy, plan, state)
         self.assertEqual(action.op, "done")
         self.assertNotIn("PRIVATE", str(policy.ask.await_args.args[0]))
+
+
+class IntentCorpus(unittest.IsolatedAsyncioTestCase):
+    async def test_offline_checks_annotations_and_admission_without_claiming_accuracy(self):
+        from benchmark import intent
+
+        suite = list(intent.cases())
+        self.assertGreaterEqual(len(suite), 200)
+        self.assertEqual(len({c.text for c in suite}), len(suite))
+        self.assertEqual({c.language for c in suite}, {"zh", "en"})
+        self.assertTrue(all("|" not in c.text for c in suite))
+        with (
+            patch.object(intent.DesktopModels, "ask", side_effect=AssertionError),
+            patch.object(intent.DesktopModels, "interpret_turn", side_effect=AssertionError),
+        ):
+            report = await intent.run()
+        self.assertEqual(report["total"], dict(attempted=len(suite), passed=len(suite), errors=0))
+        self.assertEqual(report["usage"]["requests"], 0)
+        self.assertNotIn("misclassification", report["total"])
+        self.assertNotIn(suite[0].text, str(report))
+
+    async def test_holdout_does_not_reuse_development_text(self):
+        from benchmark import intent, intent_holdout
+
+        suite = list(intent_holdout.cases())
+        self.assertEqual(len({c.text for c in suite}), 48)
+        self.assertFalse({c.text for c in suite} & {c.text for c in intent.cases()})
+        self.assertEqual(sum(c.language == "zh" for c in suite), 24)
+        report = await intent.run(holdout=True)
+        self.assertEqual(report["corpus"], "holdout")
+        self.assertEqual(report["total"], dict(passed=48, attempted=48, errors=0))
+        self.assertEqual(report["usage"]["requests"], 0)
+
+    async def test_provider_failures_stop_the_run_but_invalid_interpretations_are_counted(self):
+        from benchmark import intent
+
+        for calls, expected in (
+            ([{"http": 200}], 4),
+            ([{"http": 429}], 1),
+            ([{"failure": "TimeoutError"}], 3),
+            ([], 3),
+        ):
+            fake = dict(
+                group="g",
+                language="en",
+                passed=False,
+                error=True,
+                calls=calls,
+                ms=1,
+                escalated=False,
+                direct_parse=True,
+                stricter_review=False,
+                reasoned=True,
+            )
+            cfg = interruption.Scripted().config
+            with (
+                patch.object(intent, "load", return_value=cfg),
+                patch.object(type(cfg.decision), "headers", return_value={}),
+                patch.object(type(cfg.reasoning), "headers", return_value={}),
+                patch.object(intent, "DesktopModels", return_value=AsyncMock()),
+                patch.object(intent, "trial", return_value=fake),
+            ):
+                report = await intent.run(live=True, limit=4)
+            self.assertEqual(report["complete"], expected == 4)
+            self.assertEqual(report["total"]["attempted"], expected)
+            self.assertEqual(report["total"]["errors"], expected)
+            self.assertEqual(report["total"]["direct_parse"]["count"], expected)
+
+    async def test_live_evaluator_checks_wrong_target_dropped_clause_and_review_without_labels(self):
+        from benchmark import intent
+
+        policy = intent.DesktopModels(interruption.Scripted().config)
+        policy._decision = AsyncMock()
+        policy._reasoning = AsyncMock()
+        case = next(c for c in intent.cases() if c.group == "ordinal")
+        policy._decision.ask.return_value = {"intent": "command", "composition": "reference"}
+        policy._reasoning.interpret_turn.return_value = intent.annotation(case)
+        ok = await intent.trial(policy, case, True)
+        self.assertTrue(ok["passed"])
+        for evidence in (
+            policy._decision.ask.await_args.args[0],
+            policy._reasoning.interpret_turn.await_args.args[0],
+        ):
+            self.assertFalse({"case", "labels", "clauses", "group", "language"} & evidence.keys())
+            self.assertEqual(evidence["utterance"], case.text)
+        policy._reasoning.interpret_turn.return_value = json.dumps(
+            dict(intents=[dict(kind="cancel_task", text=case.text, reference="unknown")])
+        )
+        wrong = await intent.trial(policy, case, True)
+        self.assertFalse(wrong["passed"])
+        case = next(c for c in intent.cases() if c.group == "mixed")
+        policy._decision.ask.return_value = {"intent": "command", "composition": "single"}
+        dropped = await intent.trial(policy, case, True)
+        self.assertFalse(dropped["passed"])
+        self.assertEqual(intent.summary([ok, wrong, dropped], True)["misclassification"]["count"], 2)
+        policy._reasoning.reason.assert_not_awaited()

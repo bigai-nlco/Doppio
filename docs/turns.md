@@ -42,30 +42,40 @@ For a short opening (up to 1.4 seconds including pre-roll), `opening_pause_ms` d
 
 ## Selective interruption
 
-The default `runtime.speech_interruption: immediate` cancels work and playback on speech onset. To try selective interruption, set the following field under the existing `runtime` section of your private `config/credentials.yaml` and restart the service.
+Selective interruption with parallel prediction is the default. Existing settings in your private `config/credentials.yaml` take precedence. The defaults are shown below.
 
 ```yaml
 runtime:
   speech_interruption: selective
+  interruption_prefetch: true
+  interruption_joint: false
 ```
+
+To cancel work and playback at speech onset, set `runtime.speech_interruption` to `immediate`. This bypasses interruption prediction. Restart the service after changing the configuration.
 
 During an eligible active turn, speech onset immediately blocks new desktop proposals, window changes requested by the assistant and outgoing audio blocks. Planning, text replies and annotations may continue. Audio already delivered to the device can still play. The service normally queues about 400 ms ahead. Native Stop and physical takeover retain their immediate cancellation paths.
 
-During a hold, `runtime.interruption_prefetch` (default `true`) starts the interruption vote and ordinary intent prediction together on a batch candidate or after 85 ms of stable realtime text. With no usable candidate both start at commit. Resumed speech, changed text or changed task memory discards the preview. Only a matching final can release output. Normal intent is consumed only on handoff, with fresh context and desktop checks. A native confirmation stays on its separate path.
+During a hold, `runtime.interruption_prefetch` (default `true`) starts the interruption vote and ordinary intent prediction together on a batch candidate or after 85 ms of stable realtime text. Once a prediction starts, subsequent realtime candidates in the same utterance wait 170 ms and then 255 ms. After three starts the service waits for the final transcript. A matching final bypasses any remaining delay. With no usable candidate both decisions start at commit. Resumed speech, changed text or changed task memory discards the preview. Only a matching final can release output. Normal intent is consumed only on handoff, with fresh context and desktop checks. A native confirmation stays on its separate path.
 
 Set `runtime.interruption_prefetch` to `false` to wait for final text and resolve ordinary intent only on handoff. The reasoner reviews uncertain votes on demand. Discarded provider calls can still incur charges.
 
-The interruption classifier uses a separate text-only request. The decision service receives the utterance, up to 500 characters of task memory and two flags describing work and speech activity. The usual confidence threshold and reasoning fallback apply. This adds a decision request and can add latency and provider cost. The classifier receives no screenshot or raw audio. Ordinary intent prediction can also include window and control context. Partial and discarded predictions may reach the configured model services.
+The experimental `runtime.interruption_joint: true` combines the two text decisions in one request when selective speech and prefetch are both enabled. Each candidate has its own request. An accepted aside can release the hold without resolving an unused intent. A replacement needs a valid interruption vote and intent. A missing or invalid decision cannot authorize a proposal. Typed submissions and native confirmations keep their own paths.
+
+By default the interruption classifier uses a separate text-only request. The decision service receives the utterance, up to 500 characters of task memory and two flags describing work and speech activity. For an active managed task it can also receive the input source and up to 500 characters of the goal. The usual confidence threshold and reasoning fallback apply. This adds a decision request and can add latency and provider cost. The classifier receives no screenshot or raw audio. Ordinary intent prediction can also include window and control context. Partial and discarded predictions may reach the configured model services.
 
 | Decision | Result |
 |---|---|
 | Listening cue or unrelated background speech | Continue the same turn if its screen evidence and window list stayed valid. Keep the utterance out of task history. |
 | Explicit request to silence narration while continuing the same work | Stop synthesis and suppress ordinary narration for the rest of this turn. Native confirmation questions retain their own handling. |
+| Current progress or task list during managed work | Show the local task record. Retain the planner and the original request for native checks. |
+| Session-wide silence while continuing work | Mute ordinary narration until an explicit change or session reset. |
 | Stop, correction, new instruction or ambiguous speech | Cancel the old turn. Send the complete utterance through normal speech intent handling, which distinguishes ending the session from canceling one task. |
+
+Typed input during managed work uses the same controller hold with a 2.5-second deadline. The speech setting applies only to voice. A typed request cannot be classified as background speech. An explicit `/tasks` lookup can read local records directly. A progress or list reply never supplies the request for subsequent desktop input.
 
 A pending native question keeps its own answer path. An outstanding desktop receipt, unsettled effect or clarification prevents a hold. Changed evidence, empty recognition, an unresolved decision or a 45-second hold deadline prevents automatic continuation. A second onset during classification revokes the old turn. No partial transcript, acknowledgement or interruption decision grants approval.
 
-With `runtime.metrics_path` configured, run `.venv/bin/python -m benchmark.voice_monitor var/metrics.jsonl` using your log path. The per-turn summary counts `speech_backchannel`, `speech_background`, `speech_mute`, `speech_interrupt`, `speech_hold_stale` and `speech_hold_timeout`. It reports the first hold duration (`speech_hold_ms`, from onset through release or cancellation) and first residual decision duration (`speech_decision_ms`, from final to decision). Compare `speech_prediction_lead_ms` with the started, reused, ready-at-commit and discarded prediction counts. The `speech_review` counter records interruption choices referred to the reasoner. These numeric measurements do not assess classification accuracy.
+With `runtime.metrics_path` configured, run `.venv/bin/python -m benchmark.voice_monitor var/metrics.jsonl` using your log path. The per-turn summary counts `speech_backchannel`, `speech_background`, `speech_mute`, `speech_progress`, `speech_list`, `speech_silent`, `speech_interrupt`, `speech_hold_stale` and `speech_hold_timeout`. It reports the first hold duration (`speech_hold_ms`, from onset through release or cancellation) and first residual decision duration (`speech_decision_ms`, from final to decision). Compare `speech_prediction_lead_ms` with the started, reused, ready-at-commit and discarded prediction counts. The `speech_review` counter records interruption choices referred to the reasoner. These numeric measurements do not assess classification accuracy.
 
 ## Local replay
 

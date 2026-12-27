@@ -183,8 +183,13 @@ class Synthesis(Speech):
 
 
 class Runtime(Strict):
-    speech_interruption: Literal["immediate", "selective"] = "immediate"
+    speech_interruption: Literal["immediate", "selective"] = "selective"
     interruption_prefetch: bool = True
+    interruption_joint: bool = False
+    intent_thresholds: dict[
+        Literal["interruption", "task", "structured", "conversation", "command"], float
+    ] = Field(default_factory=dict)
+
     metrics_path: str = Field(default="", pattern=r"^$|^.+[.]jsonl$")
     min_probability: float = Field(default=0.82, gt=0.5, le=1)
     decision_timeout_s: float = Field(default=4, gt=0, le=60)
@@ -194,6 +199,14 @@ class Runtime(Strict):
     session_minutes: int = Field(default=30, ge=1, le=240)
     proactive_seconds: float = Field(default=12, ge=3)
     instructions: str = Field(default="", max_length=2000)
+
+    @model_validator(mode="after")
+    def stricter_intent_thresholds(self):
+        if any(
+            not self.min_probability <= threshold <= 1 for threshold in self.intent_thresholds.values()
+        ):
+            raise ValueError("Intent thresholds must be between min_probability and 1")
+        return self
 
 
 class Config(Strict):

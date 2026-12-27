@@ -48,6 +48,8 @@ class Presentation(unittest.IsolatedAsyncioTestCase):
         self.model = AsyncMock()
         with open("config/credentials.example.yaml") as f:
             self.model.config = Config.model_validate(yaml.safe_load(f))
+        # This suite drives synchronous replacement at onset with scripted caption choices.
+        self.model.config.runtime.speech_interruption = "immediate"
         self.model.metric = Mock()
         self.model.select.side_effect = lambda plan, *_: plan.alternatives[0]
         self.messages = []

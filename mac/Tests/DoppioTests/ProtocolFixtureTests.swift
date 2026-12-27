@@ -334,6 +334,23 @@ final class ProtocolFixtureTests: XCTestCase {
     }
   }
 
+  @MainActor func testAsidePreservesOriginalScopeAndRejectsStaleReply() throws {
+    let model = try client()
+    defer { model.stop() }
+    model.ready = true
+    model.start()
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+    let packets = try XCTUnwrap(fixtures("scenarios")["aside"] as? [Message])
+    for packet in packets {
+      model.receive(packet)
+      XCTAssertEqual(model.committedText, "Write a report")
+      XCTAssertNotEqual(model.reply, "stale")
+    }
+    XCTAssertEqual(model.reply, "Two steps")
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 3])
+    XCTAssertTrue(model.committedText.isEmpty)
+  }
+
   @MainActor func testBarriersAndStaleProposals() throws {
     let cases = try fixtures("scenarios")
     let invalid = try XCTUnwrap(fixtures("messages")["invalid_envelopes"] as? [Message])

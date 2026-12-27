@@ -32,6 +32,20 @@ def command(text: str) -> tuple[str, str] | None:
     return COMMANDS[head], tail[0] if tail else ""
 
 
+def list_tasks(book: TaskBook, arg: str) -> str:
+    if arg:
+        for item in book.records.values():
+            if str(item.id) == arg:
+                blocked = book.blockers(item)
+                return item.label(details=True) + (f"\nWaiting for {blocked}" if blocked else "")
+        raise Rejected("Unknown task number. Use /tasks to see the list.")
+    listing = "\n".join(t.label() for t in reversed(book.records.values())) or "No tasks."
+    return (
+        listing
+        + "\n/tasks ID · /pause · /new TEXT · /resume ID · /cancel ID · /watch CONDITION · /auto on|off\n/queue TEXT · /priority ID high|normal|low · /after ID NUMBER...|none · /next"
+    )
+
+
 def manage(
     book: TaskBook,
     state: Conversation,
@@ -76,17 +90,7 @@ def manage(
         book.automatic = arg == "on"
         return f"Automatic return {arg} for this session."
     if operation == "list_tasks":
-        if arg:
-            for item in book.records.values():
-                if str(item.id) == arg:
-                    blocked = book.blockers(item)
-                    return item.label(details=True) + (f"\nWaiting for {blocked}" if blocked else "")
-            raise Rejected("Unknown task number. Use /tasks to see the list.")
-        listing = "\n".join(t.label() for t in reversed(book.records.values())) or "No tasks."
-        return (
-            listing
-            + "\n/tasks ID · /pause · /new TEXT · /resume ID · /cancel ID · /watch CONDITION · /auto on|off\n/queue TEXT · /priority ID high|normal|low · /after ID NUMBER...|none · /next"
-        )
+        return list_tasks(book, arg)
     if operation == "watch_task":
         if not proactive:
             raise Rejected("Enable Proactive hints to watch a visible condition.")

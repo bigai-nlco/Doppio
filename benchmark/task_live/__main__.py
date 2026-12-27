@@ -167,18 +167,31 @@ class Trial:
             image=await self.tab.shot(),
         )
 
-    async def turn(self, text, intervene=False):
-        """Drive a typed turn. Only single left clicks may reach the isolated report."""
+    async def turn(self, text, intervene=False, *, speech=False):
+        """Only single left clicks may reach the isolated report."""
         self.ev.clear()
         self.session.issue = None
         self.session.models.votes = []
         await self.capture()
-        self.send("say", text=text)
+        if speech:
+            from ..speech import transcribe
+
+            # Keep publishing fresh evidence while synthesis and recognition run,
+            # just as capture continues during a normal microphone turn.
+            async with asyncio.timeout(45), asyncio.TaskGroup() as group:
+                stream = group.create_task(
+                    transcribe(self.session.models, text, forward=self.session.heard)
+                )
+                while not stream.done():
+                    await asyncio.wait({stream}, timeout=1)
+                    await self.capture()
+        else:
+            self.send("say", text=text)
         start = time.monotonic()
         n = 0
         fresh = start
         async with asyncio.timeout(65):
-            while "work" in self.session.jobs:
+            while self.session.jobs.keys() & {"work", "interruption"}:
                 await asyncio.sleep(0.025)
                 if time.monotonic() - fresh > 2:
                     await self.capture()

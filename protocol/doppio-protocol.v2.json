@@ -791,6 +791,11 @@
     "Invalidate": {
       "additionalProperties": false,
       "properties": {
+        "aside": {
+          "default": false,
+          "title": "Aside",
+          "type": "boolean"
+        },
         "epoch": {
           "maximum": 9223372036854775807,
           "minimum": 0,

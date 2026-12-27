@@ -108,8 +108,8 @@ def goal_question() -> dict:
         "and asks only for that gesture.",
         {
             "gesture": "Perform the explicitly named physical input once",
-            "outcome": "Reach a requested state or edit, even with a suggested method",
-            "sequence": "Explicit series of gestures or multiple distinct tasks",
+            "outcome": "Reach one requested result or edit, even with a suggested method",
+            "sequence": "Explicit series of gestures or distinct requested results, including ordered changes or results across panels",
             "unclear": "Cannot tell what counts as success",
         },
     )

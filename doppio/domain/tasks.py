@@ -100,6 +100,7 @@ class Task:
     resume_blocked: bool = False
     resumed: bool = False
     guidance_only: bool = False
+    read_only: bool = False
     checklist: Checklist | None = None
     plan: TaskPlan | None = None
     evidence: list[Evidence] = field(default_factory=list)
@@ -109,6 +110,7 @@ class Task:
     obsolete: bool = False
     priority: Priority = "normal"
     queued: bool = False
+    queue_order: int | None = None
     dependencies: tuple[int, ...] = ()
     remaining: str = ""
     last_reviewed: int = 0
@@ -374,8 +376,12 @@ class Task:
     def supplements(self) -> list[str]:
         return [value for kind, value in self.changes if kind == "detail"]
 
-    def amend(self, revision: str, supplement: str) -> None:
-        updates = [(k, v) for k, v in (("revision", revision), ("detail", supplement)) if v]
+    def amend(self, revision: str, supplement: str, *, constraint: str = "") -> None:
+        updates = [
+            (k, v)
+            for k, v in (("revision", revision), ("detail", supplement), ("constraint", constraint))
+            if v
+        ]
         if len(self.changes) + len(updates) > 8:
             raise Rejected("Task update limit reached. Restate the full goal with /new TEXT.")
         if not updates:
@@ -386,6 +392,7 @@ class Task:
         self.changes.extend(updates)
         if revision:
             self.pending_answer = ""
+        if revision or constraint:
             self.obsolete = False
             self.checklist = None
             self.plan = None
@@ -582,9 +589,16 @@ class TaskBook:
         item.guidance_only = True
         return item
 
-    def insert(self, state: Conversation, text: str, frame: Frame | None) -> Task:
+    def insert(
+        self, state: Conversation, text: str, frame: Frame | None, *, paused_parent: int | None = None
+    ) -> Task:
         self.capacity()
         parent = self.current or self.interrupted
+        if paused_parent is not None:
+            detached = self.records.get(paused_parent)
+            if parent or not detached or detached.queued or detached.status not in {"paused", "review"}:
+                raise Rejected("The paused task changed before insertion.")
+            parent = detached
         self.detach(state)
         item = self.begin(text, frame)
         if parent and parent.id in self.records:
@@ -659,6 +673,17 @@ class TaskBook:
             if n not in self.records or self.records[n].status != "finished"
         )
 
+    def reposition(self, item: Task, position: Literal["first", "last"]) -> None:
+        if not item.queued:
+            raise Rejected("Choose a queued task.")
+        queue = sorted(
+            (t for t in self.records.values() if t.queued and t is not item),
+            key=lambda t: t.queue_order if t.queue_order is not None else t.id,
+        )
+        queue.insert(0 if position == "first" else len(queue), item)
+        for rank, task in enumerate(queue):
+            task.queue_order = rank
+
     def next_ready(self, frame: Frame | None) -> Task:
         ready = [
             t
@@ -672,7 +697,13 @@ class TaskBook:
         ]
         if not ready:
             raise Rejected("No queued task is ready in this window. Use /tasks to check prerequisites.")
-        return min(ready, key=lambda t: (PRIORITIES.index(t.priority), t.id))
+        return min(
+            ready,
+            key=lambda t: (
+                PRIORITIES.index(t.priority),
+                t.queue_order if t.queue_order is not None else t.id,
+            ),
+        )
 
     def create(self, goal: str, frame: Frame | None, *, watch=False) -> Task:
         if oldest := self.capacity():

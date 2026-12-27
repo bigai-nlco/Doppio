@@ -44,7 +44,7 @@ Use `routing_refreshed` and `window_ambiguous` to distinguish a late control sca
 | Decision | Start of the decision request | Validated choice, including any separate reasoning escalation when reported |
 | Dispatch | Proposal sent to the host | Matching receipt, including any time awaiting confirmation |
 | Visible reaction | Final native input event | First distinct post-input frame on the same surface |
-| Interruption | New speech onset | Local playback cleared, followed separately by recognition of the replacement |
+| Interruption | New speech onset | Eligible output held, then continued or canceled after classification. Immediate mode cancels at onset. |
 | Task completion | Initial instruction | Independently verified result in the target application |
 
 A frame change can be unrelated to the request. Check the actual controls, pixels or saved document. A cleared playback queue cannot establish what a listener heard. Include failures, corrections, and first-use warmup when presenting end-to-end times. Report sample counts, p50 and p95 with the chosen hardware, provider settings and measurement window.

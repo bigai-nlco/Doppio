@@ -113,20 +113,58 @@ class Responses(JsonProvider[Reasoner]):
         except ValidationError:
             raise Rejected("The requested results could not be identified.") from None
 
+    async def interpret_turn(self, state: dict) -> str:
+        instructions = prompts.intent_turn(state)
+        if state.get("correct_intent_format"):
+            instructions += (
+                "\nThe previous response failed format validation. Nothing ran. "
+                "Return JSON with a single operation or a lossless intents list. "
+                "Omit unsupported fields. If uncertain request clarification."
+            )
+        return await self._json(instructions, json.dumps(state, ensure_ascii=False), "", "jpg", "none")
+
     async def resolve(self, state: dict, questions: dict, image: str, fmt: str) -> dict[str, str]:
         """Reason independently over a closed set. No new tools or action arguments."""
-        result = await self._json(
-            prompts.RESOLVE,
-            "Return the selected criterion keys as a JSON object.\n"
-            + json.dumps({"evidence": state, "questions": questions}, ensure_ascii=False),
-            image,
-            fmt,
-            "none",
+        request = "Return the selected criterion keys as a JSON object.\n" + json.dumps(
+            {"evidence": state, "questions": questions}, ensure_ascii=False
         )
+        routing = bool(
+            not image
+            and state.get("pending_question")
+            and questions
+            and questions.keys() <= {"intent", "composition"}
+        )
+        if routing:
+            choices = {key: list(q["criteria"]) for key, q in questions.items()}
+            request += "\nRequired keys and their only allowed values: " + json.dumps(choices)
+        result = await self._json(prompts.RESOLVE, request, image, fmt, "none")
         try:
-            return json.loads(result)
+            votes = json.loads(result)
         except ValueError:
-            raise Rejected("Reasoning returned an invalid decision.") from None
+            votes = None
+        # Only repair an empty or wholly unusable text routing response. Never
+        # reroll a valid vote, including a veto, disputed action or safety check.
+        if routing and (
+            votes is None
+            or isinstance(votes, dict)
+            and votes.keys() <= questions.keys()
+            and not any(isinstance(v, str) and v in questions[k]["criteria"] for k, v in votes.items())
+        ):
+            async with asyncio.timeout(4):
+                corrected = await self._json(
+                    prompts.RESOLVE,
+                    request + "\nInvalid format. Output exactly one flat JSON object.",
+                    "",
+                    fmt,
+                    "none",
+                )
+            try:
+                votes = json.loads(corrected)
+            except ValueError:
+                votes = None
+        if not isinstance(votes, dict):
+            raise Rejected("Reasoning returned an invalid decision.")
+        return votes
 
     async def reason(self, state: dict, image: str = "", *, mode="mac", fmt="jpg", effort=None) -> Plan:
         request = "Return the next step as JSON.\n"

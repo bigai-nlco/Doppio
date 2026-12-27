@@ -6,15 +6,17 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 
 from ..core.candidates import OperationTable
-from ..core.intent import interpret
+from ..core.intent import InterruptionQuery, interpret
 from ..core.ports import Decisions, Desktop, Metric
 from ..core.scope import names_button
+from ..core.semantics import MODE_ROUTES, NUMBER_ROUTES
 from ..core.shortcuts import DirectChoices
 from ..core.tracing import identifier, prediction, speculative, wait_for_commit
 from ..core.workflows.direct_edits import literals
 from ..core.workflows.windows import WindowRoute
 from ..domain.context import Conversation, Frame
 from ..domain.decisions import Rejected
+from ..domain.intents import Snapshot
 from ..domain.tasks import TASK_INTENTS, TURN_INTENTS, TaskBook
 from .jobs import Jobs
 
@@ -28,7 +30,7 @@ class Candidate:
     frame: Frame | None
     evidence: tuple
     started: float
-    task: tuple | None
+    snapshot: Snapshot | None = None
     hypothesis: int = field(default_factory=identifier)
     committed: asyncio.Event = field(default_factory=asyncio.Event)
     finished: float | None = None
@@ -57,9 +59,20 @@ class IntentCache:
         self.scheduler = scheduler
         self.metric = metric
         self.delay = 0 if batch else 0.085
+        self.speculations = 0
         self.route_applications = False
         self.applications: frozenset[str] = frozenset()
         self._current: Candidate | None = None
+
+    def preview_delay(self) -> float:
+        """Back off on revised realtime text. A final transcript never waits here."""
+        return self.delay * min(3, 1 + self.speculations)
+
+    def can_preview(self) -> bool:
+        if self.delay and self.speculations >= 3:
+            self.metric("speech_prediction_limited", 1)
+            return False
+        return True
 
     def cancel(self) -> None:
         # Once resolve_turn claims a prediction, its awaiting work owns cancellation.
@@ -72,7 +85,9 @@ class IntentCache:
                 self._current.prediction.cancel()
             self._current = None
 
-    async def _interpret(self, text: str, source: str) -> Prediction:
+    async def _interpret(
+        self, text: str, source: str, *, preview: bool = False, joint: InterruptionQuery | None = None
+    ) -> Prediction:
         route = None
         direct = None
         if source in {"speech", "typed"}:
@@ -127,8 +142,9 @@ class IntentCache:
         admit = (
             self.tasks is not None
             and not self.preselected_goal
-            and not (self.tasks.current and self.tasks.current.status == "running")
+            and (preview or not (self.tasks.current and self.tasks.current.status == "running"))
         )
+        interrupted = self._task_context() if admit else None
         if direct and direct.table and direct.table.fields:
             if speculative() and any(not names_button(text, f.label) for f in direct.table.fields):
                 # Never disclose inferred labels for a provisional utterance.
@@ -141,8 +157,9 @@ class IntentCache:
             text,
             source,
             continuous=self.route_applications,
-            interrupted=self.tasks.intent_context() if admit else None,
+            interrupted=interrupted,
             admit=admit,
+            joint=joint,
             windows=route,
             direct=direct,
             non_editing_page=(
@@ -156,6 +173,10 @@ class IntentCache:
         if (
             intent in TASK_INTENTS
             or intent in TURN_INTENTS
+            or intent in MODE_ROUTES
+            or intent in NUMBER_ROUTES
+            or intent
+            in {"semantic", "queue_only", "compound", "queue_many", "update_constraint", "enqueue_one"}
             or intent in {"ignore", "cancel", "stop", "clarify"}
         ):
             return intent, None, None
@@ -167,17 +188,25 @@ class IntentCache:
         return intent, route, direct if direct and direct.attempted else None
 
     async def _predict(
-        self, text: str, hypothesis: int, gate: asyncio.Event, *, delay: bool
+        self,
+        text: str,
+        hypothesis: int,
+        gate: asyncio.Event,
+        *,
+        delay: bool,
+        joint: InterruptionQuery | None = None,
     ) -> Prediction:
-        if delay and self.delay:
+        if delay and self.delay and not gate.is_set():
             try:
-                async with asyncio.timeout(self.delay):
+                async with asyncio.timeout(self.preview_delay()):
                     await gate.wait()
             except TimeoutError:
                 pass
+        if delay and not gate.is_set():
+            self.speculations += 1
         with prediction(hypothesis, gate):
             self.metric("prediction_started", hypothesis)
-            return await self._interpret(text, "speech")
+            return await self._interpret(text, "speech", preview=not delay, joint=joint)
 
     def _evidence(self) -> tuple:
         if self.state.delegation:
@@ -197,17 +226,23 @@ class IntentCache:
             ),
         )
 
-    def _task_context(self) -> tuple | None:
-        if self.tasks is None:
-            return None
-        item = self.tasks.focus()
-        if not item:
-            return (self.tasks.intent_context(),)
-        return item.id, item.spec, item.status, item.handoff, item is self.tasks.current
+    def _task_context(self) -> dict | None:
+        # An interruption preview describes the next turn. Its foreground goal
+        # will be paused before admission, unless a receipt needs review.
+        context = self.tasks.intent_context() if self.tasks else None
+        if context and context.get("status") == "running":
+            context["status"] = "review" if self.tasks.current.needs_review else "paused"
+        return context
+
+    def _snapshot(self, *, preview=False) -> Snapshot | None:
+        if self.tasks is not None:
+            return Snapshot.capture(self.tasks, 0, 0, self.state.clarification, preview=preview)
+        return None
 
     def _context(self) -> tuple:
         state = self.state
         return (
+            self._task_context(),
             state.memory,
             state.task_window,
             state.delegation,
@@ -219,16 +254,16 @@ class IntentCache:
             self.applications,
         )
 
-    def preview(self, text: str) -> Candidate:
+    def preview(self, text: str, joint: InterruptionQuery | None = None) -> Candidate:
         """Private to the hold until an interrupt transfers ownership to the new turn."""
         index, gate = identifier(), asyncio.Event()
         candidate = Candidate(
             text,
-            self.scheduler.speculate(self._predict(text, index, gate, delay=False)),
+            self.scheduler.speculate(self._predict(text, index, gate, delay=False, joint=joint)),
             self.desktop.frame,
             self._evidence(),
             time.monotonic(),
-            self._task_context(),
+            snapshot=self._snapshot(preview=True),
             hypothesis=index,
             committed=gate,
             context=deepcopy(self._context()),
@@ -241,7 +276,7 @@ class IntentCache:
         self._current = candidate
 
     def _current_view(self, candidate: Candidate) -> bool:
-        if candidate.task != self._task_context():
+        if candidate.snapshot and not candidate.snapshot.compatible(self._snapshot()):
             return False
         if candidate.context is not None and candidate.context != self._context():
             return False
@@ -262,6 +297,8 @@ class IntentCache:
             self.metric("prediction_merged", 1)
             return
         self.cancel()
+        if not self.can_preview():
+            return
         index, gate = identifier(), asyncio.Event()
         self._current = Candidate(
             text,
@@ -269,7 +306,7 @@ class IntentCache:
             self.desktop.frame,
             self._evidence(),
             time.monotonic(),
-            self._task_context(),
+            snapshot=self._snapshot(),
             hypothesis=index,
             committed=gate,
         )
@@ -334,7 +371,7 @@ class IntentCache:
                 self.metric("intent_invalidated", 1)
                 self.metric("prediction_late_change", candidate.hypothesis)
                 if prediction[0] == "stop" or (
-                    candidate.task == self._task_context()
+                    (not candidate.snapshot or candidate.snapshot.compatible(self._snapshot()))
                     and prediction[0] in {"ignore", "cancel", "clarify"}
                 ):
                     return prediction[0], None, None

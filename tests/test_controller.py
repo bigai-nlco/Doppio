@@ -149,13 +149,78 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.pending)
         self.assertTrue(self.session.active)
 
+    def test_template_and_omitted_runtime_use_selective_prefetch(self):
+        defaults = Config.model_validate(self.config.model_dump(exclude={"runtime"})).runtime
+        for runtime in (defaults, self.config.runtime):
+            self.assertEqual(runtime.speech_interruption, "selective")
+            self.assertTrue(runtime.interruption_prefetch)
+
     def hold_move(self):
-        self.config.runtime.speech_interruption = "selective"
         work = self.session.start(
             "work", self.session.desktop.dispatch({"op": "key", "key": "left"}, self.session.frame)
         )
         self.session.heard("start", "")
         return work
+
+    async def test_task_hold_resumes_once_and_keeps_receipt_with_original_goal(self):
+        task = self.session.tasks.begin("Draft the report", self.session.frame)
+        self.models.ask.return_value = {"interruption": "backchannel"}
+        work = self.hold_move()
+        await self.settle()
+        self.assertEqual(task.proposals, 0)
+        self.session.heard("final", "I'm listening")
+        await self.settle()
+        self.assertIs(self.session.tasks.current, task)
+        self.assertEqual(task.receipt, "pending")
+        self.assertEqual(task.proposals, 1)
+        self.send("receipt", id=self.actions()[0]["id"], result="ok")
+        await self.settle()
+        self.assertEqual(task.receipt, "acknowledged")
+        self.assertTrue(work.done())
+
+    async def test_task_pause_reuses_prediction_without_dispatching_old_input(self):
+        task = self.session.tasks.begin("Draft the report", self.session.frame)
+        self.session.intents.delay = 0
+
+        def classify(state, questions):
+            if "interruption" in questions:
+                return {"interruption": "interrupt"}
+            if "task_number" in questions:
+                return {"task_number": "implicit"}
+            self.assertEqual(state["interrupted_task"]["goal"], task.goal)
+            self.assertIn("pause_task", questions["intent"]["criteria"])
+            return {"intent": "pause_task"}
+
+        self.models.ask.side_effect = classify
+        work = self.hold_move()
+        self.session.heard("partial", "pause the report")
+        await self.settle()
+        self.assertEqual(task.status, "running")
+        self.session.heard("final", "pause the report")
+        await self.settle()
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertEqual(task.status, "paused")
+        self.assertEqual(self.models.ask.await_count, 3)
+        self.assertIn("task_number", self.models.ask.await_args.args[1])
+        self.models.metric.assert_any_call("intent_reused", 1)
+        self.assertFalse(self.actions())
+        self.assertEqual(len(self.session.tasks.records), 1)
+
+    async def test_manual_takeover_retires_held_task_and_its_pending_predictions(self):
+        task = self.session.tasks.begin("Compose message", self.session.frame)
+        self.session.intents.delay = 0
+        self.models.ask.return_value = {"interruption": "backchannel", "intent": "ignore"}
+        work = self.hold_move()
+        self.session.heard("partial", "okay")
+        await self.settle()
+        self.send("takeover", serial=1)
+        await self.settle()
+        self.assertTrue(work.cancelled())
+        self.assertEqual(task.status, "paused")
+        self.assertTrue(task.handoff)
+        self.assertFalse(self.actions())
+        self.assertIsNone(self.session.tasks.current)
 
     async def test_backchannel_resumes_once_only_after_final(self):
         self.models.ask.return_value = {"interruption": "backchannel"}
@@ -377,7 +442,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.models.ask.await_count, 2)
         self.assertFalse(self.actions())
 
-    async def test_ignored_preview_is_reinterpreted_against_the_interrupted_task(self):
+    async def test_preview_binds_the_predicted_pause_and_resolves_reference_only_at_commit(self):
         self.config.runtime.speech_interruption = "selective"
         self.config.runtime.interruption_prefetch = True
         self.session.intents.delay = 0
@@ -407,10 +472,13 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.session.heard("start", "")
         self.session.heard("partial", "Amounts are in euros")
         await self.settle()
-        self.assertEqual(contexts, [None])
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0]["status"], "paused")
+        self.assertFalse(any("task_number" in call.args[1] for call in self.models.ask.await_args_list))
         self.session.heard("final", "Amounts are in euros")
         await self.settle()
-        self.assertEqual(len(contexts), 2)
+        self.assertEqual(len(contexts), 1)
+        self.assertIn("task_number", self.models.ask.await_args.args[1])
         self.assertEqual(contexts[-1]["goal"], "Summarize the report")
         self.assertEqual(self.session.tasks.records[1].supplements, ["Amounts are in euros"])
         self.assertEqual(self.session.tasks.records[1].status, "finished")
@@ -695,7 +763,14 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.spans)
 
     async def test_speech_during_tts_corrects_same_mark_without_restarting_work(self):
-        self.models.ask.side_effect = [{"intent": "command"}, {"intent": "blue"}]
+        routes = iter(["command", "blue"])
+
+        def decide(state, questions):
+            if "interruption" in questions:
+                return {"interruption": "interrupt"}
+            return {"intent": next(routes)}
+
+        self.models.ask.side_effect = decide
         mark = {"text": "Oslo", "x": 0.6, "y": 0.3, "color": "red", "id": "city"}
         self.models.reason.return_value = Plan.model_validate(
             {"alternatives": [{"op": "overlay", "marks": [mark]}]}

@@ -601,7 +601,8 @@ async def plan_steps(
     table: DirectChoices | None = None,
     instruction: DirectChoices | None = None,
     resumed_task: dict | None = None,
-) -> None:
+    guide_form: str | None = None,
+) -> bool | None:
     initialized = bool(table and table.initialize)
     traversal = bool(
         table
@@ -786,7 +787,11 @@ async def plan_steps(
             }
             if resumed_task["from_previous_session"]:
                 allowed &= {"ask", "fail", "done", "overlay"}
+        if work.task and work.task.read_only:
+            allowed &= {"scroll", "ask", "done", "fail", "wait"}
         state = snapshot(work, text, source, frame, allowed)
+        if work.task and work.task.read_only:
+            state["read_only_document"] = True
         checklist_view = None
         if work.task and work.task.plan and work.task.plan.fragments and frame:
             checklist_view = Observation.capture(work.desktop, frame)
@@ -868,6 +873,11 @@ async def plan_steps(
             navigation_progress = ""
         if "revise" in allowed:
             state["revisable"] = revision_for(work, frame)
+        if intent == "guide":
+            allowed &= {"done", "overlay", "fail", "wait"}
+            if guide_form == "explain":
+                allowed.discard("overlay")
+            state.update(available_ops=sorted(allowed), guidance_only=True, guide_form=guide_form)
         if intent in {"reply_only", "screen_reply"}:
             if intent == "reply_only":
                 image = ""
@@ -998,10 +1008,21 @@ async def plan_steps(
                 )
             except InvalidPlan:
                 work.ui.check_current()
+                # A new managed task can also repair its very first malformed
+                # plan before any proposal. Never replay a prior external effect.
+                fresh_task = (
+                    not step
+                    and work.task is not None
+                    and not work.task.resumed
+                    and not work.task.proposals
+                    and not work.task.question
+                    and work.settings.control
+                    and not proactive
+                )
                 if (
                     corrected_format
                     or guide
-                    or not state.get("continuous")
+                    or not (state.get("continuous") or fresh_task)
                     or not image
                     or not frame
                     or not frame.same_view(work.desktop.frame)
@@ -1502,7 +1523,7 @@ async def plan_steps(
                         work.task.proof = "visual"
                 if work.task and action.op == "fail":
                     work.task.incomplete = True
-                return
+                return action.op == "done"
             case Captions():
                 if plan.more:
                     continue
@@ -1514,7 +1535,7 @@ async def plan_steps(
                 if work.task:
                     work.task.proof = "guidance"
                 if guide:
-                    return
+                    return True
             case Wait():
                 if goal.surface:
                     work.desktop.metric("goal_wait", 1)

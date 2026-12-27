@@ -130,6 +130,7 @@ enum ServiceEvent: String, CaseIterable {
         else { return nil }
       }
     case .invalidate:
+      if let aside = record["aside"], !Self.flag(aside) { return nil }
       if let serial = record["takeover"], !(serial is NSNull) {
         guard Self.counter(serial), (serial as? Int) != 0 else { return nil }
       }

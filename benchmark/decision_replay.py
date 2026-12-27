@@ -152,6 +152,7 @@ class FixedDecisions:
         goal = "gesture" if self.case == "gesture" else "outcome"
         answers = dict(
             intent="command",
+            composition="single",
             surface="resolve" if self.transition == "resolve" else "here",
             window="w0",
             visibility="inspect",

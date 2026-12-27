@@ -8,8 +8,32 @@ from dataclasses import dataclass
 from ..config import Decider
 from ..core.tracing import timed
 from ..domain.decisions import Rejected, Uncertain, winner
+from ..domain.tasks import TASK_INTENTS, TURN_INTENTS
 from .http import JsonProvider, read_json
 from .vision import decision_image
+
+
+def intent_group(key: str, choice: str) -> str | None:
+    if key == "interruption":
+        return "interruption"
+    if key == "composition":
+        return "structured"
+    if key != "intent":
+        return None
+    if choice in {"semantic", "queue_only", "separate_task", "unclear_task"}:
+        return "structured"
+    if choice in TASK_INTENTS or choice in {
+        "cancel",
+        "stop",
+        "mute_turn",
+        "mute_session",
+        "unmute_session",
+        "update_constraint",
+    }:
+        return "task"
+    if choice in TURN_INTENTS or choice in {"content", "ignore"}:
+        return "conversation"
+    return "command"
 
 
 class Abstained(Uncertain):
@@ -25,6 +49,7 @@ class Choices(JsonProvider[Decider]):
     threshold: float
     visual_timeout: float | None = None
     escalate_optional: bool = False
+    intent_thresholds: dict[str, float] | None = None
 
     @timed("decision")
     async def ask(self, state: dict, questions: dict, image: str = "", fmt="jpg") -> dict[str, str]:
@@ -63,7 +88,17 @@ class Choices(JsonProvider[Decider]):
                     and (any(k.startswith("table_") for k in questions) or state.get("foreground_form"))
                 ):
                     threshold = max(threshold, 0.90)
-                selected[key] = winner(answers.get(key), criteria, threshold)
+                answer = answers.get(key)
+                choice = winner(answer, criteria, threshold)
+                group = intent_group(key, choice)
+                if (
+                    group
+                    and self.intent_thresholds
+                    and answer["probabilities"][choice] < self.intent_thresholds.get(group, threshold)
+                ):
+                    self.metric("intent_threshold_review", 1)
+                    raise Uncertain("Intent requires review")
+                selected[key] = choice
             except Uncertain:
                 if key in {"table_field", "table_literal", "table_key", "surface"}:
                     self.metric(key.removeprefix("table_") + "_abstention", 1)
@@ -86,7 +121,7 @@ class Choices(JsonProvider[Decider]):
                 else:
                     if key == "pick":
                         self.metric("target_abstention", 1)
-                    elif key in {"intent", "launch", "matches", "clarify"}:
+                    elif key in {"intent", "interruption", "launch", "matches", "clarify"}:
                         self.metric(key + "_abstention", 1)
                     elif key in {"scope", "readback"} and "readback" in questions:
                         self.metric("insertion_" + key + "_abstention", 1)

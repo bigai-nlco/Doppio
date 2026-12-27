@@ -7,6 +7,14 @@ struct TaskRequests {
   private var instructions: [Int: String] = [:]
   private var resumed: (id: Int, turn: Int)?
 
+  mutating func advanceAside(from turn: Int, to next: Int) {
+    guard next > turn, next == turn + 1, resumed?.turn == turn else {
+      resumed = nil
+      return
+    }
+    resumed?.turn = next
+  }
+
   mutating func update(
     _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil
   ) {
@@ -75,6 +83,12 @@ struct TaskRequests {
   @Published private(set) var recentUtterances: [String] = []
   private var lastUtteranceTurn = 0
   private var request: (epoch: Int, turn: Int, text: String)?
+  private var submitted: (epoch: Int, turn: Int, text: String)?
+  private var aside = false
+  var committedText: String {
+    guard let request, request.epoch == epoch, request.turn == turn else { return "" }
+    return request.text
+  }
   @Published var draft = "" {
     didSet {
       if draft != oldValue && waitingForStart { startupInput = nil }
@@ -230,12 +244,7 @@ struct TaskRequests {
   // Wire revocation and capture callbacks independently of starting hardware
   // or the service. A stalled capture must be stoppable without provider I/O.
   func bindSession() {
-    gate.committedRequest = { [weak self] in
-      guard let self, let request = self.request, request.epoch == self.epoch,
-        request.turn == self.turn
-      else { return "" }
-      return request.text
-    }
+    gate.committedRequest = { [weak self] in self?.committedText ?? "" }
     gate.literalRequest = { [weak self] submitted in
       guard let self else { return "" }
       return self.taskRequests.resolve(submitted, turn: self.turn)
@@ -749,7 +758,7 @@ struct TaskRequests {
     audio.silence()
     hold = true
     chinese = Confirmation.chinese(draft)
-    request = (epoch, turn + 1, draft)
+    submitted = (epoch, turn + 1, draft)
     bridge.send(ClientMessage.say(epoch: epoch, text: draft))
     draft = ""
     reply = ""
@@ -789,6 +798,7 @@ struct TaskRequests {
       startupInput = nil
       return
     }
+    submitted = nil
     queuedDraft = nil
     cancelTargeting()
     performing = false
@@ -905,6 +915,8 @@ struct TaskRequests {
     taskRequests = TaskRequests()
     automaticReturn = false
     request = nil
+    submitted = nil
+    aside = false
     independentAudio = false
     paused = !stop
     performing = false
@@ -1074,8 +1086,18 @@ struct TaskRequests {
         guard msg["takeover"] as? Int == serial else { return }
         awaitingTakeover = nil
       }
+      // A progress question must never become the request used by the input gate.
+      aside = msg["aside"] as? Bool == true && msg["takeover"] == nil && version == turn + 1
+      if aside, request?.epoch == epoch, request?.turn == turn {
+        taskRequests.advanceAside(from: turn, to: version)
+        request?.turn = version
+      } else if aside {
+        request = nil
+      } else {
+        request = submitted?.turn == version && msg["takeover"] == nil ? submitted : nil
+      }
+      submitted = nil
       turn = version
-      if request?.turn != turn { request = nil }
       cancelTargeting()
       approvedAt = nil
       committedAt = nil
@@ -1131,7 +1153,7 @@ struct TaskRequests {
       committedAt = uptime
       if let text = msg["text"] as? String {
         chinese = Confirmation.chinese(text)
-        request = (epoch, turn, text)
+        if !aside { request = (epoch, turn, text) }
         rememberUtterance(text)
       }
     case .confirmationText:

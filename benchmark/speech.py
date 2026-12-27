@@ -22,12 +22,11 @@ async def stimulus(models, sentence, asr_only):
     yield await asyncio.to_thread(fixture, "utterance")
 
 
-async def probe(models, asr_only=False):
+async def transcribe(models, sentence, *, asr_only=False, forward=None):
     cfg = models.config
     queue = asyncio.Queue(maxsize=50)
     ready = asyncio.Event()
     final = asyncio.Future()
-    sentence = SENTENCE
     start = time.monotonic()
     timing = {}
 
@@ -40,6 +39,8 @@ async def probe(models, asr_only=False):
 
     def heard(kind, text):
         record(kind + "_ms")
+        if forward and not final.done():
+            forward(kind, text)
         if kind == "ready":
             ready.set()
         if kind == "final" and text and not final.done():
@@ -68,6 +69,12 @@ async def probe(models, asr_only=False):
             await asyncio.sleep(0.02)
         text = await final
         reader.cancel()
+    return text, timing
+
+
+async def probe(models, asr_only=False):
+    sentence = SENTENCE
+    text, timing = await transcribe(models, sentence, asr_only=asr_only)
     answer = await models.ask(
         {"reference": sentence, "transcript": text},
         {

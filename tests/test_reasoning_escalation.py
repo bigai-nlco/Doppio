@@ -19,6 +19,7 @@ from doppio.domain.decisions import (
     question,
 )
 from doppio.domain.events import WindowEntry
+from doppio.providers import prompts
 from doppio.providers.choices import Abstained, Choices
 from doppio.providers.desktop import DesktopModels
 from doppio.providers.http import check_model_response
@@ -51,6 +52,87 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
                 await Responses.outline(api, {}, "image")
         api._json.return_value = "{}"
         self.assertIsNone((await Responses.outline(api, {}, "image")).subgoals)
+
+    async def test_pending_text_route_repairs_an_empty_vote_once(self):
+        api = AsyncMock()
+        api._json.side_effect = ["{}", '{"intent":"command"}']
+        routing = {"intent": question("Route?", {"command": "Request", "reply": "Chat"})}
+        votes = await Responses.resolve(api, {"pending_question": True}, routing, "", "jpg")
+        self.assertEqual(votes, {"intent": "command"})
+        self.assertEqual(api._json.await_count, 2)
+        api._json.side_effect = ["invalid", "invalid"]
+        with self.assertRaises(Rejected):
+            await Responses.resolve(api, {"pending_question": True}, routing, "", "jpg")
+        self.assertEqual(api._json.await_count, 4)
+
+    async def test_format_repair_excludes_safety_visual_and_partial_votes(self):
+        route = {
+            "intent": question("Route?", {"command": "Request", "reply": "Chat"}),
+            "composition": question("Parts?", {"single": "One", "multiple": "Many"}),
+        }
+        for questions, image, result in (
+            (self.questions, "", {"check_a0": "deny"}),
+            (self.questions, "", {}),
+            (route, "image", {}),
+            (route, "", {"intent": "reply"}),
+        ):
+            api = AsyncMock()
+            api._json.return_value = json.dumps(result)
+            self.assertEqual(
+                await Responses.resolve(api, {"pending_question": True}, questions, image, "jpg"), result
+            )
+            api._json.assert_awaited_once()
+
+    async def test_new_goal_guidance_is_limited_to_an_empty_uncontested_session(self):
+        api = AsyncMock()
+        base = {"utterance": "Private content", "tasks": []}
+        await Responses.interpret_turn(api, base)
+        prompt, payload, image, _, effort = api._json.await_args.args
+        self.assertNotIn(base["utterance"], prompt)
+        self.assertEqual(json.loads(payload), base)
+        self.assertEqual((image, effort), ("", "none"))
+        self.assertTrue(prompt.startswith(prompts.INTENT_TURN))
+        new_goal = prompt.removeprefix(prompts.INTENT_TURN)
+        self.assertTrue(new_goal.strip())
+        for state in ({"tasks": [{"id": 1}]}, {"question": "Which?"}, {"dictating": True}):
+            await Responses.interpret_turn(api, base | state)
+            other = api._json.await_args.args[0]
+            self.assertNotIn(new_goal, other)
+            if "tasks" in state:
+                self.assertTrue(other.startswith(prompts.INTENT_TURN))
+                revision = other.removeprefix(prompts.INTENT_TURN)
+                self.assertIn("revise_task", revision)
+                self.assertNotIn(revision, prompt)
+            else:
+                self.assertEqual(other, prompts.INTENT_TURN)
+
+    async def test_uncertain_text_can_go_straight_to_structured_interpretation(self):
+        menu = {
+            "intent": question(
+                "Task?", {"command": "Start", "semantic": "Interpret", "queue_only": "Defer"}
+            ),
+            "composition": question("Shape?", {"single": "Single", "queue_many": "Queue several"}),
+        }
+        for accepted, route in (
+            ({}, "semantic"),
+            ({"composition": "queue_many"}, "semantic"),
+            ({"intent": "queue_only"}, "queue_only"),
+        ):
+            self.gateway._decision.ask.side_effect = Abstained(accepted)
+            self.assertEqual(await self.gateway.ask({}, menu), accepted | dict(intent=route))
+        self.gateway._reasoning.resolve.assert_not_awaited()
+        # A pending hold or question still needs its own constrained decision.
+        joint = menu | {"interruption": question("Effect?", {"interrupt": "Stop", "progress": "Status"})}
+        self.gateway._decision.ask.side_effect = Abstained({})
+        self.gateway._reasoning.resolve.return_value = dict(
+            intent="command", composition="single", interruption="interrupt"
+        )
+        self.assertEqual((await self.gateway.ask({}, joint))["interruption"], "interrupt")
+        self.gateway._reasoning.resolve.return_value = dict(intent="command", composition="single")
+        self.assertEqual(
+            (await self.gateway.ask({"pending_question": "Which?"}, menu))["intent"], "command"
+        )
+        self.assertEqual(self.gateway._reasoning.resolve.await_count, 2)
 
     async def test_interruption_abstention_requires_valid_review(self):
         menu = {
@@ -538,6 +620,80 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.gateway.ask(watch, questions, "frame"), {"w0": "no"})
         self.gateway._decision.ask.assert_not_awaited()
         self.gateway._reasoning.resolve.assert_awaited_once_with(watch, questions, "frame", "jpg")
+
+    async def test_joint_aside_needs_no_review_of_unconsumed_intent(self):
+        self.gateway._decision.ask.side_effect = Abstained({"interruption": "progress"})
+        questions = {
+            "intent": question("Intent?", {"command": "Action", "cancel": "Cancel"}),
+            "interruption": question("Interrupt?", {"progress": "Progress", "interrupt": "Replace"}),
+            "composition": question("Scope?", {"single": "One", "compound": "More"}),
+        }
+        result = await self.gateway.ask({}, questions)
+        self.assertEqual(result, {"interruption": "progress"})
+        self.gateway._reasoning.resolve.assert_not_awaited()
+
+    async def test_joint_terminal_route_keeps_missing_hold_and_composition_reviews(self):
+        self.gateway._decision.ask.side_effect = Abstained({"intent": "cancel"})
+        self.gateway._reasoning.resolve.return_value = {
+            "interruption": "interrupt",
+            "composition": "single",
+        }
+        questions = {
+            "intent": question("Intent?", {"command": "Action", "cancel": "Cancel"}),
+            "interruption": question("Interrupt?", {"progress": "Progress", "interrupt": "Replace"}),
+            "composition": question("Scope?", {"single": "One", "compound": "More"}),
+            "routing": question("Route?", {"launch": "Open", "general": "Other"}),
+        }
+        result = await self.gateway.ask({}, questions)
+        self.assertEqual(
+            result, {"interruption": "interrupt", "composition": "single", "intent": "cancel"}
+        )
+        self.assertEqual(
+            set(self.gateway._reasoning.resolve.await_args.args[1]), {"composition", "interruption"}
+        )
+
+    async def test_threshold_override_only_escalates_its_group_and_never_lowers_floor(self):
+        from doppio.config import Runtime
+
+        with self.assertRaises(ValueError):
+            Runtime(intent_thresholds={"task": 0.7})
+        runtime = Runtime(intent_thresholds={"task": 0.93})
+
+        @asynccontextmanager
+        async def response(*args, **kwargs):
+            yield None
+
+        self.gateway._decision = Choices(
+            Mock(),
+            config().decision,
+            8,
+            self.gateway.metric,
+            runtime.min_probability,
+            escalate_optional=True,
+            intent_thresholds=runtime.intent_thresholds,
+        )
+        self.gateway._reasoning.resolve.return_value = {"intent": "command"}
+        menu = {
+            "intent": question("Intent?", {"command": "Act", "cancel": "Cancel"}),
+            "interruption": question("Interrupt?", {"interrupt": "Replace", "progress": "Progress"}),
+        }
+        with (
+            patch.object(Choices, "post", response),
+            patch("doppio.providers.choices.read_json", new_callable=AsyncMock) as read,
+        ):
+            read.return_value = {
+                "answers": {
+                    "intent": {"choice": "cancel", "probabilities": {"cancel": 0.9, "command": 0.1}},
+                    "interruption": {
+                        "choice": "interrupt",
+                        "probabilities": {"interrupt": 0.9, "progress": 0.1},
+                    },
+                }
+            }
+            result = await self.gateway.ask({}, menu)
+        self.assertEqual(result, {"interruption": "interrupt", "intent": "command"})
+        self.assertEqual(set(self.gateway._reasoning.resolve.await_args.args[1]), {"intent"})
+        self.gateway.metric.assert_any_call("intent_threshold_review", 1)
 
     async def test_desktop_watch_reaches_visual_reasoner_with_text_only_decisions(self):
         self.gateway.config.decision.images = False

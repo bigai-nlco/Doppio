@@ -797,7 +797,13 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.session.heard("start", "")
         self.policy.reason.side_effect = None
         self.policy.reason.return_value = plan()
-        self.policy.ask.side_effect = [{"intent": "supplement_task"}, {"task_number": "implicit"}]
+        self.policy.ask.side_effect = lambda state, questions: (
+            {"interruption": "interrupt"}
+            if "interruption" in questions
+            else {"task_number": "implicit"}
+            if "task_number" in questions
+            else {"intent": "supplement_task"}
+        )
         self.send("frame", app="a", window="scope", seq=2, image="updated")
         self.session.heard("final", "Figures are in euros")
         await self.settle()
@@ -1005,6 +1011,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Inspect totals", str(self.policy.metric.call_args_list))
 
     async def test_auto_return_after_background_speech_never_plans_the_ignored_words(self):
+        self.session.cfg.runtime.speech_interruption = "immediate"
         started = asyncio.Event()
 
         async def hold(*args, **kwargs):
@@ -1544,6 +1551,27 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.session.tasks.current)
         self.assertFalse(self.output("action"))
 
+    async def test_clarification_does_not_replace_the_original_goal_on_resume(self):
+        self.session.task_updates = True
+        self.policy.reason.side_effect = [
+            Plan(alternatives=[{"op": "ask"}], say="Which page?"),
+            Plan(alternatives=[{"op": "ask"}], say="Which column?"),
+        ]
+        for text in ("Underline Heading", "First", "/pause", "/resume 1"):
+            self.send("say", text=text)
+            await self.settle()
+        self.policy.reason.side_effect = None
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "done"}], say="Reviewed")
+        self.send("say", text="Left")
+        await self.settle()
+        task = self.session.tasks.records[1]
+        self.assertEqual(task.revision, "")
+        self.assertEqual(task.supplements, ["First", "Left"])
+        state = self.policy.reason.await_args.args[0]
+        self.assertEqual(state["resumed_task"]["goal"], "Underline Heading")
+        self.assertEqual(state["resumed_task"]["details"], ["First", "Left"])
+        self.assertFalse(self.output("action"))
+
     async def test_resume_revision_cannot_turn_a_how_to_question_into_input(self):
         item = self.session.tasks.begin("Update the report", self.session.frame)
         self.send("say", text="/revise How do I update the report?")
@@ -1945,6 +1973,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.output("action"))
 
     async def test_task_spoken_revision_and_cancellation_target_only_interrupted_work(self):
+        self.session.cfg.runtime.speech_interruption = "immediate"
         started = asyncio.Event()
 
         async def hold(*args, **kwargs):

@@ -50,6 +50,7 @@ class Models:
                 self._record,
                 cfg.runtime.min_probability,
                 visual_timeout=cfg.runtime.visual_decision_timeout_s,
+                intent_thresholds=cfg.runtime.intent_thresholds,
             )
             self._stack = lifetime.pop_all()
         return self
@@ -77,6 +78,9 @@ class Models:
         effort: str | None = None,
     ) -> Plan:
         return await self._reasoning.reason(state, image, mode=mode, fmt=fmt, effort=effort)
+
+    async def interpret_turn(self, state: dict) -> str:
+        return await self._reasoning.interpret_turn(state)
 
     async def read_insertion(self, comparison: str) -> str | None:
         return await self._reasoning.read_insertion(comparison)

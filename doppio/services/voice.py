@@ -84,6 +84,7 @@ class VoiceInput:
             self.listening = True
             self.emit("listening")
         elif event == "start":
+            self.intents.speculations = 0
             self.started = time.monotonic()
             self.ignored = False
             self.busy = True
@@ -103,6 +104,8 @@ class VoiceInput:
                 self.preview(text.strip() if len(text) <= 5000 else "")
             elif text.strip() and len(text) <= 5000:
                 self.intents.prepare(text.strip())
+            else:
+                self.intents.cancel()
         elif event == "final":
             self.busy = False
             self.emit("partial", text="")

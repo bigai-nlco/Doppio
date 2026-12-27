@@ -21,7 +21,7 @@ The reference takes precedence over a named speaker. Doppio sends its contents a
 
 ## Timing and audio format
 
-The [batch client](../doppio/batch.py) expects a complete 24 kHz mono PCM16 WAV. It checks the format, trims excessive leading quiet and prefetches the next phrase during playback. A partial transfer or transient server failure can trigger a single retry of an unplayed phrase. The deadline is shared across attempts. An interruption cancels synthesis and invalidates queued speech.
+The [batch client](../doppio/batch.py) expects a complete 24 kHz mono PCM16 WAV. It checks the format, trims excessive leading quiet and prefetches the next phrase during playback. A partial transfer or transient server failure can trigger a single retry of an unplayed phrase. The deadline is shared across attempts. By default [selective interruption](turns.md#selective-interruption) holds new audio during the decision. A replacement request cancels synthesis and invalidates queued speech.
 
 Use `make probe` to check the four configured endpoints. Use `make speech` for a TTS-to-ASR loopback with FFmpeg installed. Both can incur charges. Neither opens the microphone. The [device checks](hardware.md) help distinguish a server issue from a hardware route issue.
 
