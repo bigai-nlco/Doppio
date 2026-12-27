@@ -48,6 +48,7 @@ from ..domain.decisions import (
     UnverifiedPointer,
     UnverifiedReaction,
     ViewNotPosted,
+    question,
 )
 from ..domain.tasks import surface as task_surface
 from .attention import attend
@@ -60,7 +61,7 @@ from .workflows.captions import acknowledge_edit, apply_change
 from .workflows.checklist import check_plan, may_propose_subgoals, review_checklist
 from .workflows.context import Work
 from .workflows.delegation import anchors, current_board, delegate, manual_move
-from .workflows.direct_edits import direct_edit, remember_insertion, revision_for
+from .workflows.direct_edits import direct_edit, exact_edit_receipt, remember_insertion, revision_for
 from .workflows.editing import (
     SelectionView,
     editor_review_frame,
@@ -432,9 +433,13 @@ async def _execute(
     elif intent not in {"command", "navigate", "clarify", "launch"}:
         if work.state.caption is not None and not work.state.marks:
             await acknowledge_edit(work, text, source, intent)
+            if work.task:
+                work.task.proof = "guidance"
             return
         if len(work.state.marks) == 1 and work.state.caption is None:
             work.ui.overlay(edit_mark(intent, next(iter(work.state.marks.values()))))
+            if work.task:
+                work.task.proof = "guidance"
             return
     if source != "proactive":
         work.state.delegation = ""
@@ -576,8 +581,6 @@ async def _execute(
     if intent == "launch" and not guide and source in {"typed", "speech"}:
         try:
             if await launch_only(work, text):
-                if work.task:
-                    work.task.proof = "gesture"
                 return
         except Uncertain:
             # The fast path has no accepted target. The committed command can
@@ -596,6 +599,50 @@ async def _execute(
         intent=intent,
         table=direct if direct and direct.table else None,
         instruction=direct if intent == "command" else None,
+    )
+
+
+async def _confirm_text(work: Work, frame: Frame, operation: str) -> None:
+    task = work.task
+    if not task:
+        return
+    if task.checklist or task.plan:
+        # Readback verifies the local edit. The checklist still needs post-input evidence.
+        after = await work.desktop.settle(frame, require_change=False)
+        work.ui.check_current()
+        if not frame.same_surface(after) or after.surface_seq > frame.seq:
+            raise MissingTarget("The editor changed during verification.")
+    task.confirm_text(operation)
+    task.proof = "readback"
+
+
+async def retained_literal(work: Work, literal: str, frame: Frame) -> bool:
+    """An older verbatim target needs independent confirmation that it still applies."""
+    task = work.task
+    if not task or task.bookmark or not task.resumed:
+        return False
+    spec = task.spec
+    revisions = [v for k, v in spec.changes if k == "revision"]
+    if not revisions or not any(literal in source for source in (spec.original, *revisions[:-1])):
+        return False
+    votes = await work.models.ask(
+        {"original": spec.original, "revisions": revisions, "literal": literal},
+        {
+            "literal_scope": question(
+                "Apply the user's revisions in order. Is the exact literal still explicitly "
+                "requested as a text selection or formatting target? A style-only change "
+                "preserves the target. Reject replaced, negated, incidental or ambiguous text.",
+                {"active": "Still a requested target", "reject": "Superseded or uncertain"},
+            )
+        },
+    )
+    work.ui.check_current()
+    return (
+        votes.get("literal_scope") == "active"
+        and task.spec == spec
+        and (current := work.desktop.frame) is not None
+        and current.surface_seq <= frame.seq
+        and frame.same_view(current)
     )
 
 
@@ -641,7 +688,7 @@ async def plan_steps(
     selected_view: SelectionView | None = None
     answered = work.state.clarification if source in {"typed", "speech"} else None
     # The planner also sees generated labels, prior goals and supplemental facts.
-    # Only the effective instruction can supply a literal or authorize navigation follow-up.
+    # Navigation uses only the latest instruction. Earlier literals need separate review.
     effective_request = (resumed_task["revision"] or resumed_task["goal"]) if resumed_task else text
 
     async def recover(before: Frame | None, reason: str = "") -> bool:
@@ -1389,7 +1436,10 @@ async def plan_steps(
             if not frame or not frame.same_surface(work.desktop.frame):
                 raise MissingTarget("The editor changed before review completed.")
             if isinstance(action, SelectText):
-                if action.text not in effective_request or (action.then and step + 1 >= work.max_steps):
+                if (action.then and step + 1 >= work.max_steps) or (
+                    action.text not in effective_request
+                    and not (resumed_task and await retained_literal(work, action.text, frame))
+                ):
                     raise MissingTarget("Exact text requires a verifiable request.")
                 plan.more = action.then is not None
             elif not selected or selected.then != action or not selected_view:
@@ -1757,8 +1807,7 @@ async def plan_steps(
                     # a nested effect as part of the completed operation.
                     record["action"] = data | {"then": None}
                     if not action.then:
-                        if work.task:
-                            work.task.proof = "readback"
+                        await _confirm_text(work, frame, action.op)
                         work.desktop.metric("goal_native_readback", 1)
                         return
                     selected = action.model_copy(deep=True)
@@ -1766,6 +1815,8 @@ async def plan_steps(
                     work.ui.check_current()
                     if not frame.same_surface(after):
                         raise MissingTarget("The editor changed.")
+                    if work.task:
+                        work.task.confirm_text(action.op)
                     selected_view = SelectionView(
                         after, range_editor(state.get("controls", ())), edit_binding
                     )
@@ -1775,8 +1826,18 @@ async def plan_steps(
                         raise UnverifiedReaction("Check the formatting before continuing.")
                     work.desktop.metric("goal_native_readback", 1)
                     work.desktop.metric("goal_done", 1)
-                    if work.task:
-                        work.task.proof = "readback"
+                    await _confirm_text(work, frame, action.op)
+                    return
+                if (
+                    work.task
+                    and quick is plan
+                    and not plan.more
+                    and not (work.task.checklist or work.task.plan)
+                    and isinstance(action, (Fill, Insert, Revise))
+                    and exact_edit_receipt(action, info)
+                ):
+                    work.task.proof = "readback"
+                    work.desktop.metric("goal_native_readback", 1)
                     return
                 if action.op in {"send", "send_visible"}:
                     return

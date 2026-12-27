@@ -21,6 +21,15 @@ _END = re.compile(r"[，,。！？!?；;]|\s+(?:in|into|on|to|under|as|at|and|pl
 _VERIFIED = "Verified inserted range. Nothing submitted."
 
 
+def exact_edit_receipt(action: Fill | Insert | Revise, info: str) -> bool:
+    """Accept only the native writer's full readback for the dispatched field operation."""
+    if isinstance(action, Fill):
+        return len(action.fields) == 1 and info == "Verified filled text. Nothing submitted."
+    if isinstance(action, Insert):
+        return info in {_VERIFIED, "Verified inserted text. Nothing submitted."}
+    return isinstance(action, Revise) and info == "Verified revised range. Nothing submitted."
+
+
 def literals(request: str, labels: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Bound the choice set. Never translate, invent punctuation or join excerpts."""
     if not 1 <= len(request) <= 500 or any(

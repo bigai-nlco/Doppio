@@ -152,7 +152,7 @@ class SessionController:
         """The session's task book, also used for read-only intent context."""
         return self.task_manager.book
 
-    def _publish_tasks(self, *, revised: int | None = None) -> None:
+    def _publish_tasks(self, *, revised: int | None = None, resumed: int | None = None) -> None:
         if self.task_updates and self.active:
             snapshot = self.task_manager.snapshot()
             self.emit(
@@ -160,6 +160,7 @@ class SessionController:
                 automatic=snapshot["automatic"],
                 items=snapshot["items"],
                 **({"revised": revised} if revised is not None else {}),
+                **({"resumed": resumed} if resumed is not None else {}),
             )
 
     def emit(self, event: str, **fields) -> None:
@@ -167,6 +168,18 @@ class SessionController:
             self.task_manager.record_proposal(
                 fields["id"], fields["action"], bool(fields.get("approval"))
             )
+            action = fields["action"]
+            task = self.tasks.current
+            if (
+                self.task_updates
+                and task
+                and task.resumed
+                and not task.bookmark
+                and action["op"] == "select_text"
+                and task.revision
+                and action["text"] not in task.revision
+            ):
+                fields["literal_task"] = task.id
         if event == "pcm" and self.confirmation:
             fields["confirmation"] = self.confirmation.id
         if event in {"listening", "question", "reply"}:
@@ -711,8 +724,12 @@ class SessionController:
                 self.task_manager.fail(work, self.epoch, error)
             raise
 
-    async def _continue(self, plan: Continuation, source: str) -> None:
-        self._publish_tasks()
+    async def _continue(self, plan: Continuation, source: str, *, explicit_resume: bool = False) -> None:
+        self._publish_tasks(
+            resumed=plan.task.id
+            if (explicit_resume or plan.automatic) and not plan.task.bookmark
+            else None
+        )
         await plan_steps(
             replace(self._work(), task=plan.task),
             plan.text,
@@ -729,7 +746,8 @@ class SessionController:
         if local:
             intent, route, direct = local[0], None, None
         else:
-            intent, route, direct = await self.intents.resolve_turn(text, source)
+            with self.task_manager.resolving(work, request, origin):
+                intent, route, direct = await self.intents.resolve_turn(text, source)
             self.check_current()
         if (
             awaiting_controls
@@ -745,7 +763,8 @@ class SessionController:
             # A cold scan finished during routing. Reconsider an unresolved
             # window once with the new evidence. Never redirect a bound turn.
             self.record("routing_refreshed", 1)
-            intent, route, direct = await self.intents.resolve_turn(text, source)
+            with self.task_manager.resolving(work, request, origin):
+                intent, route, direct = await self.intents.resolve_turn(text, source)
             self.check_current()
             if not origin.same_surface(self.frame):
                 raise Rejected("Window changed while identifying the task.")
@@ -765,7 +784,9 @@ class SessionController:
             raise Rejected("Window changed before the move. No key was sent.")
         decision = await self.task_manager.admit(work, self.epoch, request, intent)
         if isinstance(decision, Continuation):
-            await self._continue(decision, source)
+            await self._continue(
+                decision, source, explicit_resume=intent in {"resume_task", "handback_task"}
+            )
         elif isinstance(decision, Start):
             if decision.intent in {"reply_only", "screen_reply"}:
                 # An aside must not answer a pending question or inherit a desktop shortcut.

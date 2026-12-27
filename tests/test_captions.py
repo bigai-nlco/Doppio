@@ -74,6 +74,27 @@ class Presentation(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         return [m for m in self.messages if m["turn"] == self.session.turn]
 
+    async def test_repeated_local_caption_edits_do_not_fill_the_task_book(self):
+        self.session.state.caption_reply("Title", Captions(op="captions", enabled=True, silent=True))
+        self.model.reason.return_value = answer("Updated")
+        for i in range(17):
+            intent = "larger" if i % 2 == 0 else "smaller"
+            self.model.ask.return_value = {"intent": intent}
+            events = await self.speak(intent)
+            self.assertTrue(any(event["event"] == "overlay" for event in events))
+        self.assertTrue(all(t.status == "finished" for t in self.session.tasks.records.values()))
+        self.assertEqual(self.model.reason.await_count, 17)
+
+    async def test_local_annotation_edit_finishes_with_guidance_only(self):
+        self.session.accept(dict(event="frame", epoch=1, seq=1, window="a", app="editor", image="img"))
+        self.session.overlay(Overlay(op="overlay", marks=[Mark(id="a", x=0.1, y=0.2, shape="ring")]))
+        self.model.ask.return_value = {"intent": "yellow"}
+        events = await self.speak("Make it yellow")
+        self.assertEqual(self.session.state.marks["a"]["color"], "yellow")
+        self.assertFalse(any(event["event"] == "action" for event in events))
+        (task,) = self.session.tasks.records.values()
+        self.assertEqual((task.status, task.completion), ("finished", "guidance"))
+
     async def test_text_only_is_applied_before_tts_and_retained_during_edits(self):
         self.model.ask.side_effect = [
             {"intent": intent}

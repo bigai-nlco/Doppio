@@ -96,6 +96,34 @@ class ProtocolContract(unittest.TestCase):
             ["Observation.required", "Observation.captured_at_ns", "Receipt.id", "service.pcm_end"],
         )
 
+    def test_only_selections_can_reference_prior_task_text(self):
+        message = CASES["retained_literal"]
+        adapter = ADAPTERS["service"]
+        adapter.validate_python(message)
+        for change in (
+            {"literal_task": False},
+            {"literal_task": 0},
+            {"action": {"op": "key", "key": "a", "modifiers": []}},
+        ):
+            with self.assertRaises(ValueError):
+                adapter.validate_python(message | change)
+
+    def test_resume_identifies_one_running_task(self):
+        message = CASES["resumed_task"]
+        adapter = ADAPTERS["service"]
+        adapter.validate_python(message)
+        (row,) = message["items"]
+        for change in (
+            {"resumed": False},
+            {"resumed": 2},
+            {"revised": 1},
+            {"items": [row | {"status": "paused"}]},
+            {"items": [row | {"bookmark": "a" * 32}]},
+            {"items": [row, row | {"id": 2}]},
+        ):
+            with self.assertRaises(ValidationError):
+                adapter.validate_python(message | change)
+
     def test_revision_identifies_a_live_task_without_echoing_the_request(self):
         message = CASES["revised_task"]
         adapter = ADAPTERS["service"]

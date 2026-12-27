@@ -142,11 +142,23 @@ enum ServiceEvent: String, CaseIterable {
           rows.contains(where: { $0.id == id && $0.liveRequest })
         else { return nil }
       }
+      if let resumed = record["resumed"], !(resumed is NSNull) {
+        guard Self.counter(resumed), let id = resumed as? Int,
+          record["revised"] == nil || record["revised"] is NSNull,
+          rows.filter({ $0.status == .running }).count == 1,
+          rows.contains(where: { $0.id == id && $0.liveRequest && $0.status == .running })
+        else { return nil }
+      }
     case .frameAck:
       guard Self.counter(record["seq"]) else { return nil }
     case .action, .targetWindow:
       guard Self.counter(record["seq"]), record["window"] is String, record["id"] is String
       else { return nil }
+      if let task = record["literal_task"], !(task is NSNull) {
+        guard self == .action, Self.counter(task), task as? Int != 0,
+          let action = record["action"] as? Message, action["op"] as? String == "select_text"
+        else { return nil }
+      }
       if self == .targetWindow {
         guard Self.flag(record["present"]) else { return nil }
       } else if let routine = record["routine"], !Self.flag(routine) {
