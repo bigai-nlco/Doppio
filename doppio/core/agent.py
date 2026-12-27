@@ -423,9 +423,13 @@ async def _execute(
     elif intent not in {"command", "navigate", "clarify", "launch"}:
         if work.state.caption is not None and not work.state.marks:
             await acknowledge_edit(work, text, source, intent)
+            if work.task:
+                work.task.proof = "guidance"
             return
         if len(work.state.marks) == 1 and work.state.caption is None:
             work.ui.overlay(edit_mark(intent, next(iter(work.state.marks.values()))))
+            if work.task:
+                work.task.proof = "guidance"
             return
     if source != "proactive":
         work.state.delegation = ""

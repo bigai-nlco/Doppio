@@ -6,12 +6,15 @@ import SwiftUI
 struct TaskRequests {
   private var instructions: [Int: String] = [:]
   private var queued: Set<Int> = []
-  private var queueTurn: Int?
+  private var pausedAdmissionTurn: Int?
+  private var routing: (turn: Int, text: String)?
   private var resumed: (id: Int, turn: Int, viaNext: Bool)?
 
   mutating func update(
     _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil
   ) {
+    let previousRouting = routing
+    routing = nil
     let live = rows.filter(\.liveRequest)
     instructions = instructions.filter { id, _ in live.contains { $0.id == id } }
     let pending = queued
@@ -40,18 +43,29 @@ struct TaskRequests {
     let command = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
       .split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
     let running = live.filter { $0.status == .running }
-    if command.first == "/queue" {
+    let added = rows.filter { row in !previous.contains { $0.id == row.id } }
+    // Invalidation publishes a snapshot before routing admits the typed request.
+    // Only the immediately following pause or insertion can create it already paused.
+    if running.isEmpty, added.isEmpty, let first = command.first, !first.hasPrefix("/") {
+      routing = (turn, submitted)
+    }
+    let preserving =
+      (command.first == "/pause" && command.count == 1)
+      || (command.first == "/new" && command.count == 2)
+    if command.first == "/queue" || (preserving && previousRouting != nil && running.isEmpty) {
       resumed = nil
-      // The first snapshot after invalidation can still contain only the old rows.
-      let added = rows.filter { row in !previous.contains { $0.id == row.id } }
-      guard !added.isEmpty, queueTurn != turn else { return }
-      queueTurn = turn
-      guard command.count == 2, running.isEmpty, added.count == 1, let row = added.first,
+      guard !added.isEmpty, pausedAdmissionTurn != turn else { return }
+      pausedAdmissionTurn = turn
+      guard running.isEmpty, added.count == 1, let row = added.first,
         row.liveRequest, row.status == .paused, row.resumable, row.parent == nil,
         !row.handoff, row.steps == 0, row.proposals == 0, row.receipt == .none, row.progress.isEmpty
       else { return }
-      queued.insert(row.id)
-      instructions[row.id] = String(command[1])
+      if command.first == "/queue", command.count == 2 {
+        queued.insert(row.id)
+        instructions[row.id] = String(command[1])
+      } else if preserving, let previousRouting, previousRouting.turn == turn - 1 {
+        instructions[row.id] = previousRouting.text
+      }
       return
     }
     guard running.count == 1, let row = running.first else {

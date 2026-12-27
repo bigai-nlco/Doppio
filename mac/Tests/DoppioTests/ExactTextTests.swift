@@ -262,6 +262,44 @@ final class ExactTextTests: XCTestCase {
       parent: nil, bookmark: nil, handoff: false, resumable: status == .paused, progress: [])
   }
 
+  func testPauseOrInsertionDuringRoutingRetainsOnlyTheOriginalInstruction() throws {
+    let original = String(repeating: "Details ", count: 12) + "Underline Orbit"
+    let paused = [row(1, .paused)]
+    let active = [row(1, .running)]
+    for command in ["/pause", "/new Underline Sun"] {
+      var requests = TaskRequests()
+      requests.update([], previous: [], turn: 1, submitted: original)
+      requests.update(paused, previous: [], turn: 2, submitted: command)
+      if command.hasPrefix("/new") {
+        let child = [row(2, .running)] + paused
+        requests.update(child, previous: paused, turn: 2, submitted: command)
+        let both = [row(2, .paused)] + paused
+        requests.update(both, previous: child, turn: 3, submitted: "/pause")
+        requests.update(child, previous: both, turn: 4, submitted: "/resume 2")
+        XCTAssertEqual(requests.resolve("/resume 2", turn: 4), "Underline Sun")
+      }
+      requests.update(paused, previous: paused, turn: 5, submitted: nil)
+      requests.update(active, previous: paused, turn: 6, submitted: "/resume 1")
+      let bound = requests.resolve("/resume 1", turn: 6)
+      XCTAssertEqual(bound, original)
+      let data: Message = ["op": "select_text", "text": "Orbit", "then": styleData]
+      XCTAssertEqual(try ExactText.literal(data, request: bound), "Orbit")
+    }
+  }
+
+  func testPendingInstructionExpiresOnIdleSkippedTurnOrAmbiguousAdmission() {
+    let paused = [row(1, .paused)]
+    let cases = [(2, true, paused), (3, false, paused), (2, false, paused + [row(2, .paused)])]
+    for (turn, idle, rows) in cases {
+      var requests = TaskRequests()
+      requests.update([], previous: [], turn: 1, submitted: "Underline Orbit")
+      if idle { requests.update([], previous: [], turn: 1, submitted: nil) }
+      requests.update(rows, previous: [], turn: turn, submitted: "/pause")
+      requests.update([row(1, .running)], previous: rows, turn: 4, submitted: "/resume 1")
+      XCTAssertEqual(requests.resolve("/resume 1", turn: 4), "")
+    }
+  }
+
   func testQueueBindsTheSelectedTaskAcrossIdleAndRepeatedSnapshots() throws {
     var requests = TaskRequests()
     let first = [row(1, .paused)]
