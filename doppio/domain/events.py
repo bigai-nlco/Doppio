@@ -76,6 +76,7 @@ class Observation(Message):
 
 
 class Element(Strict):
+    tab_origin: bool | None = None
     modal: bool | None = None
     enabled: bool | None = None
     id: str = Field(pattern="^[0-9a-f]{16}$")
@@ -95,6 +96,20 @@ class Controls(Message):
 
     @model_validator(mode="after")
     def check_coverage(self):
+        origins = [item for item in self.items if item.tab_origin]
+        if origins and (
+            self.seq is None
+            or len(origins) != 1
+            or (
+                origins[0].role not in {"AXEmptyField", "AXFocusedField"}
+                and not (origins[0].role == "AXInsertField" and self.service and not self.editor)
+            )
+            or self.shortcut_scope
+            or sum(item.id == origins[0].id for item in self.items) != 1
+            or origins[0].enabled is False
+            or any(item.modal for item in self.items)
+        ):
+            raise ValueError("Navigation requires one focused field in a current, non-modal scan")
         if self.incomplete and (
             self.seq is None or self.items or self.service or self.editor or self.shortcut_scope
         ):

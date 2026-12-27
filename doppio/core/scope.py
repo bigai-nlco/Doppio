@@ -37,6 +37,20 @@ def may_have_more_steps(text: str) -> bool:
     return bool(_SEQUENCE.search(QUOTED.sub(" ", text)))
 
 
+def leading_transition_only(text: str) -> bool:
+    """A leading connective cannot join two actions in the same utterance."""
+    # Keep a placeholder for any quoted material preceding the connective.
+    # Test the original instruction, including every modifier, in both votes.
+    surface = QUOTED.sub("…", text).strip(" \t")
+    first = _SEQUENCE.match(surface)
+    return bool(
+        first
+        and first[0].isprintable()
+        and first[0] not in {";", "；"}
+        and not _SEQUENCE.search(surface, first.end())
+    )
+
+
 def possible_joint_objects(text: str) -> bool:
     """Only a coordinator can also join objects of one verb. A model must decide."""
     links = _SEQUENCE.findall(QUOTED.sub(" ", text))

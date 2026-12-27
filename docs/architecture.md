@@ -72,6 +72,12 @@ After setup, app launch automatically starts a keyboard session sharing one elig
 
 A routine candidate carries a private attribute set after validation. The Mac independently checks the current control and binding. An unresolved routine text double-click stops before input. Consequential actions use a [typed or spoken question](protocol.md#answering-an-action-question). A model cannot add authority to its JSON output. The [authority guide](safety.md) describes exceptions and revocation.
 
+### Structured window decisions
+
+The controller converts the current Accessibility scan into a short list of eligible operations. For a form, the decision API sees temporary indices, field names, roles and the available type of edit. A separate choice identifies a verbatim excerpt of the request. Local control identities, values and pixels stay out of both the nomination and the independent review. The Mac resolves the selected identity again before acting. This works across languages and applications that expose suitable controls.
+
+A new editor inside a registered service requires two decisions about two different observations. The controller first verifies a request to start a new item and the button that opens it. Only after observing the new editor does it offer its fields. An instruction to fill a field grants no authority to send or submit. Visual review remains available for spatial tasks and for peers without sufficient focus evidence.
+
 ## Latency and cancellation
 
 The [turn goal](../doppio/core/workflows/outcomes.py) separates what would satisfy the user from the method proposed on a particular screen. The controller retains the original view, attempted operations and consumed controls for this turn. A new view can invalidate a decision without erasing the goal. Each proposed input still requires current evidence and the Mac's own checks.

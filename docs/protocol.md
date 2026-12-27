@@ -43,6 +43,14 @@ A native refusal can carry `result="Input refused"`, a fixed `reason` and a `del
 
 A clear Finder desktop carries `desktop=true`, `window="finder-desktop"`, the Finder bundle ID and no window directory or target. `desktop_unavailable=true` has no image or capture time and revokes earlier pixel evidence. Neither desktop state accepts raw pointer or keyboard input.
 
+## SGLang-Omni speech transport
+
+The provider adapter opens `/v1/realtime?intent=transcription` on the configured ASR base and sends `session.update` before any audio. The session requests server VAD, 300 ms of prefix audio, the configured silence threshold and partial decode interval, and an optional language hint. The client waits for `session.updated` confirming server VAD before emitting `listening`.
+
+The adapter appends base64 mono 16 kHz PCM16 in `input_audio_buffer.append` messages. The server's `input_audio_buffer.speech_started` event initiates the ordinary interruption policy. Each `transcription.segment` replaces the hypothesis for its segment ID. A revision can shorten or clear the speculative text. The service requires `input_audio_buffer.speech_stopped` and an immutable final on that segment before submission. Repeated finals cannot dispatch twice. A protocol error, timeout or disconnect ends recognition without replaying uncertain audio. The Mac pipe format stays the same.
+
+TTS uses `POST /audio/speech` with streaming raw 24 kHz PCM16. Cancellation closes the provider stream, discards buffered blocks and revokes the previous turn. See [speech configuration](models.md#sglang-omni) and [timing definitions](performance.md).
+
 ## Answering an action question
 
 A current request and verified scope are required for a new effect. The controller sets `routine=true` for verified requests, including requested replacements, resets and explicit sends. For purchases or privileged system changes it sends `approval` with value `purchase` or `admin` instead. Only foreground `press`, `click`, `key`, `drag`, `type`, `fill` and `insert` accept that restriction. Combining it with routine eligibility is invalid. The host may require approval based on the local control, or reject the proposal. Missing evidence cannot open a confirmation. Lease children and the bounded automatic scroll preference have separate checks.
@@ -107,9 +115,19 @@ A request specifically for `click` with `button="double"` can use the raw gestur
 
 The numeric counters `double_click_posted`, `selection_nonempty` and `style_shortcut_posted` distinguish event dispatch, a nonempty native selection and dispatch of a formatting shortcut. None establishes which word was selected or whether formatting was applied. Selected characters and range offsets stay out of telemetry.
 
+## Focus traversal
+
+A complete, sequenced foreground `controls` observation may mark one unique field with `tab_origin: true`. A single-line editor uses `AXEmptyField` or `AXFocusedField`. A browser observation can also mark a nonempty `AXInsertField` when the focused web text area has a verified zero child count. A browser service must be present and the editor flag must be off for this case. The Mac requires a collapsed caret, a verified owner and a safe page for web fields. A modal, an incomplete scan, a shortcut workspace, a competing completion, protected input or a repaint during scanning prevents this hint. No field contents or selection offsets are transmitted.
+
+An image clears its predecessor’s control evidence. A new complete scan can confirm the same focus on a later capture without another model decision. For a focused editor the Mac can start that scan immediately after a heartbeat, with at most one scan running and a 300 ms interval between scans triggered by changed images. The Mac treats an explicit false popup flag and an empty list of selected children as inactive. Active or unrecognized states block the hint.
+
+The local inventory revision covers the service, editor, shortcut scope, modal state and control properties sorted by ID. An intervening focus or inventory change retires the earlier review even if the original controls return. The controller rechecks the surface, focus and capture clock after any speech hold. The Mac still checks the actual field against the current frame just before posting. An unbound visual decision still requires the reviewed pixels.
+
+For a direct Tab request the controller may bind a `key` action to that control with the optional `origin` ID. Only `tab` with no modifiers or one `shift` is valid. With verified focus, a leading transition may introduce a new, explicitly named single gesture. The current instruction still has to supply the key and direction. A reference to an earlier gesture alone is insufficient, and a second clause requires planning. The user must explicitly request one gesture. A separate review checks the exact key and scope. The host resolves the ID and rechecks focus, document, selection, ownership, generation, expiry and image at dispatch. No other action may reuse that binding. A peer without the hint retains the visual review path and receives the previous key shape. Deploy the updated controller with the Mac client because older strict decoders reject new control fields.
+
 ## Named fields and revisions
 
-Fields expose an opaque ID and a label. Discovery excludes field values. After an insertion the Mac may read the range it just wrote.
+Fields expose an opaque ID and a label. Discovery excludes field values. A complete document walk determines field ancestry. In a single modeless web application dialog, only the panel's fields can be offered for named entry. The local ID includes the panel identity. Buttons and Tab bindings stay unavailable in that panel. The Mac asks Chrome to resolve the field location, then uses a fresh system-wide hit to detect covering windows. It matches the element, label and point and rechecks the document, ancestry and modality before dispatch. These probes are read-only. No input event is retried. Blocking prompts and native sheets retain their modal scope. After an insertion the Mac may read the range it just wrote.
 
 | Role | Available operation |
 |---|---|
@@ -129,7 +147,7 @@ If the Mac posts every chunk of a routine `insert` and reports only an unconfirm
 
 The first manual arrow on a verified board requests `play` with one direction and `autonomous=false`. A successful receipt binds the game without sending a key. After another frame, one `move` carries the selected direction. The controller may reuse that binding for up to 60 seconds. Each subsequent command still needs a fresh model choice and native checks. An arrow alone never starts autoplay.
 
-`manual_input_ms` runs from submission to the key receipt, including initial binding if needed. `first_output_ms` may end earlier at the `play` proposal. Spoken directions follow the same [batch pause rules](turns.md#timing-and-interruption) as other requests. A provisional transcript cannot trigger a keypress.
+`manual_input_ms` runs from submission to the key receipt, including initial binding if needed. `first_output_ms` may end earlier at the `play` proposal. Spoken directions follow the selected recognition provider's turn boundaries, including the [batch pause rules](turns.md#timing-and-interruption) when using batch ASR. A provisional transcript cannot trigger a keypress.
 
 A native preflight refusal for a changed board with no posting timestamp can trigger a bounded frame refresh before the key is sent. Timeouts, unclear outcomes and delivered keys never trigger a second keypress.
 
@@ -156,7 +174,7 @@ The following example starts a keyboard-only guidance session, submits a request
 ```
 
 - `mic`, `voice`, `proactive`, `control` and `assisted` are independent booleans that default to false. The `assisted` and `continuous` capabilities require control. With `continuous` off the controller omits routine eligibility. A model cannot supply this flag inside its plan. The server intersects any supplied `apps` list with its known application keys. Only the first 2,000 characters of `instructions` enter a plan.
-- `frame.seq` increases across the epoch. An initial frame or a change of app or window requires image data. A later frame with the same app and window can omit the image to reuse the previous bytes. Encoded image data is limited to 3,000,000 characters. New image data invalidates previous labels. A `controls.seq` from before the latest distinct image or beyond the most recent frame is ignored. A frame that reuses the same image can retain its labels. Up to 50 controls may be reported for the current window with lowercase, 16-digit hexadecimal IDs.
+- `frame.seq` increases across the epoch. An initial frame or a change of app or window requires image data. A later frame with the same app and window can omit the image to reuse the previous bytes. Encoded image data is limited to 3,000,000 characters. New image data invalidates previous labels. A `controls.seq` from before the latest distinct image or beyond the most recent frame is ignored. A frame that reuses the same image can retain its labels. Up to 50 controls may be reported for the current window with lowercase, 16-digit hexadecimal IDs. A larger complete foreground web scan can send all fields and whole groups of buttons, search results and links that fit. An incomplete scan never supplies IDs. Local field points can accelerate lookup on identical views. They never cross the wire or replace a fresh document, identity and hit test.
 - `audio.pcm` contains complete signed little-endian mono samples at 16 kHz, with at most 65,536 base64 characters per block. Instructions above 5,000 characters stop the current turn with an error. The service passes up to 1,200 characters of receipt readback to the next step.
 - `timing.name` accepts `visible_ms`, `playback_ms`, `stop_ms`, `review_open_ms`, `review_clarify_ms`, `review_cancel_ms`, `review_redirect_ms`, `review_expire_ms`, `review_revoke_ms`, `review_ms` or `approved_ms`. Send a finite elapsed value between 0 and 3,600,000 ms. The service never subtracts timestamps from different machines. The [metrics sink](../doppio/metrics.py) accepts allowlisted names and numeric values only.
 

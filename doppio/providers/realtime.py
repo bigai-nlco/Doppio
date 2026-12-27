@@ -110,6 +110,8 @@ def synthesize(http, cfg, text):
         "stream_format": "audio",
         "response_format": "pcm",
     }
+    if cfg.wire == "sglang" and cfg.language != "auto":
+        body["language"] = cfg.language
     return stream_pcm(http, cfg, "audio/speech", body)
 
 

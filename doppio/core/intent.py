@@ -1,6 +1,7 @@
 """A finite set of live, low-latency decisions. No generated input and no phrase substitutions."""
 
 from ..domain.actions import CAPTION_ID, Mark, Open, Overlay
+from ..domain.capabilities import DESTINATIONS, PARENT_SERVICE
 from ..domain.decisions import Uncertain, question
 from .ports import Decisions
 from .scope import button_name
@@ -79,6 +80,7 @@ async def classify(
             or (
                 continuous
                 and brief
+                and not (direct and direct.table and direct.table.tab_origin)
                 and (not memory or non_editing_page)
                 and not marks
                 and not clarification
@@ -181,7 +183,41 @@ async def classify(
         )
     if direct and "routing" in questions:
         direct.include(questions, text)
-        if direct.table and direct.table.editor:
+        if direct.editor_destination or direct.table and (direct.table.fields or direct.table.traversal):
+            questions["routing"] = question(
+                "Where is the task performed? Opening a new item within the current application or editing a field is general.",
+                {
+                    "general": "Within the current application or a general task",
+                    "launch": "Open a different application or site",
+                    "navigate": "Web search or navigate elsewhere",
+                },
+            )
+        if direct.editor_destination:
+            context["foreground_form"] = {
+                "application": PARENT_SERVICE[direct.editor_destination],
+                "new_editor": DESTINATIONS[direct.editor_destination],
+                "state": "available inside the foreground window",
+            }
+        if direct.table and direct.table.fields:
+            context["foreground_form"] = {"elements": direct.table.elements()}
+        elif direct.table and direct.table.traversal:
+            context["foreground_form"] = {
+                "operations": ["Tab", "Shift+Tab"],
+                "focus": (
+                    "Current foreground window. Identify the requested key only. "
+                    "Field focus is pending independent verification."
+                    if direct.table.pending_focus
+                    else "Current keyboard focus is a verified form field with a collapsed caret."
+                    if direct.table.tab_origin
+                    else "Form visible. Focus requires independent visual review."
+                ),
+            }
+
+        if (
+            direct.table
+            and direct.table.editor
+            and (not direct.table.tab_origin or direct.table.passages)
+        ):
             context["foreground_editor"] = (
                 "One eligible text area in the current view. Focus needs a live check."
             )
@@ -234,6 +270,8 @@ async def classify(
             windows.visibility = result["visibility"]
             windows.distinction = result.get("distinction", "")
         if result["intent"] == "command" and "routing" in questions:
+            if direct and direct.initialize:
+                return "command"
             if direct and isinstance(direct.action, Open):
                 return "launch"
             if result.get("routing") in {"navigate", "launch"}:

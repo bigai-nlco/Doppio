@@ -58,6 +58,16 @@ final class ProtocolFixtureTests: XCTestCase {
         items: [button.json.merging(["modal": true, "enabled": true]) { _, new in new }]),
       ClientMessage.controls(epoch: 1, window: "A", seq: 5, items: [], shortcutScope: "timeline"),
       ClientMessage.controls(epoch: 1, window: "A", seq: 6, items: [], incomplete: true),
+      ClientMessage.controls(
+        epoch: 1, window: "A", seq: 7,
+        items: [
+          ["id": "0123456789abcdef", "role": "AXEmptyField", "label": "City", "tab_origin": true]
+        ]),
+      ClientMessage.controls(
+        epoch: 1, window: "A", seq: 8,
+        items: [
+          ["id": "bbbbbbbbbbbbbbbb", "role": "AXInsertField", "label": "Notes", "tab_origin": true]
+        ], page: URL(string: "https://example.org/form")),
       ClientMessage.audio(epoch: 1, pcm: Data([0, 0])),
       ClientMessage.say(epoch: 1, text: "α\nβ"),
       ClientMessage.cancel(epoch: 1),

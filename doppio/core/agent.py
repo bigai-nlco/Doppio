@@ -49,7 +49,7 @@ from ..domain.decisions import (
     UnverifiedReaction,
     ViewNotPosted,
 )
-from .candidates import range_editor
+from .candidates import OperationTable, range_editor
 from .intent import control_candidate, edit_mark
 from .scope import asks_for_instructions, may_have_more_steps, names_button
 from .shortcuts import DirectChoices
@@ -318,6 +318,72 @@ async def _ask_about_progress(work: Work, text: str, source: str, verification: 
     work.ui.emit("question")
 
 
+async def _initialize_field(work: Work, text: str, source: str, direct: DirectChoices) -> None:
+    """Open one locally registered editor and bind a single edit to newly exposed fields."""
+    desktop = work.desktop
+    before = direct.frame
+    destination = direct.editor_destination
+    parent = PARENT_SERVICE.get(destination)
+    if (
+        not parent
+        or destination not in work.settings.applications
+        or not before.same_surface(desktop.frame)
+        or desktop.service != parent
+        or desktop.editor
+        or desktop.modal_active
+        or work.state.clarification
+    ):
+        raise MissingTarget("The original page is no longer ready for a new item.")
+    previous = {c["label"].strip().casefold() for c in desktop.controls if c["role"].endswith("Field")}
+    desktop.metric("form_init", 1)
+    await open_editor(work, text, Open(op="open", target=destination), before, initialize=True)
+    work.ui.check_current()
+    # The opening receipt cannot supply a target for the next effect.
+    await desktop.visible_controls(budget=0.65)
+    work.ui.check_current()
+    frame = desktop.frame
+    if (
+        not frame
+        or not frame.continues(before)
+        or frame.same_view(before)
+        or desktop.modal_active
+        or desktop.service != parent
+        or frame.controls_incomplete
+    ):
+        raise MissingTarget("Check the newly opened editor.")
+    new = [
+        c
+        for c in desktop.controls
+        if c["role"].endswith("Field") and c["label"].strip().casefold() not in previous
+    ]
+    if not desktop.editor and len(new) < 2:
+        raise MissingTarget("The new editor has no verifiable fields.")
+    table = OperationTable.build(text, frame, new, None)
+    if not table or not table.fields:
+        raise MissingTarget("The new editor has no eligible fields.")
+    desktop.metric("form_verified", 1)
+    questions = {}
+    table.include(text, {}, questions)
+    votes = await work.models.ask(
+        {
+            "request": text,
+            "elements": table.elements(),
+            "completed": "A new blank editor is open. Identify the field named in the request and the value to enter.",
+        },
+        {k: questions[k] for k in ("table_field", "table_literal")},
+    )
+    work.ui.check_current()
+    action = table.field_edit(votes)
+    if not isinstance(action, (Fill, Insert)):
+        raise MissingTarget("Which field in the new editor should I use?")
+    proposal = DirectChoices(frame, {}, None, action=action, table=table, initialize=True)
+    ready = await proposal.for_review(desktop)
+    work.ui.check_current()
+    if not ready or desktop.service != parent:
+        raise MissingTarget("The new field changed before review.")
+    await plan_steps(work, text, source, guide=False, initial=Plan(alternatives=[action]), table=ready)
+
+
 async def _execute(
     work: Work, text: str, source: str, intent: str, direct: DirectChoices | None = None
 ) -> None:
@@ -370,6 +436,9 @@ async def _execute(
         and source in {"typed", "speech"}
         and (not work.state.clarification or direct.new_edit and isinstance(direct.action, SelectText))
     ):
+        if direct.initialize and intent == "command":
+            await _initialize_field(work, text, source, direct)
+            return
         if intent == "launch":
             if isinstance(direct.action, Open):
                 work.desktop.metric("direct_launch", 1)
@@ -401,7 +470,30 @@ async def _execute(
         ):
             action = direct.action
             tool = isinstance(action, Key)
-            ready = await direct.for_review(work.desktop) if not tool or work.visual_decisions else None
+            if tool and direct.table.traversal:
+                # Move the existing browser scan fence ahead of binding. A
+                # repaint can arrive just before the instruction vote returns.
+                # Do not acquire a second scan budget in plan_steps.
+                if (
+                    work.settings.continuous
+                    and source in {"typed", "speech"}
+                    and direct.frame.app == "com.google.Chrome"
+                    and direct.frame.same_surface(work.desktop.frame)
+                    and (action.origin or direct.table.pending_focus)
+                    and not work.desktop.frame.controls_incomplete
+                    and work.desktop.frame.control_revision is None
+                    and not work.desktop.controls
+                ):
+                    await work.desktop.visible_controls()
+                    work.ui.check_current()
+                if direct.focus_revision is not None:
+                    direct.bind_pending_focus(work.desktop, text, direct.focus_revision)
+                    action = direct.action
+            ready = (
+                await direct.for_review(work.desktop)
+                if not tool or action.origin or work.visual_decisions
+                else None
+            )
             work.ui.check_current()
             if ready:
                 work.desktop.metric("table_candidate", 1)
@@ -415,6 +507,9 @@ async def _execute(
                 candidate = Plan(alternatives=[action])
                 # One supported command can still describe a result. Only
                 # the independent review can classify it as a gesture.
+                if tool and direct.table.traversal:
+                    work.desktop.metric("navigation_candidate", 1)
+                    candidate._goal = "gesture"
                 if tool and (direct.outcome or direct.tool_goal):
                     candidate._goal = "outcome" if direct.outcome else direct.tool_goal
                     if direct.tool_goal:
@@ -422,6 +517,8 @@ async def _execute(
                 await plan_steps(work, text, source, guide=False, initial=candidate, table=ready)
                 return
             work.desktop.metric("table_stale", 1)
+            if direct.table.traversal and isinstance(action, Key):
+                raise MissingTarget("The form changed before navigation.")
         elif intent == "command" and isinstance(direct.action, Press):
             # This vote used only the user's label, never screen coordinates
             # or pixels. An animation can invalidate the scan while Jev works.
@@ -497,6 +594,14 @@ async def plan_steps(
     table: DirectChoices | None = None,
     instruction: DirectChoices | None = None,
 ) -> None:
+    initialized = bool(table and table.initialize)
+    traversal = bool(
+        table
+        and table.table
+        and table.table.traversal
+        and initial
+        and isinstance(initial.alternatives[0], Key)
+    )
     proactive = source == "proactive"
     progress = Progress()
     opened_views: set[str] = set()
@@ -520,6 +625,8 @@ async def plan_steps(
         current = work.desktop.frame
         if (
             guide
+            or initialized
+            or traversal
             or not before
             or not current
             or selected
@@ -552,6 +659,7 @@ async def plan_steps(
         if (
             not guide
             and frame
+            and not (traversal and not step)
             and (frame.app == "com.google.Chrome" or not frame.foreground or goal.surface or selected)
             and work.settings.continuous
             and (step or intent == "command")
@@ -701,6 +809,14 @@ async def plan_steps(
                 state["resolve_launch"] = True
             image = ""
         quick = initial if initial and isinstance(initial.alternatives[0], (Fill, Insert)) else None
+        if initialized:
+            state["new_editor"] = True
+        if traversal:
+            state["field_navigation"] = (
+                "Verified ordinary focused form field, collapsed caret, no popup or completion."
+                if table.table.tab_origin
+                else "visual"
+            )
         if table and not step:
             if table.inspect_buttons:
                 state["indexed_buttons"] = True
@@ -709,7 +825,7 @@ async def plan_steps(
             elif not table.current(work.desktop):
                 raise MissingTarget("The workspace changed before review.")
         if (
-            not table
+            (not table or not table.table or not table.table.fields)
             and not initial
             and not step
             and intent == "command"
@@ -769,6 +885,9 @@ async def plan_steps(
         if plan and plan._goal:
             goal.scope = goal.scope or plan._goal
         refreshed_editor = None
+        needs_review_frame = not plan or (plan is quick and not initial)
+        if (initialized or traversal) and not plan:
+            raise MissingTarget("The selected field could not be verified.")
         if not plan:
             try:
                 plan = await work.models.reason(
@@ -797,6 +916,7 @@ async def plan_steps(
                 work.ui.check_current()
                 if not frame.same_view(work.desktop.frame):
                     raise Rejected("The view changed before the corrected step was ready.") from None
+        if needs_review_frame:
             # Planning can span several paints. Retain only a scoped verb or
             # literal, never a vote or a point, and review the current view once.
             work.ui.check_current()
@@ -805,7 +925,10 @@ async def plan_steps(
                 if refreshed_editor:
                     frame, image = refreshed_editor, refreshed_editor.image
                     state = state | {"controls": work.desktop.controls}
+                    literal = plan is quick
                     plan = Plan(alternatives=plan.alternatives, more=plan.more)
+                    if literal:
+                        quick = plan
                     work.desktop.metric("editor_plan_refreshed", 1)
         work.ui.check_current()
         if frame and not frame.same_surface(work.desktop.frame) and await recover(frame):
@@ -985,6 +1108,8 @@ async def plan_steps(
                 raise Rejected("Please clarify the control you want help with.") from None
             action = await work.models.select(plan, state, image)
         except UnclearEdit:
+            if initialized or reviewed_table:
+                raise MissingTarget("Check the requested field and literal.") from None
             if quick is not plan:
                 raise
             work.ui.check_current()
@@ -1133,15 +1258,39 @@ async def plan_steps(
             ):
                 navigation_progress = stage or ""
                 continue
-        if reviewed_table and not reviewed_table.current(work.desktop):
+        if (
+            reviewed_table
+            and quick is plan
+            and plan._routine is action
+            and action is reviewed_table.action
+            and not plan.more
+            and not plan.say
+            and not plan._approval
+            and (isinstance(action, Fill) or (isinstance(action, Insert) and reinspected))
+            and (
+                frame == reviewed_table.frame
+                or (frame.same_view(reviewed_table.frame) and frame.same_form(reviewed_table.frame))
+            )
+            and reviewed_table.same_repainted_field(work.desktop)
+        ):
+            # Keep the original reviewed snapshot and deadline. An insertion
+            # already had a second review. Only the native gate can validate
+            # its original pixels or the original focused caret after a blink.
+            work.desktop.metric(
+                "empty_field_revalidated" if isinstance(action, Fill) else "insertion_revalidated", 1
+            )
+        elif reviewed_table and not reviewed_table.current(work.desktop):
             if (
-                isinstance(action, SelectText)
+                (
+                    isinstance(action, SelectText)
+                    or (isinstance(action, (Fill, Insert)) and not plan.more)
+                )
                 and not step
                 and not reinspected
                 and not plan.say
                 and not plan._approval
                 and plan._routine is action
-                and work.max_steps >= (3 if action.then else 2)
+                and work.max_steps >= (3 if isinstance(action, SelectText) and action.then else 2)
                 and not frame.same_view(work.desktop.frame)
             ):
                 # A caret repaint during the first review must never carry

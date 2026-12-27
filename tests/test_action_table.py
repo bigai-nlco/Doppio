@@ -276,6 +276,61 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(action["routine"])
         self.models._reasoning.reason.assert_not_awaited()
 
+    async def field_review_after_repaint(self, *, deny=False):
+        field = dict(self.field, role="AXInsertField")
+
+        def paint(seq):
+            self.send(
+                "frame",
+                app="com.google.Chrome",
+                window="w",
+                seq=seq,
+                image=f"frame{seq}",
+                target="d" * 16,
+            )
+            self.send("controls", window="w", seq=seq, items=[field], service="other")
+
+        paint(1)
+        reviews = []
+
+        async def vote(state, questions, *_):
+            if "routing" in questions:
+                return dict(
+                    routing="general",
+                    direct_target="edit",
+                    direct_scope="single",
+                    table_field="f0",
+                    table_literal="v0",
+                )
+            reviews.append(state["proposed_text"])
+            if len(reviews) == 1:
+                paint(2)
+            return dict(
+                target="yes",
+                words="yes",
+                scope="only",
+                match="correct",
+                safe="deny" if deny else "allow",
+            )
+
+        self.models._decision.ask.side_effect = vote
+        self.send("say", text='Type "Violet" in Title')
+        actions = await self.actions()
+        self.models._reasoning.reason.assert_not_called()
+        return actions, reviews
+
+    async def test_field_repaint_requires_a_fresh_vote_before_one_input(self):
+        actions, reviews = await self.field_review_after_repaint()
+        self.assertEqual(reviews, ["Violet", "Violet"])
+        (action,) = actions
+        self.assertEqual(action["seq"], 2)
+        self.assertEqual(action["action"], {"op": "insert", "id": self.field["id"], "text": "Violet"})
+
+    async def test_field_repaint_cannot_retry_a_safety_denial(self):
+        actions, reviews = await self.field_review_after_repaint(deny=True)
+        self.assertEqual(reviews, ["Violet"])
+        self.assertFalse(actions)
+
     async def test_ambiguous_editors_cannot_nominate_an_exact_range(self):
         self.app = "example.writer"
         fields = [

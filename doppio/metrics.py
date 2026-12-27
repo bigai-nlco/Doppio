@@ -3,9 +3,12 @@
 import json
 import math
 import os
+import secrets
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+from .core.tracing import identifiers
 
 REVIEW_TIMINGS = {
     "review_open_ms",
@@ -16,6 +19,53 @@ REVIEW_TIMINGS = {
     "review_revoke_ms",
 }
 DECISION_SIGNALS = {
+    *(
+        role + "_" + stage
+        for role in ("decision", "reasoning")
+        for stage in ("started", "cancelled", "submitted", "failed", "abstained")
+    ),
+    "prediction_discarded",
+    "prediction_claimed",
+    "prediction_started",
+    "resolution_pending",
+    "prediction_mismatch",
+    "prediction_evidence",
+    "prediction_merged",
+    "prediction_late_change",
+    "field_menu",
+    "form_scan_empty",
+    "field_view_age_ms",
+    "field_repaint_ms",
+    "form_scan_incomplete",
+    "form_init",
+    "form_verified",
+    "navigation_candidate",
+    "navigation_unscanned",
+    "navigation_unfocused",
+    "empty_field_revalidated",
+    "insertion_revalidated",
+    "field_review_changed",
+    "field_target_lost",
+    "field_view_changed",
+    "field_window_changed",
+    "field_write_changed",
+    "surface_abstention",
+    "key_abstention",
+    "edit_timeout",
+    "edit_unavailable",
+    "edit_uncertain",
+    "decision_structured",
+    "decision_visual",
+    "reasoning_structured",
+    "reasoning_visual",
+    "field_abstention",
+    "literal_abstention",
+    "operation_abstention",
+    "ordinary_abstention",
+    "semantic_approved",
+    "semantic_abstention",
+    "semantic_review",
+    "semantic_rejected",
     "escalation_route_ms",
     "escalation_review_ms",
     "escalation_outcome_ms",
@@ -194,6 +244,9 @@ NAMES = frozenset(
         "speech_voiced_ms",
         "speech_invalid",
         "asr_http_ms",
+        "asr_ready_ms",
+        "asr_first_partial_ms",
+        "asr_finalize_ms",
         "turn_inference_ms",
         "detector_ready_ms",
         "turn_commit_ms",
@@ -389,6 +442,7 @@ class Metrics:
         self.output = output
         self.path = Path(path).expanduser() if path else None
         self.context = context
+        self.session = secrets.randbits(48)
 
     def __call__(self, name, value=1):
         if name not in NAMES or type(value) not in (float, int) or not math.isfinite(value):
@@ -407,6 +461,7 @@ class Metrics:
             with os.fdopen(fd, "a") as log:
                 record = {"at": int(time.time()), "metric": name, "value": round(value, 2)}
                 if self.context:
+                    record.update(session=self.session, **identifiers())
                     epoch, turn = self.context()
                     if type(epoch) is int and type(turn) is int:
                         record.update(epoch=epoch, turn=turn, mono_ms=time.monotonic_ns() // 1_000_000)

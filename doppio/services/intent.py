@@ -3,13 +3,18 @@
 import asyncio
 import time
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from ..core.candidates import OperationTable
 from ..core.intent import interpret
 from ..core.ports import Decisions, Desktop, Metric
+from ..core.scope import names_button
 from ..core.shortcuts import DirectChoices
+from ..core.tracing import identifier, prediction, speculative, wait_for_commit
+from ..core.workflows.direct_edits import literals
 from ..core.workflows.windows import WindowRoute
 from ..domain.context import Conversation, Frame
+from ..domain.decisions import Rejected
 from .jobs import Jobs
 
 Prediction = tuple[str, WindowRoute | None, DirectChoices | None]
@@ -22,6 +27,8 @@ class Candidate:
     frame: Frame | None
     evidence: tuple
     started: float
+    hypothesis: int = field(default_factory=identifier)
+    committed: asyncio.Event = field(default_factory=asyncio.Event)
     finished: float | None = None
     context: tuple | None = None
 
@@ -53,6 +60,7 @@ class IntentCache:
         # Once resolve_turn claims a prediction, its awaiting work owns cancellation.
         # Discarding speculative speech must not cancel that committed request.
         if self._current is not None:
+            self.metric("prediction_discarded", self._current.hypothesis)
             if self._current.context is None:
                 self.scheduler.cancel("intent")
             else:
@@ -63,6 +71,33 @@ class IntentCache:
         route = None
         direct = None
         if source in {"speech", "typed"}:
+            origin = self.desktop.frame
+            if (
+                self.route_applications
+                and not speculative()
+                and origin
+                and origin.target
+                and origin.foreground
+                and not origin.desktop
+                and not origin.controls_incomplete
+                and not self.state.delegation
+                and not self.state.visible()
+                and not self.desktop.controls
+                and not self.desktop.shortcut_scope
+                and not OperationTable.can_prefetch_key(text, origin)
+                and (
+                    self.state.task_window == origin.target
+                    or (not self.state.task_window and literals(text))
+                )
+            ):
+                # An animated field can invalidate the last scan during ASR.
+                # A literal may also be the first command in an open form.
+                await self.desktop.visible_controls(budget=0.9 if literals(text) else 0.32)
+                if (
+                    not origin.same_surface(self.desktop.frame)
+                    or self.desktop.frame.surface_seq > origin.seq
+                ):
+                    raise Rejected("The target changed during control discovery.")
             route = WindowRoute.snapshot(
                 self.desktop.frame, self.desktop.windows, self.state.task_window
             )
@@ -73,6 +108,8 @@ class IntentCache:
                     self.applications,
                     self.desktop.controls,
                     scope=self.desktop.shortcut_scope,
+                    service=self.desktop.service,
+                    editor=self.desktop.editor,
                     edits=self.state.insertion is None,
                 )
                 if self.state.clarification and direct:
@@ -82,6 +119,12 @@ class IntentCache:
                     else:
                         direct.apps = {}
                         direct.button = None
+        if direct and direct.table and direct.table.fields:
+            if speculative() and any(not names_button(text, f.label) for f in direct.table.fields):
+                # Never disclose inferred labels for a provisional utterance.
+                await wait_for_commit()
+            self.metric("field_menu", len(direct.table.fields))
+        revision = self.desktop.control_revision
         intent = await interpret(
             self.models,
             self.state,
@@ -100,12 +143,25 @@ class IntentCache:
         )
         if intent in {"ignore", "cancel", "stop", "clarify"}:
             return intent, None, None
+        if direct and direct.attempted and direct.table and direct.table.pending_focus:
+            if direct.action:
+                direct.focus_revision = revision
+            else:
+                direct.table = None
         return intent, route, direct if direct and direct.attempted else None
 
-    async def _predict(self, text: str) -> Prediction:
-        if self.delay:
-            await asyncio.sleep(self.delay)
-        return await self._interpret(text, "speech")
+    async def _predict(
+        self, text: str, hypothesis: int, gate: asyncio.Event, *, delay: bool
+    ) -> Prediction:
+        if delay and self.delay:
+            try:
+                async with asyncio.timeout(self.delay):
+                    await gate.wait()
+            except TimeoutError:
+                pass
+        with prediction(hypothesis, gate):
+            self.metric("prediction_started", hypothesis)
+            return await self._interpret(text, "speech")
 
     def _evidence(self) -> tuple:
         if self.state.delegation:
@@ -141,12 +197,15 @@ class IntentCache:
 
     def preview(self, text: str) -> Candidate:
         """Private to the hold until an interrupt transfers ownership to the new turn."""
+        index, gate = identifier(), asyncio.Event()
         candidate = Candidate(
             text,
-            self.scheduler.speculate(self._interpret(text, "speech")),
+            self.scheduler.speculate(self._predict(text, index, gate, delay=False)),
             self.desktop.frame,
             self._evidence(),
             time.monotonic(),
+            hypothesis=index,
+            committed=gate,
             context=deepcopy(self._context()),
         )
         candidate.prediction.add_done_callback(candidate.completed)
@@ -173,14 +232,18 @@ class IntentCache:
 
     def prepare(self, text: str) -> None:
         if self._current and self._current.text == text and self._current_view(self._current):
+            self.metric("prediction_merged", 1)
             return
         self.cancel()
+        index, gate = identifier(), asyncio.Event()
         self._current = Candidate(
             text,
-            self.scheduler.start("intent", self._predict(text)),
+            self.scheduler.start("intent", self._predict(text, index, gate, delay=True)),
             self.desktop.frame,
             self._evidence(),
             time.monotonic(),
+            hypothesis=index,
+            committed=gate,
         )
         self._current.prediction.add_done_callback(self._current.completed)
 
@@ -226,9 +289,12 @@ class IntentCache:
                 and (candidate.prediction.cancelled() or candidate.prediction.exception() is not None)
             ):
                 self.metric("intent_invalidated", 1)
+                self.metric("prediction_evidence", candidate.hypothesis)
                 self.cancel()
                 return await self._interpret(text, source)
             self._current = None
+            self.metric("prediction_claimed", candidate.hypothesis)
+            candidate.committed.set()
             self.metric(
                 "intent_prefetch_ms",
                 ((candidate.finished or time.monotonic()) - candidate.started) * 1000,
@@ -238,10 +304,13 @@ class IntentCache:
             # Preserve a stop or abstention. Never reuse stale action candidates.
             if not self._current_view(candidate):
                 self.metric("intent_invalidated", 1)
+                self.metric("prediction_late_change", candidate.hypothesis)
                 if prediction[0] in {"ignore", "cancel", "stop", "clarify"}:
                     return prediction[0], None, None
                 return await self._interpret(text, source)
             self.metric("intent_reused", 1)
             return prediction
+        if candidate:
+            self.metric("prediction_mismatch", candidate.hypothesis)
         self.cancel()
         return await self._interpret(text, source)

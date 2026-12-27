@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pydantic import ValidationError
 
 from ..config import Reasoner
+from ..core.tracing import timed
 from ..domain.actions import Plan, Point
 from ..domain.annotations import PointerObservation
 from ..domain.decisions import InvalidPlan, Rejected
@@ -152,6 +153,7 @@ class Responses(JsonProvider[Reasoner]):
         )
         return PointerObservation.model_validate_json(result)
 
+    @timed("reasoning")
     async def _json(self, instructions: str, text: str, image: str, fmt: str, effort: str | None) -> str:
         cfg = self.endpoint
         content = [
@@ -179,6 +181,7 @@ class Responses(JsonProvider[Reasoner]):
             "text": {"format": {"type": "json_object"}},
             "input": [{"role": "user", "content": content}],
         }
+        self.metric("reasoning_visual" if image else "reasoning_structured", 1)
         start = time.monotonic()
 
         def first():

@@ -157,17 +157,21 @@ final class InputRecoveryTests: XCTestCase {
     let original = Snapshot(surface: task, digest: Data([1]), time: 1, seq: 1)
     capture.emit(original, image: original.digest)
     let caret = FieldWriter.Caret(id: "a", offset: 3, length: 5)
-    capture.recordCaret(caret, for: original)
+    let hints = ["a": CGPoint(x: 15, y: 4)]
+    capture.recordCaret(caret, points: hints, for: original)
     capture.ack(1)
     let heartbeat = Snapshot(surface: task, digest: original.digest, time: 1.2, seq: 2)
     capture.emit(heartbeat, image: original.digest)
     XCTAssertEqual(capture.published?.caret, caret)
+    XCTAssertEqual(capture.published?.fieldPoints, hints)
+    XCTAssertNil(capture.published?.message(epoch: 1, image: Data())["fieldPoints"])
     XCTAssertNil(capture.published?.message(epoch: 1, image: Data())["caret"])
     capture.ack(2)
     let changed = Snapshot(surface: task, digest: Data([2]), time: 1.4, seq: 3)
     capture.emit(changed, image: changed.digest)
     capture.recordCaret(caret, for: original)
     XCTAssertNil(capture.published?.caret)
+    XCTAssertEqual(capture.published?.fieldPoints, [:])
     XCTAssertEqual(capture.snapshots[1]?.caret, caret)
     capture.stop()
   }
@@ -273,6 +277,60 @@ final class InputRecoveryTests: XCTestCase {
     XCTAssertEqual(receipts.first?["delivery"] as? String, "none")
     XCTAssertNil(receipts.first?["posted_at_ns"])
     XCTAssertFalse(gate.takeover)
+  }
+
+  func testMissingBrowserFieldProbeIsBoundedAndStopsOnConflictOrRevocation() {
+    var reads = 0
+    let otherField = Control(
+      id: "", role: "AXFocusTarget", title: "Other", point: .zero,
+      element: AXUIElementCreateApplication(task.pid))
+    let hit = BrowserFields.readCandidate(now: { 1 }, whileValid: { true }) {
+      reads += 1
+      return reads == 2 ? otherField : nil
+    }
+    XCTAssertEqual(hit?.title, "Other")
+    XCTAssertEqual(reads, 2)
+    reads = 0
+    XCTAssertNil(
+      BrowserFields.readCandidate(now: { 1 }, whileValid: { reads == 0 }) {
+        reads += 1
+        return nil
+      })
+    XCTAssertEqual(reads, 1)
+    reads = 0
+    XCTAssertNil(
+      BrowserFields.readCandidate(now: { Double(reads) }, whileValid: { true }) {
+        reads += 1
+        return nil
+      })
+    XCTAssertEqual(reads, 1)
+    reads = 0
+    XCTAssertNil(
+      BrowserFields.readCandidate(now: { 1 }, whileValid: { true }) {
+        reads += 1
+        return nil
+      })
+    XCTAssertEqual(reads, 4)
+  }
+
+  func testNamedFieldRequiresTheSameElementLabelAndHitLocation() {
+    let point = CGPoint(x: 100, y: 50)
+    let node = AXUIElementCreateApplication(task.pid)
+    let expected = Control(
+      id: "field", role: "AXEmptyField", title: "Field", point: point, element: node)
+    func candidate(
+      _ element: AXUIElement, title: String = "Field", at location: CGPoint? = nil,
+      role: String = "AXFocusTarget"
+    ) -> Control {
+      Control(id: "", role: role, title: title, point: location ?? point, element: element)
+    }
+    XCTAssertTrue(BrowserFields.matches(expected, hit: candidate(node)))
+    XCTAssertFalse(BrowserFields.matches(expected, hit: nil))
+    XCTAssertFalse(
+      BrowserFields.matches(expected, hit: candidate(AXUIElementCreateApplication(other.pid))))
+    XCTAssertFalse(BrowserFields.matches(expected, hit: candidate(node, title: "Other")))
+    XCTAssertFalse(BrowserFields.matches(expected, hit: candidate(node, at: .zero)))
+    XCTAssertFalse(BrowserFields.matches(expected, hit: candidate(node, role: "AXButton")))
   }
 
   func testFieldWithCoveredCenterChecksOnlyVerifiedPointsOnTheSameField() {

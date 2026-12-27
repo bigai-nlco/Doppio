@@ -269,6 +269,7 @@ class NativeDesktop:
             image, captured = "", None
         elif msg.image:
             image, captured = msg.image, msg.captured_at_ns
+            was_editable = self.editor or any(c["role"].endswith("Field") for c in self.controls)
             self._clear_controls()
             self.image_seq = msg.seq
             if not same:
@@ -276,7 +277,10 @@ class NativeDesktop:
             if not same or prior.image != image:
                 self._invalidated.set()
                 self._last_change = msg.seq, captured
-                self._changed_at = time.monotonic()
+                changed_at = time.monotonic()
+                if same and was_editable and self._changed_at:
+                    self.metric("field_repaint_ms", (changed_at - self._changed_at) * 1000)
+                self._changed_at = changed_at
         elif same and not prior.desktop_unavailable:
             # Only the latest image is retained. Its original sequence and capture time
             # survive any number of heartbeat publications, even before the action receipt.
@@ -302,6 +306,8 @@ class NativeDesktop:
             controls_incomplete=bool(same and prior.controls_incomplete),
             incomplete_seq=prior.incomplete_seq if same else -1,
             bindings=prior.bindings if same and not msg.image else (),
+            control_revision=prior.control_revision if same and not msg.image else None,
+            tab_origin=prior.tab_origin if same and not msg.image else None,
             transition=prior.transition if same else transition,
         )
         self.changed.set()
@@ -380,7 +386,14 @@ class NativeDesktop:
             self._invalidate_inventory()
             self._clear_controls()
             self._labels_seq = msg.seq
-            self.frame = replace(frame, controls_incomplete=True, incomplete_seq=msg.seq, bindings=())
+            self.frame = replace(
+                frame,
+                controls_incomplete=True,
+                incomplete_seq=msg.seq,
+                bindings=(),
+                control_revision=None,
+                tab_origin=None,
+            )
             self._controls_changed.set()
             self.changed.set()
             self.metric("scan_incomplete", 1)
@@ -401,15 +414,6 @@ class NativeDesktop:
         )
         self.service = msg.service if frame.app == "com.google.Chrome" else None
         self.editor = bool(self.service and self.service != "other" and msg.editor)
-        self.frame = replace(
-            frame,
-            controls_incomplete=False,
-            bindings=tuple(
-                ControlBinding(c["id"], c["role"], c["label"], self.service, self.editor)
-                for c in self.controls
-                if msg.seq is not None and not modal
-            ),
-        )
         inventory = (
             self.service,
             self.editor,
@@ -421,6 +425,20 @@ class NativeDesktop:
             self._invalidated.set()
             self._inventory = inventory
             self.control_revision += 1
+        sequenced = msg.seq is not None and not modal
+        self.frame = replace(
+            frame,
+            controls_incomplete=False,
+            bindings=tuple(
+                ControlBinding(c["id"], c["role"], c["label"], self.service, self.editor)
+                for c in self.controls
+                if sequenced
+            ),
+            control_revision=self.control_revision if sequenced else None,
+            tab_origin=next((c["id"] for c in self.controls if c.get("tab_origin")), None)
+            if sequenced
+            else None,
+        )
         self._dialog_ready = bool(
             msg.seq is not None
             and frame.foreground
@@ -763,7 +781,17 @@ class NativeDesktop:
                 "scroll",
             }
         )
-        if bind_view and frame.image != current.image:
+        if action["op"] == "key" and (origin := action.get("origin")):
+            # Recheck after the speech fence, even on identical pixels. Only
+            # the structured single-gesture review can bind a fresh image.
+            if (
+                not routine
+                or action.get("key") != "tab"
+                or action.get("modifiers") not in ([], ["shift"])
+                or not current.same_focus(frame, origin)
+            ):
+                raise Rejected("Field focus changed before navigation.")
+        elif bind_view and frame.image != current.image:
             current = await self._reviewed_frame(
                 frame,
                 current,
@@ -801,6 +829,8 @@ class NativeDesktop:
             # A repainted insertion uses the original Mac snapshot for its local caret proof.
             frame = current
         self._attempt += 1
+        if action["op"] in {"fill", "insert"} and self._changed_at:
+            self.metric("field_view_age_ms", (sent - self._changed_at) * 1000)
         self.metric("dispatch_attempt", self._attempt)
         token = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
@@ -835,6 +865,18 @@ class NativeDesktop:
         self.ensure_current()
         self.metric("dispatch_ms", (time.monotonic() - sent) * 1000)
         if receipt.result != "ok":
+            # Legacy hosts lack typed preflight reasons. Classify known results
+            # without assigning delivery state or inferring permission to retry.
+            if action["op"] in {"fill", "insert"} and not receipt.reason:
+                category = {
+                    "View changed before dispatch": "field_review_changed",
+                    "Stale target or permission lost": "field_target_lost",
+                    "View changed": "field_view_changed",
+                    "Window changed": "field_window_changed",
+                    "Field changed. Check for partial input.": "field_write_changed",
+                }.get(receipt.result)
+                if category:
+                    self.metric(category, 1)
             if receipt.reason:
                 self.metric("input_" + receipt.reason, 1)
                 self.metric("delivery_" + receipt.delivery, 1)

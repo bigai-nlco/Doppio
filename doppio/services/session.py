@@ -574,6 +574,10 @@ class SessionController:
             self.emit("error", message="Instruction too long")
             return
         self.first_output = self.last_activity
+        if self.frame and self.frame.controls_incomplete:
+            self.record("form_scan_incomplete", 1)
+        elif not self.desktop.controls:
+            self.record("form_scan_empty", 1)
         if self.desktop.controls:
             roles = [c["role"] for c in self.desktop.controls]
             self.record("available_fields", roles.count("AXEmptyField"))

@@ -117,15 +117,61 @@ enum BrowserFields {
     return found
   }
 
+  /// After a document probe, Chrome can return the previous hit at a new
+  /// point. Ask the browser to resolve this location first. Only the fresh
+  /// system-wide hit below can identify a field, including any covering UI.
+  static func named(at point: CGPoint, on surface: Surface) -> Control? {
+    guard surface.app == Chrome.bundle, surface.bounds.contains(point),
+      !Task.isCancelled, !IsSecureEventInputEnabled(), Surface.front() == surface
+    else { return nil }
+    let app = AXUIElementCreateApplication(surface.pid)
+    AXUIElementSetMessagingTimeout(app, 0.04)
+    var probe: AXUIElement?
+    var pid: pid_t = 0
+    guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &probe) == .success,
+      let probe, AXUIElementGetPid(probe, &pid) == .success, pid == surface.pid,
+      Accessibility.attribute(probe, kAXSubroleAttribute) as? String != "AXSecureTextField",
+      !Task.isCancelled
+    else { return nil }
+    return readCandidate(whileValid: {
+      !Task.isCancelled && !IsSecureEventInputEnabled() && Surface.front() == surface
+    }) {
+      at(point, on: surface)
+    }
+  }
+
+  /// A missing hit may be transient. Return the first actual candidate to
+  /// the caller for validation, even if it is the wrong field. Never search
+  /// past a conflicting field, extend the input lease or repeat an effect.
+  static func readCandidate(
+    now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    whileValid: () -> Bool, lookup: () -> Control?
+  ) -> Control? {
+    let deadline = now() + 0.04
+    for _ in 0..<4 {
+      guard now() < deadline, whileValid() else { return nil }
+      if let match = lookup() { return match }
+    }
+    return nil
+  }
+
+  static func matches(_ expected: Control, hit: Control?) -> Bool {
+    guard let hit, hit.role == "AXFocusTarget", hit.point == expected.point,
+      hit.title == expected.title, CFEqual(hit.element, expected.element)
+    else { return false }
+    return true
+  }
+
   /// A model point may only request focus. It never authorizes text.
   static func at(_ point: CGPoint, on surface: Surface) -> Control? {
     guard surface.app == Chrome.bundle, surface.bounds.contains(point),
       !IsSecureEventInputEnabled()
     else { return nil }
+    let root = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(root, 0.04)
     var hit: AXUIElement?
     guard
-      AXUIElementCopyElementAtPosition(
-        AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
+      AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success,
       let hit, let node = field(hit, pid: surface.pid),
       let item = RoutineInput.inspect(surface, at: point), item.editable,
       let web = Chrome.webTarget(point, on: surface), !web.send, Chrome.safeLink(web.page)

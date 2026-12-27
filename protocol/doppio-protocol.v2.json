@@ -595,6 +595,18 @@
           "minLength": 1,
           "title": "Role",
           "type": "string"
+        },
+        "tab_origin": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tab Origin"
         }
       },
       "required": [
@@ -837,6 +849,19 @@
           "const": "key",
           "title": "Op",
           "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Origin"
         }
       },
       "required": [

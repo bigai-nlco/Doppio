@@ -51,7 +51,7 @@ import SwiftUI
   @Published var keepFocus: Bool { didSet { defaults.set(keepFocus, forKey: "keepFocus") } }
   @Published var instructions: String { didSet { defaults.set(instructions, forKey: "guidance") } }
   private var axRead: Task<ControlScan, Never>?
-  private var lastRead = 0.0
+  private var scanSchedule = ControlScan.Schedule()
   @Published var busy = false
   @Published var ready = false
   private enum StartupInput { case submit, microphone }
@@ -197,7 +197,7 @@ import SwiftUI
       self.gate.rebind(from: frame)
       self.clearWindowMarks()
       self.frameReady = false
-      self.lastRead = 0
+      self.scanSchedule = ControlScan.Schedule()
       return self.turn
     }
     capture.willChange = { [weak self] target in
@@ -226,37 +226,7 @@ import SwiftUI
           if self.active && self.epoch == session && self.draft == draft { self.submit() }
         }
       }
-      if self.control && !snap.surface.isDesktop && self.axRead == nil
-        && snap.time - self.lastRead > 0.3
-      {
-        self.lastRead = snap.time
-        let ticket = self.epoch
-        let pixels =
-          snap.foreground && self.capture.current?.digest == snap.digest
-            && PremiereWorkspace.accepts(snap.surface.app)
-          ? self.capture.foregroundImage(snap.surface) : nil
-        let read = Task.detached(priority: .userInitiated) {
-          ControlScan.read(snap, image: pixels)
-        }
-        self.axRead = read
-        Task {
-          let observation = await read.value
-          self.axRead = nil
-          if !read.isCancelled, self.active, self.control, self.share, self.epoch == ticket,
-            self.capture.snapshots[snap.seq] != nil,
-            let end = self.capture.published, self.capture.current?.surface == end.surface,
-            self.capture.current?.foreground == end.foreground,
-            let message = observation.message(epoch: ticket, from: snap, through: end),
-            self.capture.current?.digest == end.digest
-              || message["service"] == nil && end.digest != snap.digest
-          {
-            let unchanged = snap.digest == end.digest
-            self.gate.recordTimeline(unchanged ? observation.timeline : nil, frame: end)
-            self.capture.recordCaret(unchanged ? observation.caret : nil, for: end)
-            self.bridge.send(message)
-          }
-        }
-      }
+      self.scanControls(snap, changed: !data.isEmpty)
       let scope = snap.badge
       if self.scope != scope { self.scope = scope }
       if !self.bridge.send(snap.message(epoch: self.epoch, image: data), media: true) {
@@ -278,6 +248,50 @@ import SwiftUI
       self?.audioInterrupted()
     }
     audio.playbackLevel = { [weak self] value in self?.playbackLevel = value }
+  }
+
+  @discardableResult private func scanControls(
+    _ snap: Snapshot, changed: Bool, catchUp: Bool = true
+  ) -> Bool {
+    guard control, !snap.surface.isDesktop, axRead == nil,
+      scanSchedule.start(snap, changed: changed)
+    else { return false }
+    let ticket = epoch
+    let pixels =
+      snap.foreground && capture.current?.digest == snap.digest
+        && PremiereWorkspace.accepts(snap.surface.app)
+      ? capture.foregroundImage(snap.surface) : nil
+    let read = Task.detached(priority: .userInitiated) {
+      ControlScan.read(snap, image: pixels)
+    }
+    axRead = read
+    Task {
+      let observation = await read.value
+      self.axRead = nil
+      guard !read.isCancelled, self.active, self.control, self.share, self.epoch == ticket,
+        self.capture.snapshots[snap.seq] != nil,
+        let end = self.capture.published, self.capture.current?.surface == end.surface,
+        self.capture.current?.foreground == end.foreground
+      else { return }
+      let current = self.capture.current?.digest == end.digest
+      // A paint published during the read could not schedule its own scan.
+      // Skip the partial inventory and coalesce at most once onto the latest view.
+      if catchUp, current, observation.interruptedEditor(from: snap, through: end) {
+        self.scanSchedule.editor = end.surface
+        if self.scanControls(end, changed: true, catchUp: false) { return }
+      }
+      guard let message = observation.message(epoch: ticket, from: snap, through: end),
+        current || message["service"] == nil && end.digest != snap.digest
+      else { return }
+      let unchanged = snap.digest == end.digest
+      self.scanSchedule.editor = unchanged && observation.editing ? end.surface : nil
+      self.gate.recordTimeline(unchanged ? observation.timeline : nil, frame: end)
+      self.capture.recordCaret(
+        unchanged ? observation.caret : nil,
+        points: unchanged ? observation.fieldPoints : [:], for: end)
+      self.bridge.send(message)
+    }
+    return true
   }
 
   func connect() {

@@ -60,6 +60,7 @@ struct Review: Identifiable {
   var doubleClick: DoubleClick? = nil
   var itemOpen: ItemOpen? = nil
   var textGesture: BrowserText? = nil
+  var webPressPoint: CGPoint? = nil
   var op: String { action["op"] as? String ?? "" }
 
   var sceneSensitive: Bool {
@@ -480,7 +481,7 @@ struct Lease {
           bound = editor.proof.field.title
         } else if op == "fill" || op == "insert" {
           let fields = try await FieldWriter.resolve(
-            FieldWriter.parse(data), in: frame.surface, uncover: uncover)
+            FieldWriter.parse(data), in: frame.surface, points: frame.fieldPoints, uncover: uncover)
           resolvedTarget =
             fields.count == 1
             && (fields[0].role == "AXEmptyField"
@@ -616,7 +617,8 @@ struct Lease {
               id: id, action: data, frame: frame, expires: frame.time + 12,
               preview: "", binding: bound, movie: movie, timeline: timeline, validation: .scoped,
               resolvedTarget: resolvedTarget, exact: exact, link: link,
-              canvas: canvas, choice: choice, doubleClick: doubleClick, textGesture: textGesture)
+              canvas: canvas, choice: choice, doubleClick: doubleClick, textGesture: textGesture,
+              webPressPoint: webControl?.point)
             try await performAndReport(request, ticket)
             return
           }
@@ -661,7 +663,7 @@ struct Lease {
           id: id, action: data, frame: frame, expires: approval == nil ? frame.time + 12 : now + 30,
           preview: detail, binding: bound, approval: approval, movie: movie, timeline: timeline,
           revision: revision, exact: exact, link: link, doubleClick: doubleClick,
-          itemOpen: itemOpen, textGesture: textGesture)
+          itemOpen: itemOpen, textGesture: textGesture, webPressPoint: webControl?.point)
         if approval == nil {
           try await dispatchBound(review, ticket: ticket)
           return
@@ -967,7 +969,8 @@ struct Lease {
       posted = HostClock.nowNS
     case "fill", "insert":
       let entries = try FieldWriter.parse(data)
-      let fields = try await FieldWriter.resolve(entries, in: target, uncover: uncover)
+      let fields = try await FieldWriter.resolve(
+        entries, in: target, points: r.frame.fieldPoints, uncover: uncover)
       let named =
         r.validation == .scoped && r.resolvedTarget && entries.count == 1
         && (fields[0].role == "AXEmptyField"
@@ -1009,7 +1012,7 @@ struct Lease {
       return ("Verified revised range. Nothing submitted.", nil)
     case "press":
       guard let id = data["id"] as? String else { throw Failure("No control ID") }
-      let item = try await Accessibility.resolve(id, on: target)
+      let item = try await Accessibility.resolve(id, on: target, webPoint: r.webPressPoint)
       let named =
         r.validation == .scoped && r.resolvedTarget && item.role == "AXButton"
         && item.dialog == nil && target.app != Chrome.bundle
@@ -1029,15 +1032,18 @@ struct Lease {
           }
           return ("Button clicked. Verify the resulting page.", start)
         }
-        guard Accessibility.ownsPoint(item, on: target), eligible(target),
-          capture.current?.digest == r.frame.digest,
-          let page = Chrome.webTarget(item.point, on: target), !page.send
-        else { throw Failure("View changed") }
-        // The page can redraw synchronously inside AXPress. Fence at call entry
-        // and issue one operation only, even if Chrome times out after handling it.
-        let start = HostClock.nowNS
-        delivery = .unknown
-        guard item.pressOnce() else { throw Failure("Control activation unconfirmed") }
+        let start = try BrowserButton.press(
+          pageAtPoint: { Chrome.webTarget(item.point, on: target) },
+          ownsPoint: { Accessibility.ownsPoint(item, on: target, passiveChildrenOnly: true) },
+          valid: {
+            self.generation == ticket && self.now < r.expires && self.eligible(target)
+              && self.capture.current?.digest == r.frame.digest && !InputEvidence.held
+          },
+          post: {
+            // AXPress may redraw synchronously or time out after delivery.
+            self.delivery = .unknown
+            return item.pressOnce()
+          })
         return ("Control activated. Check the resulting page.", start)
       }
       guard Accessibility.ownsPoint(item, on: target, passiveChildrenOnly: true),
@@ -1051,6 +1057,12 @@ struct Lease {
           "y": Double((item.point.y - target.bounds.minY) / (target.bounds.height - 1)),
         ], target)
     case "key":
+      if let origin = try FieldWriter.navigationOrigin(data) {
+        let field = try await Accessibility.resolve(origin, on: target)
+        guard FieldWriter.tabOrigin(field, on: target), generation == ticket,
+          now < r.expires, capture.current?.digest == r.frame.digest, eligible(target)
+        else { throw Failure("Field focus changed before navigation") }
+      }
       let ripple = EditorShortcut.ripple(data, in: target.app)
       let editorKey = EditorShortcut.supports(data, in: target.app)
       if PremiereWorkspace.accepts(target.app) && (editorKey || ripple) {

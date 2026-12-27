@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass
 
 from ..config import Decider
+from ..core.tracing import timed
 from ..domain.decisions import Rejected, Uncertain, winner
 from .http import JsonProvider, read_json
 from .vision import decision_image
@@ -25,6 +26,7 @@ class Choices(JsonProvider[Decider]):
     visual_timeout: float | None = None
     escalate_optional: bool = False
 
+    @timed("decision")
     async def ask(self, state: dict, questions: dict, image: str = "", fmt="jpg") -> dict[str, str]:
         cfg = self.endpoint
         headers = {}
@@ -35,6 +37,7 @@ class Choices(JsonProvider[Decider]):
             headers["TypeSafe-Danger-Zone-Images"] = "true"
             body["assets"] = {ref: {"type": "image", "format": fmt, "data_base64": image}}
             body["state"] = {**state, "observation": ref}
+        self.metric("decision_visual" if "assets" in body else "decision_structured", 1)
         start = time.monotonic()
         async with self.post(
             "decisions" if cfg.openrouter else "systemone",
@@ -57,11 +60,13 @@ class Choices(JsonProvider[Decider]):
                 threshold = self.threshold
                 if key.startswith("table_") or (
                     key in {"direct_scope", "direct_target"}
-                    and any(k.startswith("table_") for k in questions)
+                    and (any(k.startswith("table_") for k in questions) or state.get("foreground_form"))
                 ):
                     threshold = max(threshold, 0.90)
                 selected[key] = winner(answers.get(key), criteria, threshold)
             except Uncertain:
+                if key in {"table_field", "table_literal", "table_key", "surface"}:
+                    self.metric(key.removeprefix("table_") + "_abstention", 1)
                 if key.startswith("scope_a"):
                     self.metric("scope_abstention", 1)
                 elif key in {"direct_target", "direct_scope", "routing"}:

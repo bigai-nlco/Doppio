@@ -14,7 +14,7 @@ After initial permission setup the standalone app creates the directory and a pr
 
 Choose **Edit…** beside Reasoning, Decision, Speech recognition (ASR) or Speech synthesis (TTS). Enter the model ID and API base URL. Each speech provider has its own editable defaults. You can use a different provider for each role. The decision service has an image opt-in. The reasoning effort applies when **Model speed** is set to **From config**.
 
-Choose **Enter API key** to save a key in plaintext in the private YAML, **Environment variable** to reference a name in the process environment or `.env`, or **No key** for an unauthenticated local service. **Keep saved API key** leaves the existing secret in place without displaying it. Changing the address or provider clears the credential choice. Enter the intended credentials for the new service. Saving replaces the previous settings for that role.
+Choose **Enter API key** to save a key in plaintext in the private YAML, **Environment variable** to reference a name in the process environment or `.env`, or **No key** for an unauthenticated local service. **Keep saved API key** leaves the existing secret in place without displaying it. Changing the address or provider clears the credential choice. Enter the intended credentials for the new service. Saving replaces the previous settings for that role. The first settings read allows up to 45 seconds for helper startup and macOS validation. The panel reuses that helper and limits subsequent reads and saves to 15 seconds.
 
 **Save & Apply** validates the file offline, ends the current session and reloads the model service. Doppio stays paused. Resume or submit a new request when ready. Use the microphone button to opt back into speech. A missing environment key appears as **Key needed**. A successful save does not check provider access, model availability or the voice ID against a live account.
 
@@ -78,6 +78,14 @@ With images off, Terra still sees approved screen evidence. GS1 receives a textu
 
 The public template starts with streaming ASR and TTS. For a request-based Qwen service, select **Qwen3 · Batch** for that role or use the commented batch example. Set its base URL through `/v1`. The client appends the endpoint path. Batch TTS uses [speaker presets or reference audio](voice.md). Batch ASR requires [Silero VAD and DoppioTurn](turns.md). Batch HTTP uses `transport: aiohttp` by default. The optional `transport: system` is restricted to keyless local HTTP.
 
+### SGLang-Omni
+
+The [self-hosting guide](sglang.md) covers the default Qwen3 servers. Select `wire: sglang` independently for ASR and TTS. For ASR use `ws://127.0.0.1:8000/v1`, for TTS use `http://127.0.0.1:8001/v1`. Use secure URLs with credentials for hosted services. Existing configurations keep their selected provider.
+
+Speech recognition uses the model loaded on the server. The language hint defaults to `en` in the template. Select `zh` for Mandarin or `auto` to omit the hint. **End pause** (`silence_ms`, 300 ms) controls server-side end detection. Longer pauses can avoid splitting a multi-clause request. **Partial interval** (`decode_interval_ms`, 600 ms) controls how often the server revises a transcript. Shorter intervals increase server load. A partial can be replaced or withdrawn. Only the final transcript submits a request.
+
+Speech synthesis requests 24 kHz mono PCM16 at `/audio/speech`. The default CustomVoice speaker is `default`. Leave the Mandarin override blank to keep the same speaker. The client splits long replies into phrases and closes outstanding audio requests on cancellation.
+
 ### Alternative streaming APIs
 
 #### ElevenLabs
@@ -91,7 +99,7 @@ The client sends the key in the `xi-api-key` header. Both services use a base en
 
 #### Qwen3 streaming APIs
 
-The defaults use user-managed [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) and [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) API servers. No inference development is needed on the Mac.
+For vLLM, use these settings with your [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) and [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) servers.
 
 ```yaml
 asr:
@@ -113,4 +121,4 @@ tts:
 - [vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/latest/user_guide/examples/online_serving/text_to_speech/) receives `POST /audio/speech` with streaming raw PCM enabled. Expect 24 kHz mono signed little-endian 16-bit samples. WAV or compressed responses require a provider-side format change.
 - For DashScope, use `wire: dashscope` on the desired speech role and its regional WSS base ending in `/api-ws/v1`. Use `qwen3-asr-flash-realtime` or `qwen3-tts-flash-realtime` with an available voice such as Cherry and the matching region's keys. [ASR session settings](https://www.alibabacloud.com/help/en/model-studio/qwen-asr-realtime-client-events) accept a language code or automatic detection. The client enforces the 200 ms minimum server silence interval without changing local batch tuning. The [TTS session](https://www.alibabacloud.com/help/en/model-studio/qwen-tts-realtime-client-events) uses the selected language and explicitly committed text.
 
-Remote services normally require TLS and a key. HTTP and WS are accepted on literal loopback addresses and localhost. Only speech with `wire: batch` accepts `allow_private_http: true` for unauthenticated HTTP on literal RFC 1918 IPv4 addresses. The client rejects credentials over that connection. Prefer TLS or a local authenticated tunnel. `local_only: true` rejects all non-loopback model destinations, including the default hosted providers. This setting covers model APIs. Websites opened by the user or an approved action have separate networking.
+Remote services normally require TLS and a key. HTTP and WS are accepted on literal loopback addresses and localhost. On an isolated LAN, `allow_private_http: true` permits keyless batch HTTP or SGLang-Omni HTTP and WS on literal RFC 1918 IPv4 addresses. Audio travels unencrypted. Changing providers or addresses in the editor clears this opt-in. Prefer TLS or an authenticated tunnel. `local_only: true` rejects all non-loopback model destinations, including the default hosted providers. This setting covers model APIs. Websites opened by the user or an approved action have separate networking.

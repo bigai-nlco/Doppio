@@ -171,6 +171,7 @@ struct Snapshot {
   var desktopUnavailable = false
   var transition: (previous: String, turn: Int)?
   var caret: FieldWriter.Caret?
+  var fieldPoints: [String: CGPoint] = [:]
 
   var badge: String {
     if surface.isDesktop { return desktopUnavailable ? "Desktop · No image" : "Desktop" }
@@ -255,9 +256,12 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   // A control sample must only refer to a sequence the service has received.
   var published: Snapshot? { snapshots[seq] }
 
-  func recordCaret(_ caret: FieldWriter.Caret?, for snapshot: Snapshot) {
+  func recordCaret(
+    _ caret: FieldWriter.Caret?, points: [String: CGPoint] = [:], for snapshot: Snapshot
+  ) {
     guard published?.seq == snapshot.seq, snapshot.foreground else { return }
     snapshots[snapshot.seq]?.caret = caret
+    snapshots[snapshot.seq]?.fieldPoints = points
   }
   var publish: (Snapshot, Data) -> Void = { _, _ in }
   var lost: (String) -> Void = { _ in }
@@ -721,12 +725,15 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     firstWindowFrameDeadline = nil
     current = snap
     guard pending == nil else { return }
-    let priorCaret = publishedDigest == snap.digest ? published?.caret : nil
+    let prior =
+      publishedDigest == snap.digest && published?.surface == snap.surface
+        && published?.foreground == snap.foreground ? published : nil
     seq += 1
     pending = seq
     lastPublish = snap.time
     snapshots[seq] = snap
-    snapshots[seq]?.caret = priorCaret
+    snapshots[seq]?.caret = prior?.caret
+    snapshots[seq]?.fieldPoints = prior?.fieldPoints ?? [:]
     transition = nil
     snapshots.removeValue(forKey: seq - 300)
     let payload = publishedDigest == snap.digest ? Data() : image

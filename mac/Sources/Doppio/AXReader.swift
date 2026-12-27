@@ -57,11 +57,25 @@ struct AXReader {
         let status = AXUIElementCopyAttributeValues(
           node, kAXChildrenAttribute as CFString, 0, count, &raw)
         if status == .attributeUnsupported || status == .noValue { return [] }
+        if status == .illegalArgument {
+          // Some AX providers reject a range starting at zero on a leaf.
+          // A range error alone does not prove that a subtree is empty.
+          try prepare(node)
+          var total = 0
+          let check = AXUIElementGetAttributeValueCount(
+            node, kAXChildrenAttribute as CFString, &total)
+          guard confirmedLeaf(check, count: total) else { throw AXScanFailure.readFailed }
+          return []
+        }
         guard status == .success, let items = raw as? [AnyObject],
           items.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() })
         else { throw AXScanFailure.readFailed }
         return items.map { $0 as! AXUIElement }
       })
+  }
+
+  static func confirmedLeaf(_ status: AXError, count: Int) -> Bool {
+    status == .success && count == 0
   }
 
   // Without stopOnError, AX returns one slot per key. Optional attributes
@@ -115,6 +129,44 @@ struct AXReader {
     guard now() < deadline else { throw AXScanFailure.deadline }
   }
 
+  // ARIA application dialogs can be modeless panels inside the document.
+  // Never treat native sheets, alerts or an explicit modal as a panel.
+  static func isPanel(_ role: String, _ subrole: String?, modal: Bool) -> Bool {
+    !modal && role == "AXGroup" && ["AXApplicationDialog", "AXDialog"].contains(subrole ?? "")
+  }
+
+  // A point probe starts below the panel. Rebuild that part of the path
+  // independently, without trusting a parent supplied by the controller.
+  func fieldPanel(_ field: AXUIElement, root: AXUIElement) throws -> CFHashCode? {
+    var node = field
+    var panel: CFHashCode?
+    for _ in 0..<32 {
+      try check()
+      guard let parent = try attributes(node, [kAXParentAttribute])[kAXParentAttribute],
+        CFGetTypeID(parent) == AXUIElementGetTypeID()
+      else { throw AXScanFailure.readFailed }
+      node = parent as! AXUIElement
+      if CFEqual(node, root) { return panel }
+      let attrs = try attributes(
+        node,
+        [
+          kAXRoleAttribute, kAXSubroleAttribute, kAXHiddenAttribute, kAXModalAttribute,
+        ])
+      guard let role = attrs[kAXRoleAttribute] as? String, !role.isEmpty, role != "AXWebArea",
+        attrs[kAXHiddenAttribute] as? Bool != true
+      else { throw AXScanFailure.unavailable }
+      let subrole = attrs[kAXSubroleAttribute] as? String
+      let modal = attrs[kAXModalAttribute] as? Bool == true
+      if Accessibility.isDialog(role, subrole: subrole, modal: modal) {
+        guard panel == nil, Self.isPanel(role, subrole, modal: modal) else {
+          throw AXScanFailure.ambiguousDialog
+        }
+        panel = CFHash(node)
+      }
+    }
+    throw AXScanFailure.nodeLimit
+  }
+
   enum Step {
     case skip, descend
     case control(Control)
@@ -123,18 +175,23 @@ struct AXReader {
   /// The roots define the query. Focused-field queries never claim coverage
   /// of a web page. Only full walks can establish a set of visible buttons.
   func walk(
-    _ roots: [AXUIElement], in target: Surface, limit: Int,
+    _ roots: [AXUIElement], in target: Surface, limit: Int, webDocument: Bool = false,
     visit: (AXUIElement, String, CFHashCode?) throws -> Step
   ) -> AXScan {
+    // A complete foreground page may contain hundreds of structural
+    // wrappers. Background walks and scoped probes keep their tighter caps.
+    let maxChildren = webDocument ? 128 : 32
+    let maxNodes = webDocument ? 1200 : 360
     var queue: [(node: AXUIElement, dialog: CFHashCode?)] = roots.map { ($0, nil) }
     var index = 0
     var found = [Control]()
     var dialogs = Set<CFHashCode>()
+    var panel: CFHashCode?
     do {
       while index < queue.count {
         try check()
         guard found.count < limit else { throw AXScanFailure.controlLimit }
-        guard index < 360 else { throw AXScanFailure.nodeLimit }
+        guard index < maxNodes else { throw AXScanFailure.nodeLimit }
         let (node, ancestor) = queue[index]
         index += 1
         let attrs = try attributes(
@@ -160,19 +217,27 @@ struct AXReader {
           try check()
           guard rect.intersects(target.bounds) else { continue }
           owner = CFHash(node)
+          if webDocument
+            && Self.isPanel(role, subrole, modal: attrs[kAXModalAttribute] as? Bool == true)
+          {
+            panel = owner
+          }
           dialogs.insert(CFHash(node))
           guard dialogs.count == 1 else { throw AXScanFailure.ambiguousDialog }
         }
         switch try visit(node, role, owner) {
         case .skip: continue
-        case .control(let control):
+        case .control(var control):
+          if let panel, panel == control.dialog, control.role.hasSuffix("Field") {
+            control.panelField = true
+          }
           found.append(control)
         case .descend:
           try check()
-          let nodes = try children(node, 33)
+          let nodes = try children(node, maxChildren + 1)
           try check()
-          guard nodes.count <= 32 else { throw AXScanFailure.childLimit }
-          guard queue.count + nodes.count <= 360 else { throw AXScanFailure.nodeLimit }
+          guard nodes.count <= maxChildren else { throw AXScanFailure.childLimit }
+          guard queue.count + nodes.count <= maxNodes else { throw AXScanFailure.nodeLimit }
           queue.append(contentsOf: nodes.map { ($0, owner) })
         }
       }
