@@ -495,9 +495,9 @@ struct TaskRequests {
 
   /// Never carry a task, microphone grant or queued input across a provider change.
   func reloadModels() {
-    pause(stop: true)
-    // Retire the old service context but keep the UI paused until an explicit restart.
-    paused = true
+    pause()
+    // Keep sharing paused across reload, but the replacement service owns a new task book.
+    forgetTaskRequests()
     bridge.stop()
     bridge = bridge.replacement()
     awaitingService = true
@@ -742,9 +742,16 @@ struct TaskRequests {
     }
   }
 
+  private func forgetTaskRequests() {
+    budget?.invalidate()
+    budget = nil
+    requestDeadline = nil
+    taskRequests = TaskRequests()
+  }
+
   private func scheduleDeadline(_ session: Int) {
     let now = uptime
-    if let requestDeadline, now >= requestDeadline { taskRequests = TaskRequests() }
+    if let requestDeadline, now >= requestDeadline { forgetTaskRequests() }
     let duration = Double(minutes * 60)
     let deadline = now + duration
     requestDeadline = deadline
@@ -755,8 +762,7 @@ struct TaskRequests {
         if self.active, self.epoch == session {
           self.pause("Session time limit", stop: true)
         } else if !self.active {
-          self.taskRequests = TaskRequests()
-          self.requestDeadline = nil
+          self.forgetTaskRequests()
         }
       }
     }
@@ -1033,9 +1039,7 @@ struct TaskRequests {
     active = false
     taskRows = []
     if stop {
-      budget?.invalidate()
-      requestDeadline = nil
-      taskRequests = TaskRequests()
+      forgetTaskRequests()
     } else {
       taskRequests.suspend()
     }
