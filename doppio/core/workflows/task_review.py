@@ -5,6 +5,7 @@ import time
 
 from ...domain.decisions import Rejected, question
 from ...domain.tasks import Task, surface
+from ..evidence import Observation, reviewable
 from .checklist import review_checklist
 from .context import Work
 from .stages import review_phases
@@ -33,8 +34,7 @@ async def reconcile(work: Work, item: Task, *, epoch: int, automatic: bool) -> s
         frame = work.desktop.frame
     if (
         not surface(frame)
-        or work.desktop.modal_active
-        or frame.controls_incomplete
+        or not reviewable(work.desktop, frame)
         or time.monotonic() - frame.received > 12
     ):
         raise Rejected("Resume requires a verified foreground window.")
@@ -60,7 +60,7 @@ async def reconcile(work: Work, item: Task, *, epoch: int, automatic: bool) -> s
         if result == "unknown":
             raise Rejected("Progress needs review. Inspect the result before continuing.")
         return result
-    revision = (work.desktop.image_revision, work.desktop.control_revision)
+    binding = Observation.capture(work.desktop, frame)
     state = {"checkpoint": item.context(), "memory": item.summary}
     votes = await work.models.ask(
         state,
@@ -80,14 +80,7 @@ async def reconcile(work: Work, item: Task, *, epoch: int, automatic: bool) -> s
         frame.image,
     )
     work.ui.check_current()
-    if (
-        not frame.same_view(work.desktop.frame)
-        or work.desktop.frame.surface_seq > frame.seq
-        or revision != (work.desktop.image_revision, work.desktop.control_revision)
-        or work.desktop.frame.controls_incomplete
-        or work.desktop.modal_active
-        or time.monotonic() - frame.received >= 12
-    ):
+    if not binding.current(work.desktop) or not reviewable(work.desktop, work.desktop.frame):
         raise Rejected("View changed during task review. Check the window and resume again.")
     if votes.get("progress") == "obsolete":
         item.obsolete = True

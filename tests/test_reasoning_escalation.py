@@ -134,6 +134,19 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.gateway._reasoning.resolve.await_count, 2)
 
+    async def test_order_review_uses_only_a_marked_copy_of_the_selected_point(self):
+        state = {"verify_outcome": True, "proposal": {"op": "click", "x": 0.4, "y": 0.3}}
+        questions = {"next_step": question("Order?", {"match": "Yes", "unknown": "No"})}
+        self.gateway._decide = AsyncMock(return_value={"next_step": "unknown"})
+        with patch("doppio.providers.desktop.target_detail", return_value=("marked", "jpg")) as detail:
+            votes = await self.gateway.ask(state, questions, "original", "png")
+        detail.assert_called_once_with("original", (0.4, 0.3))
+        self.gateway._decide.assert_awaited_once_with(
+            state | {"point_detail": True}, questions, "marked", "jpg", None
+        )
+        self.assertNotIn("point_detail", state)
+        self.assertEqual(votes, {"next_step": "unknown"})
+
     async def test_interruption_abstention_requires_valid_review(self):
         menu = {
             "interruption": question("Effect?", {"interrupt": "Stop", "background": "Side conversation"})

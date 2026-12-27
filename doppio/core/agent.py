@@ -51,7 +51,9 @@ from ..domain.decisions import (
     question,
 )
 from ..domain.tasks import surface as task_surface
+from .attention import attend
 from .candidates import OperationTable, range_editor
+from .evidence import reviewable
 from .intent import control_candidate, edit_mark
 from .scope import asks_for_instructions, may_have_more_steps, names_button
 from .shortcuts import DirectChoices
@@ -168,6 +170,13 @@ def snapshot(work: Work, text: str, source: str, frame: Frame | None, allowed: s
         "assisted_enabled": work.settings.assisted,
         "time": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
     }
+    if (
+        work.attention
+        and frame
+        and frame is work.desktop.frame
+        and work.attention.current(work.desktop.perception)
+    ):
+        state["scene_attention"] = work.attention.hint()
     if frame and frame.desktop:
         state["empty_desktop"] = True
         if frame.desktop_unavailable:
@@ -659,6 +668,7 @@ async def plan_steps(
         and isinstance(initial.alternatives[0], Key)
     )
     proactive = source == "proactive"
+    previous_scene = None
     if work.task and guide:
         work.task.guidance_only = True
     progress = Progress()
@@ -768,12 +778,18 @@ async def plan_steps(
             or frame.surface_seq > step_view.seq
             or frame.incomplete_seq != step_view.incomplete_seq
             or work.desktop.image_revision > step_view.seq
-            or frame.controls_incomplete
-            or work.desktop.modal_active
+            or not reviewable(work.desktop, frame)
             or not work.task
             or work.task.target != task_surface(frame)
         ):
             raise Rejected("The view changed during resumed planning. Inspect before continuing.")
+        # Keep only the preceding step for a possible visual planning request.
+        # Direct choices and explicit outcome comparisons do not need a second decode.
+        prior_scene, previous_scene = previous_scene, None
+        if frame and frame.foreground and not frame.desktop and source in {"typed", "speech"}:
+            scene = work.desktop.perception.snapshot()
+            if scene and scene.frame is frame:
+                previous_scene = scene
         image = frame.image if frame else ""
         observation = (
             Observation.capture(work.desktop, frame)
@@ -1049,6 +1065,18 @@ async def plan_steps(
         if (initialized or traversal) and not plan:
             raise MissingTarget("The selected field could not be verified.")
         if not plan:
+            if (
+                image
+                and prior_scene
+                and previous_scene
+                and prior_scene.revision != previous_scene.revision
+                and prior_scene.frame.surface_seq == previous_scene.frame.surface_seq
+                and (latest := work.desktop.perception.snapshot()) is not None
+                and previous_scene.revision == latest.revision
+            ):
+                attention = await attend(work.desktop.perception, prior_scene, previous_scene)
+                work.ui.check_current()
+                state["scene_attention"] = attention.hint()
             try:
                 plan = await work.models.reason(
                     state, image, mode="guide" if guide else "mac", effort=work.settings.effort
@@ -1125,7 +1153,11 @@ async def plan_steps(
             continue
         if intent == "clarify" and (len(plan.alternatives) != 1 or plan.alternatives[0].op != "ask"):
             raise Rejected("Please clarify the next step.")
-        if proactive and (not observation or not observation.current(work.desktop)):
+        if proactive and (
+            not observation
+            or not observation.current(work.desktop)
+            or (work.attention and not work.attention.current(work.desktop.perception))
+        ):
             return
         if (
             not step
@@ -1310,15 +1342,18 @@ async def plan_steps(
             allowed = {"ask"}
             action = await work.models.select(plan, clarification, "")
         work.ui.check_current()
-        if proactive and (not observation or not observation.current(work.desktop)):
+        if proactive and (
+            not observation
+            or not observation.current(work.desktop)
+            or (work.attention and not work.attention.current(work.desktop.perception))
+        ):
             return
         if intent == "screen_reply" and (not observation or not observation.current(work.desktop)):
             raise Rejected("The shared view changed. Ask again on a current view.")
         if resumed_task and (
             not observation
             or not observation.current(work.desktop)
-            or work.desktop.frame.controls_incomplete
-            or work.desktop.modal_active
+            or not reviewable(work.desktop, work.desktop.frame)
         ):
             raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         stage = state.get("navigation_progress")
@@ -1524,8 +1559,7 @@ async def plan_steps(
         if resumed_task and (
             not observation
             or not observation.current(work.desktop)
-            or work.desktop.frame.controls_incomplete
-            or work.desktop.modal_active
+            or not reviewable(work.desktop, work.desktop.frame)
         ):
             raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         if frame and not frame.foreground and isinstance(action, Press) and plan._routine is not action:
@@ -1568,7 +1602,9 @@ async def plan_steps(
                         image
                         and frame
                         and frame.same_view(work.desktop.frame)
-                        and not frame.controls_incomplete
+                        and not frame.review_blocked
+                        and not work.desktop.frame.review_blocked
+                        and work.desktop.modal_active is not True
                     ):
                         work.task.proof = "visual"
                 if work.task and action.op == "fail":

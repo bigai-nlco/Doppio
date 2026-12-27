@@ -71,6 +71,14 @@ class Frame:
             origin and origin == self.tab_origin == earlier.tab_origin and self.same_form(earlier)
         )
 
+    # A repaint or partial scan cannot discharge a known dialog. This only
+    # gates review, independent of whether a navigation hint is available.
+    modal_unresolved: bool = False
+
+    @property
+    def review_blocked(self) -> bool:
+        return self.controls_incomplete or self.modal_unresolved
+
     def rebound(self, prior: "Frame", turn: int) -> bool:
         if not (
             self.target

@@ -104,12 +104,23 @@ class Controls(Message):
     editor: bool = False
     shortcut_scope: Literal["timeline", "drawing"] | None = None
     incomplete: bool = False
+    partial: bool = False
 
     @model_validator(mode="after")
     def check_coverage(self):
+        if self.partial and (
+            self.seq is None
+            or self.incomplete
+            or self.shortcut_scope
+            or any(item.modal for item in self.items)
+        ):
+            raise ValueError(
+                "Partial hints require a sequence and cannot carry modal or shortcut evidence"
+            )
         origins = [item for item in self.items if item.tab_origin]
         if origins and (
-            self.seq is None
+            self.partial
+            or self.seq is None
             or len(origins) != 1
             or (
                 origins[0].role not in {"AXEmptyField", "AXFocusedField"}

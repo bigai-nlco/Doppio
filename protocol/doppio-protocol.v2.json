@@ -465,6 +465,11 @@
           "title": "Items",
           "type": "array"
         },
+        "partial": {
+          "default": false,
+          "title": "Partial",
+          "type": "boolean"
+        },
         "seq": {
           "anyOf": [
             {

@@ -53,7 +53,7 @@ class ReviewHistory:
             and not task.needs_review
             and not task.handoff
             and surface(frame) == task.target
-            and not frame.controls_incomplete
+            and not frame.review_blocked
             and len(frame.image) <= 3_000_000
         ):
             self.binding = self.identity(task, turn)

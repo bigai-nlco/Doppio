@@ -202,7 +202,7 @@ enum ClientMessage {
 
   static func controls(
     epoch: Int, window: String, seq: Int, items: [Message], page: URL? = nil,
-    incomplete: Bool = false, shortcutScope: String? = nil
+    incomplete: Bool = false, partial: Bool = false, shortcutScope: String? = nil
   )
     -> Message
   {
@@ -214,6 +214,7 @@ enum ClientMessage {
       data["incomplete"] = true
       return data
     }
+    if partial { data["partial"] = true }
     if let shortcutScope { data["shortcut_scope"] = shortcutScope }
     guard let page else { return data }
     if let service = Chrome.service(page) {

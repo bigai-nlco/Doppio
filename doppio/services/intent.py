@@ -6,8 +6,9 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 
 from ..core.candidates import OperationTable
+from ..core.evidence import intent_evidence
 from ..core.intent import InterruptionQuery, interpret
-from ..core.ports import Decisions, Desktop, Metric
+from ..core.ports import Decisions, Metric, Perception
 from ..core.scope import names_button
 from ..core.semantics import MODE_ROUTES, NUMBER_ROUTES
 from ..core.shortcuts import DirectChoices
@@ -17,6 +18,7 @@ from ..core.workflows.windows import WindowRoute
 from ..domain.context import Conversation, Frame
 from ..domain.decisions import Rejected
 from ..domain.intents import Snapshot
+from ..domain.perception import HintsReady
 from ..domain.tasks import TASK_INTENTS, TURN_INTENTS, TaskBook
 from .jobs import Jobs
 
@@ -48,7 +50,7 @@ class IntentCache:
         scheduler: Jobs,
         metric: Metric,
         batch: bool,
-        desktop: Desktop,
+        desktop: Perception,
         tasks: TaskBook | None = None,
     ):
         self.models = models
@@ -112,7 +114,13 @@ class IntentCache:
             ):
                 # An animated field can invalidate the last scan during ASR.
                 # A literal may also be the first command in an open form.
-                await self.desktop.visible_controls(budget=0.9 if literals(text) else 0.32)
+                budget = 0.9 if literals(text) else 0.32
+                try:
+                    await self.desktop.wait_for(
+                        HintsReady(), deadline=asyncio.get_running_loop().time() + budget
+                    )
+                except TimeoutError:
+                    pass
                 if (
                     not origin.same_surface(self.desktop.frame)
                     or self.desktop.frame.surface_seq > origin.seq
@@ -211,20 +219,7 @@ class IntentCache:
     def _evidence(self) -> tuple:
         if self.state.delegation:
             return ()
-        return (
-            self.desktop.windows,
-            self.desktop.image_revision,
-            self.desktop.control_revision,
-            self.desktop.shortcut_scope,
-            self.desktop.service,
-            self.desktop.editor,
-            # Choice indices already resolved to local identities. Retain
-            # every property and the window order, not AX traversal order.
-            tuple(
-                tuple(sorted(item.items()))
-                for item in sorted(self.desktop.controls, key=lambda c: c.get("id", ""))
-            ),
-        )
+        return intent_evidence(self.desktop.snapshot())
 
     def _task_context(self) -> dict | None:
         # An interruption preview describes the next turn. Its foreground goal

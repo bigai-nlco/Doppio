@@ -63,6 +63,7 @@ final class ProtocolFixtureTests: XCTestCase {
         items: [button.json.merging(["modal": true, "enabled": true]) { _, new in new }]),
       ClientMessage.controls(epoch: 1, window: "A", seq: 5, items: [], shortcutScope: "timeline"),
       ClientMessage.controls(epoch: 1, window: "A", seq: 6, items: [], incomplete: true),
+      ClientMessage.controls(epoch: 1, window: "A", seq: 7, items: [button.json], partial: true),
       ClientMessage.controls(
         epoch: 1, window: "A", seq: 7,
         items: [

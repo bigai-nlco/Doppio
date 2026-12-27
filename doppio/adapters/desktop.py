@@ -4,12 +4,12 @@ import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
-from ..core.candidates import workspace_controls
-from ..core.ports import Emit, Metric
+from ..core.evidence import same_control
+from ..core.ports import Emit, Metric, Perception
 from ..domain.actions import APPROVAL_OPS, Approval
-from ..domain.context import ControlBinding, DispatchTiming, Frame
+from ..domain.context import DispatchTiming, Frame
 from ..domain.decisions import (
     BoardNotPosted,
     ButtonNotPosted,
@@ -22,7 +22,9 @@ from ..domain.decisions import (
     ViewNotPosted,
 )
 from ..domain.events import Controls, Observation, Receipt, WindowEntry
+from ..domain.perception import HintsReady, NewButton
 from ..metrics import NAMES
+from ..services.perception import PerceptionService, PerceptionView
 
 _TYPING_SETTLE_SECONDS = 0.8
 _REFUSALS = {
@@ -186,163 +188,100 @@ class NativeDesktop:
         self.before_input = before_input
         self.observed = observed
         self.check_action = check_action
-        self.frame: Frame | None = None
-        self.windows: tuple[WindowEntry, ...] = ()
-        self.controls: list[dict] = []
-        self.service: str | None = None
-        self.shortcut_scope: str | None = None
-        self.editor = False
-        self._labels_ready = asyncio.Event()
-        self._controls_changed = asyncio.Event()
-        self._route_ready = asyncio.Event()
-        self.image_seq = -1
-        self._labels_seq = -1
-        self.changed = asyncio.Event()
+        self._scene = PerceptionService()
+        self._reader = PerceptionView(self._scene)
         self.pending: dict[str, _Pending] = {}
         self._timing: DispatchTiming | None = None
         self._attempt = 0
         self._settling = False
-        self._surface_seq = -1
-        self._last_change: tuple[int, int | None] = (-1, None)
-        self._changed_at = 0.0
-        self.control_revision = 0
-        self._inventory: tuple | None = None
-        self._invalidated = asyncio.Event()
-        self._dialog_ready = False
-        self.modal_active = False
 
     @property
-    def image_revision(self) -> int:
-        """Sequence of the most recent distinct paint, excluding heartbeats."""
-        return self._last_change[0]
+    def perception(self) -> Perception:
+        return self._reader
+
+    @property
+    def generation(self) -> object:
+        return self._scene.generation
+
+    @property
+    def frame(self) -> Frame | None:
+        return self._scene.frame
+
+    @property
+    def windows(self) -> tuple[WindowEntry, ...]:
+        return self._scene.windows
+
+    @property
+    def controls(self) -> list[dict]:
+        return self._scene.controls
+
+    @property
+    def service(self) -> str | None:
+        return self._scene.service
+
+    @property
+    def editor(self) -> bool:
+        return self._scene.editor
+
+    @property
+    def shortcut_scope(self) -> str | None:
+        return self._scene.shortcut_scope
+
+    @property
+    def modal_active(self) -> bool:
+        return self._scene.modal_active
 
     @property
     def invalidated(self) -> asyncio.Event:
-        """Watch one evidence revision without consuming any frame or scan."""
-        if self._invalidated.is_set():
-            self._invalidated = asyncio.Event()
-        return self._invalidated
+        return self._scene.invalidated
 
-    def _invalidate_inventory(self) -> None:
-        self._invalidated.set()
-        self.control_revision += 1
-        self._inventory = None
-        self._dialog_ready = False
+    @property
+    def control_revision(self) -> int:
+        return self._scene.control_revision
 
-    def revoke(self) -> None:
-        self._invalidated.set()
+    @property
+    def image_revision(self) -> int:
+        return self._scene.image_revision
+
+    @property
+    def image_seq(self) -> int:
+        return self._scene.image_seq
+
+    def _cancel_pending(self) -> None:
         self._timing = None
         self._settling = False
-        self.changed.set()
-        self._controls_changed.set()
         for pending in self.pending.values():
             pending.future.cancel()
         self.pending.clear()
 
-    def _clear_controls(self) -> None:
-        self._labels_seq = -1
-        self._dialog_ready = False
-        self.modal_active = False
-        self.controls = []
-        self.shortcut_scope = None
-        self.service = None
-        self.editor = False
-        self._labels_ready.clear()
-        self._route_ready.clear()
+    def revoke(self) -> None:
+        self._scene.revoke()
+        self._cancel_pending()
+
+    def retire_controls(self) -> None:
+        self._scene.retire_controls()
 
     def reset(self) -> None:
-        self.revoke()
-        self._invalidate_inventory()
-        self.frame = None
-        self.windows = ()
-        self.image_seq = self._surface_seq = -1
-        self._last_change = (-1, None)
-        self._clear_controls()
-        self.changed.clear()
+        self._scene.reset()
+        self._cancel_pending()
 
     def observe(self, msg: Observation) -> None:
-        prior = self.frame
-        if prior and msg.seq <= prior.seq:
-            return
-        transition = None
-        if msg.rebound_from:
-            if (
-                not prior
-                or msg.rebound_from != prior.target
-                or msg.app != prior.app
-                or sum(w.key == msg.target and w.front == msg.foreground for w in msg.windows) != 1
-                or sum(w.front for w in msg.windows) != 1
-            ):
-                raise ValueError("Task transition does not match the previous window")
-            transition = (msg.binding_turn, msg.rebound_from, prior.surface_seq)
-        same = prior is not None and (
-            prior.window,
-            prior.app,
-            prior.target,
-            prior.foreground,
-            prior.desktop_unavailable,
-        ) == (
-            msg.window,
-            msg.app,
-            msg.target,
-            msg.foreground,
-            msg.desktop_unavailable,
-        )
-        if not same or msg.desktop_unavailable:
-            self._invalidate_inventory()
-        if msg.desktop_unavailable:
-            # A display filter may be unavailable on an otherwise clear
-            # Finder desktop. Never reuse old screen evidence in that state.
-            self.image_seq = -1
-            if not same:
-                self._surface_seq = msg.seq
-            self._last_change = (-1, None)
-            self._clear_controls()
-            image, captured = "", None
-        elif msg.image:
-            image, captured = msg.image, msg.captured_at_ns
-            was_editable = self.editor or any(c["role"].endswith("Field") for c in self.controls)
-            self._clear_controls()
-            self.image_seq = msg.seq
-            if not same:
-                self._surface_seq = msg.seq
-            if not same or prior.image != image:
-                self._invalidated.set()
-                self._last_change = msg.seq, captured
-                changed_at = time.monotonic()
-                if same and was_editable and self._changed_at:
-                    self.metric("field_repaint_ms", (changed_at - self._changed_at) * 1000)
-                self._changed_at = changed_at
-        elif same and not prior.desktop_unavailable:
-            # Only the latest image is retained. Its original sequence and capture time
-            # survive any number of heartbeat publications, even before the action receipt.
-            image, captured = prior.image, prior.captured_at_ns
-        else:
-            self._clear_controls()
-            raise ValueError("Missing first image for this surface")
-        self.windows = tuple(msg.windows)
-        if not same:
-            self._controls_changed.set()
-        self.frame = Frame(
-            msg.seq,
-            msg.window,
-            msg.app,
-            image,
-            time.monotonic(),
-            captured,
-            msg.target,
-            msg.foreground,
-            msg.desktop,
-            msg.desktop_unavailable,
-            self._surface_seq,
-            controls_incomplete=bool(same and prior.controls_incomplete),
-            incomplete_seq=prior.incomplete_seq if same else -1,
-            bindings=prior.bindings if same and not msg.image else (),
-            control_revision=prior.control_revision if same and not msg.image else None,
-            tab_origin=prior.tab_origin if same and not msg.image else None,
-            transition=prior.transition if same else transition,
-        )
-        self.changed.set()
+        previous = self.frame
+        last_change = self._scene.changed_at
+        editable = self.editor or any(c["role"].endswith("Field") for c in self.controls)
+        self._scene.observe(msg)
+        if (
+            editable
+            and last_change
+            and self._scene.changed_at > last_change
+            and previous
+            and previous.same_surface(self.frame)
+        ):
+            self.metric("field_repaint_ms", (self._scene.changed_at - last_change) * 1000)
+
+    def labels(self, msg: Controls) -> None:
+        if self.permitted() and self._scene.labels(msg):
+            self.metric("scan_incomplete", 1)
 
     async def target_window(self, key: str, *, present: bool) -> Frame:
         """Bind one approved window and wait for an exact, fresh capture acknowledgement."""
@@ -395,97 +334,11 @@ class NativeDesktop:
                         and current.target not in (key, origin.target)
                     ):
                         raise MissingTarget("A different window appeared.")
-                    self.changed.clear()
-                    await self.changed.wait()
+                    await self._scene.wait_update()
         except TimeoutError:
             raise MissingTarget("The selected window did not become ready.") from None
         finally:
             self.pending.pop(token, None)
-
-    def labels(self, msg: Controls) -> None:
-        frame = self.frame
-        if not self.permitted() or not frame or frame.desktop or frame.window != msg.window:
-            return
-        if msg.seq is None:
-            # A legacy unsequenced record cannot restore a retired binding.
-            if self._labels_seq >= 0 or frame.controls_incomplete:
-                return
-        elif not max(self.image_seq, self._labels_seq) <= msg.seq <= frame.seq:
-            return
-        elif msg.incomplete:
-            # Retire pending reviews even if the next scan rediscovers
-            # exactly the same controls on unchanged pixels.
-            self._invalidate_inventory()
-            self._clear_controls()
-            self._labels_seq = msg.seq
-            self.frame = replace(
-                frame,
-                controls_incomplete=True,
-                incomplete_seq=msg.seq,
-                bindings=(),
-                control_revision=None,
-                tab_origin=None,
-            )
-            self._controls_changed.set()
-            self.changed.set()
-            self.metric("scan_incomplete", 1)
-            return
-        else:
-            if frame.controls_incomplete and msg.seq == self._labels_seq:
-                return
-            self._labels_seq = msg.seq
-        modal = any(item.modal for item in msg.items)
-        self.modal_active = modal
-        self.controls = [
-            item.model_dump(exclude_none=True)
-            for item in msg.items
-            if item.enabled is not False and (not modal or item.modal)
-        ]
-        self.shortcut_scope = (
-            msg.shortcut_scope if frame.foreground and not modal and msg.seq is not None else None
-        )
-        self.service = msg.service if frame.app == "com.google.Chrome" else None
-        self.editor = bool(self.service and self.service != "other" and msg.editor)
-        inventory = (
-            self.service,
-            self.editor,
-            self.shortcut_scope,
-            modal,
-            workspace_controls(self.controls),
-        )
-        if self._inventory != inventory:
-            self._invalidated.set()
-            self._inventory = inventory
-            self.control_revision += 1
-        sequenced = msg.seq is not None and not modal
-        self.frame = replace(
-            frame,
-            controls_incomplete=False,
-            bindings=tuple(
-                ControlBinding(c["id"], c["role"], c["label"], self.service, self.editor)
-                for c in self.controls
-                if sequenced
-            ),
-            control_revision=self.control_revision if sequenced else None,
-            tab_origin=next((c["id"] for c in self.controls if c.get("tab_origin")), None)
-            if sequenced
-            else None,
-        )
-        self._dialog_ready = bool(
-            msg.seq is not None
-            and frame.foreground
-            and modal
-            and any(c["role"] == "AXButton" and c.get("enabled") is True for c in self.controls)
-        )
-        self._route_ready.set()
-        self._controls_changed.set()
-        self.changed.set()
-        # A repaint can confirm the editor route without yielding any
-        # field IDs. Let a pending edit wait for the next complete scan.
-        if self.editor and not self.controls:
-            self._labels_ready.clear()
-        else:
-            self._labels_ready.set()
 
     async def visible_controls(
         self,
@@ -496,57 +349,37 @@ class NativeDesktop:
         quiet: float = 0,
     ) -> None:
         """Give parallel AX discovery a chance to catch up with a changed image."""
-        if after_buttons is not None and self.frame:
-            origin = self.frame
-            # A modal AX scan can precede the end of an opening animation.
-            # Spend only the remaining quiet interval within the scan budget.
-            # A heartbeat or another identical scan never restarts that clock.
-            try:
-                async with asyncio.timeout(budget):
-                    while origin.same_surface(self.frame):
-                        self.ensure_current()
-                        if any(
-                            c["role"] == "AXButton" and c["id"] not in after_buttons
-                            for c in self.controls
-                        ):
-                            remaining = self._changed_at + quiet - time.monotonic()
-                            if remaining <= 0:
-                                break
-                            await asyncio.sleep(remaining)
-                            continue
-                        self._controls_changed.clear()
-                        await self._controls_changed.wait()
-            except TimeoutError:
-                self.metric("goal_scan_timeout", 1)
-                if quiet and time.monotonic() < self._changed_at + quiet:
-                    self.ensure_current()
-                    self.metric("goal_unsettled", 1)
-                    raise UnverifiedReaction("The result is still changing.") from None
-            self.ensure_current()
-            return
-        ready = self._route_ready if route_only else self._labels_ready
-        if self.frame and (not ready.is_set() or quiet):
+        deadline = asyncio.get_running_loop().time() + budget
+
+        buttons = after_buttons is not None
+        condition = NewButton(frozenset(after_buttons)) if buttons else HintsReady(route_only)
+        scene = self.perception.snapshot()
+        if scene and (buttons or quiet or not condition.matches(scene)):
             started = time.monotonic()
             try:
-                async with asyncio.timeout(budget):
-                    while self.frame:
+                async with asyncio.timeout_at(deadline):
+                    while True:
                         self.ensure_current()
-                        if not ready.is_set():
-                            await ready.wait()
-                            continue
-                        # A late scan and the last repaint share a single budget.
-                        # A heartbeat does not extend the quiet interval.
-                        remaining = self._changed_at + quiet - time.monotonic()
-                        if remaining <= 0 or any(c.get("modal") for c in self.controls):
+                        ready = await self.perception.wait_for(condition, deadline=deadline)
+                        # Keep the existing pixel clock. Scan readiness and quiet
+                        # time share a budget and a heartbeat never restarts it.
+                        remaining = self._scene.changed_at + quiet - time.monotonic()
+                        if remaining <= 0 or (not buttons and any(c.modal for c in ready.controls)):
                             break
-                        await asyncio.sleep(remaining)
+                        await self._scene.wait_update(remaining)
+                        if (
+                            not scene.frame.same_surface(self.frame)
+                            or self.frame.surface_seq > scene.frame.seq
+                        ):
+                            raise Rejected("Window changed during control discovery.")
             except TimeoutError:
-                self.metric("scan_timeout", 1)
-                if quiet and time.monotonic() < self._changed_at + quiet:
+                self.metric("goal_scan_timeout" if buttons else "scan_timeout", 1)
+                if quiet and time.monotonic() < self._scene.changed_at + quiet:
                     self.ensure_current()
                     self.metric("goal_unsettled", 1)
                     raise UnverifiedReaction("The result is still changing.") from None
-            self.metric("scan_wait_ms", (time.monotonic() - started) * 1000)
+            if not buttons:
+                self.metric("scan_wait_ms", (time.monotonic() - started) * 1000)
         self.ensure_current()
 
     def receive(self, msg: Receipt) -> None:
@@ -558,8 +391,7 @@ class NativeDesktop:
     async def next_frame(self, after: int, window: str | None = None) -> Frame:
         async with asyncio.timeout(4):
             while not self.frame or self.frame.seq <= after:
-                self.changed.clear()
-                await self.changed.wait()
+                await self._scene.wait_update()
             if window and self.frame.window != window:
                 raise Rejected("Window changed. Control released.")
             return self.frame
@@ -574,7 +406,7 @@ class NativeDesktop:
             and current.foreground
             and before.same_surface(current)
             and current.seq > pending.receipt_seq
-            and self._surface_seq <= pending.sent_seq < self._last_change[0]
+            and self._scene.surface_seq <= pending.sent_seq < self._scene.last_change[0]
             and current.image != before.image
         ):
             return current
@@ -615,7 +447,7 @@ class NativeDesktop:
                     if self._timing is not timing or not self.permitted() or not current:
                         raise Rejected("Control released while waiting for the screen.")
                     if not destinations and (
-                        self._surface_seq > timing.sent_seq or not before.same_surface(current)
+                        self._scene.surface_seq > timing.sent_seq or not before.same_surface(current)
                     ):
                         raise Rejected("Window changed. Control released.")
                     # Focus can change without changing any pixels. Only an explicit
@@ -641,28 +473,23 @@ class NativeDesktop:
                         and timing.shows_after(self.image_seq, current.captured_at_ns)
                         and (
                             not require_change
-                            or (timing.shows_after(*self._last_change) and current.image != before.image)
+                            or (
+                                timing.shows_after(*self._scene.last_change)
+                                and current.image != before.image
+                            )
                         )
                     ):
                         # A transition can paint its first frame before a
                         # dialog or result has settled. Heartbeats never
                         # restart this interval or move the response deadline.
-                        remaining = self._changed_at + quiet - time.monotonic()
+                        remaining = self._scene.changed_at + quiet - time.monotonic()
                         if remaining > 0:
-                            if watch_dialog and self._dialog_ready:
+                            if watch_dialog and self._scene.dialog_ready:
                                 # A fresh modal is an intermediate state. The
                                 # continuation still needs its own visual review.
                                 self.metric("dialog_ready", 1)
                             else:
-                                if watch_dialog:
-                                    self._controls_changed.clear()
-                                    try:
-                                        async with asyncio.timeout(remaining):
-                                            await self._controls_changed.wait()
-                                    except TimeoutError:
-                                        pass
-                                else:
-                                    await asyncio.sleep(remaining)
+                                await self._scene.wait_update(remaining)
                                 continue
                         if current.image != before.image:
                             self.metric("observed_change", 1)
@@ -670,8 +497,7 @@ class NativeDesktop:
                                 self.observed()
                         return current
                     # Single event loop. Register without yielding between the scan and wait.
-                    self.changed.clear()
-                    await self.changed.wait()
+                    await self._scene.wait_update()
         except TimeoutError:
             self.metric("settle_timeout", 1)
             if not self.frame or self.frame.seq <= timing.sent_seq:
@@ -686,9 +512,9 @@ class NativeDesktop:
                 ) from None
             self.metric("settle_wrong_view", 1)
             if timing.posted_at_ns is not None:
-                if current.captured_at_ns is None or self._last_change[1] is None:
+                if current.captured_at_ns is None or self._scene.last_change[1] is None:
                     self.metric("settle_missing_clock", 1)
-                elif self._last_change[1] <= timing.posted_at_ns:
+                elif self._scene.last_change[1] <= timing.posted_at_ns:
                     self.metric("settle_early_frame", 1)
             raise UnverifiedReaction("No verified screen reaction. Inspect before continuing.") from None
         finally:
@@ -706,32 +532,6 @@ class NativeDesktop:
     def awaiting_evidence(self) -> bool:
         return bool(self.pending) or self._settling
 
-    @staticmethod
-    def _same_control(action: dict, reviewed: Frame, current: Frame) -> bool:
-        if action["op"] == "fill" and len(action.get("fields", ())) == 1:
-            key, roles = action["fields"][0]["id"], {"AXEmptyField"}
-        elif action["op"] == "press":
-            key, roles = action.get("id"), {"AXButton", "AXLink", "AXSearchResult"}
-        elif action["op"] == "insert":
-            key, roles = action.get("id"), {"AXInsertField"}
-        else:
-            return False
-        original = [item for item in reviewed.bindings if item.id == key]
-        latest = [item for item in current.bindings if item.id == key]
-        return (
-            len(original) == 1
-            and latest == original
-            and original[0].role in roles
-            and all(
-                sum(
-                    b.role == original[0].role and b.label.casefold() == original[0].label.casefold()
-                    for b in view.bindings
-                )
-                == 1
-                for view in (reviewed, current)
-            )
-        )
-
     async def _reviewed_frame(
         self, reviewed: Frame, current: Frame, *, typing: bool, scoped: dict | None
     ) -> Frame:
@@ -742,10 +542,18 @@ class NativeDesktop:
         try:
             async with asyncio.timeout(max(0, deadline - start)):
                 while not reviewed.same_view(current):
-                    if scoped and self._same_control(scoped, reviewed, current):
+                    if (
+                        scoped
+                        and scoped["op"] in {"press", "fill", "insert"}
+                        and (
+                            current.incomplete_seq != reviewed.incomplete_seq
+                            or current.controls_incomplete
+                        )
+                    ):
+                        raise Rejected("Control discovery failed during review.")
+                    if scoped and same_control(scoped, reviewed, current):
                         return current
-                    self.changed.clear()
-                    await self.changed.wait()
+                    await self._scene.wait_update()
                     self.ensure_current()
                     current = self.frame
                     if (
@@ -787,7 +595,9 @@ class NativeDesktop:
             or action["op"] not in APPROVAL_OPS
         ):
             raise Rejected("Invalid protected action.")
-        if frame.desktop and (action["op"] not in {"open", "search"} or self._surface_seq > frame.seq):
+        if frame.desktop and (
+            action["op"] not in {"open", "search"} or self._scene.surface_seq > frame.seq
+        ):
             raise Rejected("Open an application before interacting with a window.")
         if not current.foreground and not (
             action["op"] == "press"
@@ -849,7 +659,7 @@ class NativeDesktop:
             and (
                 review_invalidated.is_set()
                 or self.modal_active
-                or self.frame.controls_incomplete
+                or self.frame.review_blocked
                 or self.frame.incomplete_seq != frame.incomplete_seq
                 or (
                     frame.control_revision is not None
@@ -860,7 +670,7 @@ class NativeDesktop:
             )
         ):
             raise Rejected("The view changed before resumed input. Inspect before continuing.")
-        if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
+        if (bind_view or action["op"] == "type") and self._scene.surface_seq > frame.seq:
             raise Rejected("Input target changed. No input was dispatched.")
         if action["op"] in {"press", "fill", "insert"} and (
             frame.controls_incomplete
@@ -883,8 +693,8 @@ class NativeDesktop:
             # A repainted insertion uses the original Mac snapshot for its local caret proof.
             frame = current
         self._attempt += 1
-        if action["op"] in {"fill", "insert"} and self._changed_at:
-            self.metric("field_view_age_ms", (sent - self._changed_at) * 1000)
+        if action["op"] in {"fill", "insert"} and self._scene.changed_at:
+            self.metric("field_view_age_ms", (sent - self._scene.changed_at) * 1000)
         self.metric("dispatch_attempt", self._attempt)
         token = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
@@ -902,7 +712,7 @@ class NativeDesktop:
         try:
             if action["op"] in {"open", "search"}:
                 self.metric("active_service", int(self.service is not None))
-                self._clear_controls()
+                self.retire_controls()
             elif action["op"] == "press":
                 self.metric(
                     "in_place_button",

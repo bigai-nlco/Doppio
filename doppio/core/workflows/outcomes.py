@@ -270,8 +270,8 @@ class TurnGoal:
                 or not frame
                 or not frame.same_view(desktop.frame)
                 or not frame.image
-                or frame.controls_incomplete
-                or desktop.frame.controls_incomplete
+                or frame.review_blocked
+                or desktop.frame.review_blocked
                 or _modal(desktop)
             ):
                 raise UnverifiedReaction("Completion evidence changed during review.")
@@ -323,8 +323,8 @@ class TurnGoal:
             or (self.incomplete and self.incomplete.same_view(frame))
             or not frame
             or not frame.foreground
-            or frame.controls_incomplete
-            or (work.desktop.frame and work.desktop.frame.controls_incomplete)
+            or frame.review_blocked
+            or (work.desktop.frame and work.desktop.frame.review_blocked)
             or not self.origin.same_surface(frame)
             or self.origin.same_view(frame)
             or not state.get("verify_outcome")
@@ -385,7 +385,7 @@ class TurnGoal:
         def unchanged() -> bool:
             work.ui.check_current()
             self.check(desktop.frame)
-            if desktop.frame.controls_incomplete:
+            if desktop.frame.review_blocked:
                 raise UnverifiedReaction("Control discovery is incomplete.")
             if _modal(desktop):
                 raise UnverifiedReaction("A new dialog needs attention.")
@@ -420,7 +420,7 @@ class TurnGoal:
                 self.check(current)
                 if (
                     self.origin.same_view(current)
-                    or current.controls_incomplete
+                    or current.review_blocked
                     or (self.incomplete and self.incomplete.same_view(current))
                     or (not frame.same_view(current) and not current.continues(frame))
                     or _modal(desktop)
