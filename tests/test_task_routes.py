@@ -26,8 +26,8 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         self.send("frame", app="source", window="A", seq=1, image="first")
         self.book = self.session.tasks
 
-    def send(self, event, **fields):
-        self.session.accept(dict(epoch=1, event=event, **fields))
+    def send(self, event, epoch=1, **fields):
+        self.session.accept(dict(epoch=epoch, event=event, **fields))
 
     def output(self, event):
         return [e for e in self.events if e["event"] == event]
@@ -46,6 +46,34 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         self.session.heard("start", "")
         self.session.heard("final", text)
         await self.settle()
+
+    async def check_guidance_amendment(self, command, text):
+        item = self.book.begin("Update the report", self.session.frame)
+        self.send("takeover", serial=1)
+        self.send("control", epoch=2, mode="start", control=False)
+        self.send("frame", epoch=2, app="source", window="A", seq=1, image="document")
+        self.send("say", epoch=2, text=f"{command} {text}")
+        await self.settle()
+        self.assertTrue(item.handoff)
+        self.assertEqual(item.revision if command == "/revise" else item.supplements[-1], text)
+        self.assertTrue(item.guidance_only)
+        self.models.reason.assert_not_awaited()
+
+        self.send("control", epoch=3, mode="start", control=True)
+        self.send("frame", epoch=3, app="source", window="A", seq=1, image="fresh")
+        self.models.ask.return_value = {"progress": "remaining"}
+        self.send("say", epoch=3, text=f"/resume {item.id}")
+        await self.settle()
+        self.assertTrue(item.resumed)
+        self.assertTrue(item.guidance_only)
+        self.assertNotIn("click", self.models.reason.await_args.args[0]["available_ops"])
+        self.assertFalse(self.output("action"))
+
+    async def test_revision_without_control_stays_guidance_only_after_handback(self):
+        await self.check_guidance_amendment("/revise", "Select the last page")
+
+    async def test_detail_without_control_stays_guidance_only_after_handback(self):
+        await self.check_guidance_amendment("/detail", "The report has three pages")
 
     async def test_spoken_number_overrides_offer_on_same_surface(self):
         first = self.paused("Read the title")

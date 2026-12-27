@@ -41,6 +41,7 @@ def amend_task(
     intent: str,
     text: str,
     *,
+    control: bool,
     explicit: bool = False,
     grouped: bool = False,
 ) -> Resume | str:
@@ -61,7 +62,8 @@ def amend_task(
     attached = item is book.current or item is book.interrupted
     ongoing = attached and item.status != "review" and not item.needs_review
     item.amend(text if intent == "revise_task" else "", text if intent == "supplement_task" else "")
-    item.guidance_only |= asks_for_instructions(text)
+    # An amendment can outlive this control setting while waiting for handback.
+    item.guidance_only |= not control or asks_for_instructions(text)
     if grouped or item.handoff or not (explicit or ongoing):
         return f"Updated #{item.id}. Use /resume {item.id} when ready."
     return Resume(item, amended=text)
@@ -112,7 +114,7 @@ def admit(
             return "Choose a paused task with /resume NUMBER or give a new instruction."
         if intent == "handback_task":
             return Resume(item)
-        return amend_task(book, frame, item, intent, text, explicit=bool(local))
+        return amend_task(book, frame, item, intent, text, control=control, explicit=bool(local))
     if intent == "insert_task":
         return Start("command", book.insert(state, text, frame))
     if local or intent in TASK_INTENTS:
