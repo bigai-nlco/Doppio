@@ -288,6 +288,34 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["scene_attention"]["changed_regions"], ["middle-center"])
         self.assertFalse(any(e["event"] == "action" for e in self.events))
 
+    async def test_late_scan_refreshes_planning_without_stale_attention(self):
+        self.send("control", mode="start", control=True)
+        self.frame(1, pixels())
+        second = pixels(box=(70, 35, 90, 52))
+        wait = plan("wait", ms=40).model_copy(update={"more": True})
+        self.policy.reason.side_effect = [wait, plan()]
+
+        def choose(proposal, *args):
+            if proposal is wait:
+                asyncio.get_running_loop().call_soon(self.frame, 2, second)
+            return proposal.alternatives[0]
+
+        async def scan(*args):
+            self.send("controls", seq=2, window="w", items=[FIRST])
+            return None
+
+        self.policy.select.side_effect = choose
+        with patch("doppio.core.attention.asyncio.to_thread", side_effect=scan) as decode:
+            self.send("say", text="Check again after the view updates")
+            await self.session.jobs["work"]
+        decode.assert_awaited_once()
+        self.assertEqual(self.policy.reason.await_count, 2)
+        state, image = self.policy.reason.await_args.args[:2]
+        self.assertEqual(image, second)
+        self.assertNotIn("scene_attention", state)
+        self.assertEqual(state["controls"][0]["id"], FIRST["id"])
+        self.assertFalse(any(e["event"] == "action" for e in self.events))
+
     async def test_proactive_result_cannot_outlive_transient_workspace_change(self):
         self.send("control", mode="start", proactive=True)
         self.frame(1, pixels())
