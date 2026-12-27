@@ -129,13 +129,23 @@ class TaskRow(Strict):
 
 
 class TaskSnapshot(Envelope):
+    resumed: int | None = Field(default=None, gt=0, le=2**63 - 1)
     revised: int | None = Field(default=None, gt=0, le=2**63 - 1)
     automatic: bool = False
     event: Literal["tasks"]
     items: list[TaskRow] = Field(max_length=TASK_LIMIT)
 
     @model_validator(mode="after")
-    def check_revision(self):
+    def check_task_bindings(self):
+        if self.resumed is not None:
+            running = [row for row in self.items if row.status == "running"]
+            if (
+                self.revised is not None
+                or len(running) != 1
+                or running[0].bookmark
+                or running[0].id != self.resumed
+            ):
+                raise ValueError("Resume requires one matching live running task")
         if self.revised is not None and not any(
             row.id == self.revised
             and not row.bookmark
@@ -196,6 +206,7 @@ class BoundRequest(Envelope):
 class Proposal(BoundRequest):
     event: Literal["action"]
     action: DesktopAction
+    literal_task: int | None = Field(default=None, gt=0, le=2**63 - 1)
     routine: bool = False
     approval: a.Approval | None = None
 
@@ -213,6 +224,8 @@ class Proposal(BoundRequest):
 
     @model_validator(mode="after")
     def verified_scope(self):
+        if self.literal_task is not None and self.action.op != "select_text":
+            raise ValueError("Only a selection can reference a task literal")
         if self.approval and (self.routine or self.action.op not in a.APPROVAL_OPS):
             raise ValueError("Invalid approval scope")
         return self

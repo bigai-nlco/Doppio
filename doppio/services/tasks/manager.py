@@ -1,13 +1,14 @@
 """Session-local task operations. The caller owns scheduling and all desktop execution."""
 
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from ...core.workflows.checklist import StaleChecklist
 from ...core.workflows.context import Work
 from ...domain.context import Conversation, Frame
-from ...domain.decisions import Rejected
+from ...domain.decisions import Rejected, Uncertain
 from ...domain.intents import Turn
 from ...domain.tasks import Task, TaskBook, surface
 from . import admission, lifecycle
@@ -16,7 +17,7 @@ from .batch import Admission, report
 from .commands import list_tasks
 from .lifecycle import Continuation
 from .monitoring import review_pending, visual_watches
-from .references import spoken_task
+from .references import resolve_task_reference
 
 
 class TaskManager:
@@ -43,17 +44,55 @@ class TaskManager:
             ],
         }
 
-    def hold_revision(self, frame: Frame | None) -> None:
-        """Fail closed only for an unambiguous paused task on the current surface."""
+    def _revision_target(self, frame: Frame | None) -> Task | None:
+        """Only a unique, editable task on this surface can own a failed correction."""
         item = self.book.focus()
         if (
             item
             and item.status in {"paused", "review"}
             and not item.queued
+            and not item.bookmark
             and item.target
             and item.target == surface(frame)
-            and len(self.book.candidates()) == 1
+            and all(other is item or other.queued for other in self.book.candidates())
         ):
+            return item
+        return None
+
+    @contextmanager
+    def resolving(
+        self, work: Work, request: Request, origin: Frame | None, *, reference: str | None = None
+    ) -> Iterator[None]:
+        """Guard committed routing only. Planning, speculation and stale turns cannot hold a goal."""
+        target = self._revision_target(origin)
+        version = target.spec.version if target else None
+        try:
+            yield
+        except Exception as error:
+            # Transport errors can also leave a correction unresolved. Cancellation
+            # bypasses this handler, and a superseded job must not change the task.
+            work.ui.check_current()
+            # A rejected explicit task number must never implicate a different task.
+            if reference and (
+                reference not in {"revise_task", "supplement_task"}
+                or (isinstance(error, Rejected) and not isinstance(error, Uncertain))
+            ):
+                raise
+            frame = work.desktop.frame
+            if (
+                request.source in {"typed", "speech"}
+                and target
+                and target.spec.version == version
+                and origin
+                and frame
+                and frame.surface_seq <= origin.seq
+                and self._revision_target(frame) is target
+            ):
+                self.hold_revision(frame)
+            raise
+
+    def hold_revision(self, frame: Frame | None) -> None:
+        if item := self._revision_target(frame):
             item.revision_pending = True
             self._publish()
             item.check_revision()
@@ -138,8 +177,13 @@ class TaskManager:
             self._speech_interruption = current
 
     def preserve_pending(self, request: Request, *, control: bool) -> None:
-        if self._routing and request.local == ("pause_task", ""):
-            # Explicit pause commits the request even if classification has not finished.
+        if not self._routing or not request.local:
+            return
+        command, argument = request.local
+        if (command == "pause_task" and not argument) or (
+            command == "new_task" and argument and len(request.text) <= 5000
+        ):
+            # Both commands set aside the pending goal before revocation cancels routing.
             pending, origin = self._routing
             self.book.begin(pending, origin).guidance_only = not control
 
@@ -246,15 +290,23 @@ class TaskManager:
         else:
             try:
                 named = None
-                if request.source == "speech" and intent in {
-                    "resume_task",
-                    "handback_task",
-                    "pause_task",
-                    "cancel",
-                    "revise_task",
-                    "supplement_task",
-                }:
-                    named = await spoken_task(work.models, self.book, request.text, intent)
+                if (
+                    not request.local
+                    and request.source in {"speech", "typed"}
+                    and intent
+                    in {
+                        "resume_task",
+                        "handback_task",
+                        "pause_task",
+                        "cancel",
+                        "revise_task",
+                        "supplement_task",
+                    }
+                ):
+                    with self.resolving(work, request, work.desktop.frame, reference=intent):
+                        named = await resolve_task_reference(
+                            work.models, self.book, request.text, intent
+                        )
                     work.ui.check_current()
                 revised = self.book.focus() if intent == "revise_task" else None
                 previous = revised.spec.version if revised else None
@@ -270,6 +322,9 @@ class TaskManager:
                 )
                 if revised and revised.spec.version != previous:
                     self._publish(revised=revised.id)
+                elif request.local and intent == "queue_task":
+                    # The host needs the new paused row before idle clears its submission.
+                    self._publish()
             except Rejected as exc:
                 work.ui.check_current()
                 decision = str(exc)

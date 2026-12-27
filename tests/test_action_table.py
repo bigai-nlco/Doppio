@@ -334,6 +334,12 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(action["routine"])
         self.models._reasoning.reason.assert_not_awaited()
 
+        self.send(
+            "receipt", id=action["id"], result="ok", info="Verified filled text. Nothing submitted."
+        )
+        await self.actions()
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+
     async def field_review_after_repaint(self, *, deny=False):
         field = dict(self.field, role="AXInsertField")
 
@@ -385,6 +391,24 @@ class ActionTable(unittest.IsolatedAsyncioTestCase):
         (action,) = actions
         self.assertEqual(action["seq"], 2)
         self.assertEqual(action["action"], {"op": "insert", "id": self.field["id"], "text": "Violet"})
+
+        self.send(
+            "receipt", id=action["id"], result="ok", info="Verified inserted range. Nothing submitted."
+        )
+        await self.actions()
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+
+    async def test_caret_confirmation_does_not_certify_direct_text(self):
+        actions, _ = await self.field_review_after_repaint()
+        (action,) = actions
+        self.send(
+            "receipt",
+            id=action["id"],
+            result="ok",
+            info="Inserted plain text in 1 fields. Caret movement checked. Nothing submitted.",
+        )
+        await self.actions()
+        self.assertEqual(self.session.tasks.records[1].status, "review")
 
     async def test_field_repaint_cannot_retry_a_safety_denial(self):
         actions, reviews = await self.field_review_after_repaint(deny=True)

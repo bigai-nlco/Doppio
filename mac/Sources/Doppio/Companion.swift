@@ -5,7 +5,19 @@ import SwiftUI
 /// Session-only, never derived from a task title or a model response.
 struct TaskRequests {
   private var instructions: [Int: String] = [:]
-  private var resumed: (id: Int, turn: Int)?
+  private var priorInstructions: [Int: [String]] = [:]
+  private var running: (id: Int, turn: Int, submission: String)?
+  private var queued: Set<Int> = []
+  private var pausedAdmissionTurn: Int?
+  private var routing: (turn: Int, text: String)?
+  private var resumed: (id: Int, turn: Int, submission: String)?
+
+  mutating func suspend() {
+    running = nil
+    resumed = nil
+    pausedAdmissionTurn = nil
+    routing = nil
+  }
 
   mutating func advanceAside(from turn: Int, to next: Int) {
     guard next > turn, next == turn + 1, resumed?.turn == turn else {
@@ -16,42 +28,108 @@ struct TaskRequests {
   }
 
   mutating func update(
-    _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil
+    _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil,
+    resumedID: Int? = nil
   ) {
+    let previousRouting = routing
+    routing = nil
     let live = rows.filter(\.liveRequest)
     instructions = instructions.filter { id, _ in live.contains { $0.id == id } }
+    priorInstructions = priorInstructions.filter { instructions[$0.key] != nil }
+    let running = live.filter { $0.status == .running }
+    self.running = nil
+    if running.count == 1, let row = running.first, let submitted, !submitted.isEmpty {
+      self.running = (row.id, turn, submitted)
+    }
+    let pending = queued
+    queued = queued.filter { id in live.contains { $0.id == id && $0.status == .paused } }
     if let revised {
+      queued.remove(revised)
       // The service identifies the task. Only this turn's local submission supplies text.
       resumed = nil
+      let previousText = instructions.removeValue(forKey: revised)
       guard live.contains(where: { $0.id == revised }),
-        previous.contains(where: { $0.id == revised && $0.liveRequest })
-      else { return }
-      instructions[revised] = nil
-      guard let submitted else { return }
+        previous.contains(where: { $0.id == revised && $0.liveRequest }), let submitted
+      else {
+        priorInstructions[revised] = nil
+        return
+      }
       let parts = submitted.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
       if parts.first == "/revise", parts.count == 2 {
         instructions[revised] = String(parts[1])
       } else if let first = parts.first, !first.hasPrefix("/") {
         instructions[revised] = submitted
       }
+      if instructions[revised] == nil {
+        priorInstructions[revised] = nil
+      } else if let previousText {
+        // The service accepts at most eight amendments per task.
+        priorInstructions[revised] = Array(((priorInstructions[revised] ?? []) + [previousText]).suffix(8))
+      }
       return
     }
-    let running = live.filter { $0.status == .running }
-    guard running.count == 1, let row = running.first, let submitted else {
+    guard let submitted else {
       resumed = nil
       return
     }
     let command = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
       .split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
+    let added = rows.filter { row in !previous.contains { $0.id == row.id } }
+    // Invalidation publishes a snapshot before routing admits the typed request.
+    // Only the immediately following pause or insertion can create it already paused.
+    if running.isEmpty, added.isEmpty, let first = command.first, !first.hasPrefix("/") {
+      routing = (turn, submitted)
+    }
+    let preserving =
+      (command.first == "/pause" && command.count == 1)
+      || (command.first == "/new" && command.count == 2)
+    if command.first == "/queue" || (preserving && previousRouting != nil && running.isEmpty) {
+      resumed = nil
+      guard !added.isEmpty, pausedAdmissionTurn != turn else { return }
+      pausedAdmissionTurn = turn
+      guard running.isEmpty, added.count == 1, let row = added.first,
+        row.liveRequest, row.status == .paused, row.resumable, row.parent == nil,
+        !row.handoff, row.steps == 0, row.proposals == 0, row.receipt == .none, row.progress.isEmpty
+      else { return }
+      if command.first == "/queue", command.count == 2 {
+        queued.insert(row.id)
+        instructions[row.id] = String(command[1])
+      } else if preserving, let previousRouting, previousRouting.turn == turn - 1 {
+        instructions[row.id] = previousRouting.text
+      }
+      return
+    }
+    guard running.count == 1, let row = running.first else {
+      resumed = nil
+      return
+    }
     let prior = previous.first { $0.id == row.id }
-    if command.first == "/resume" {
-      guard command.count == 2, command[1] == String(row.id),
-        prior?.resumable == true || (resumed?.id == row.id && resumed?.turn == turn)
+    if let active = resumed, active.turn == turn, active.id == row.id,
+      active.submission.utf8.elementsEqual(submitted.utf8),
+      resumedID == nil || resumedID == row.id
+    {
+      return
+    }
+    let viaNext = command.first == "/next"
+    let viaResume = command.first == "/resume"
+    if viaNext || viaResume || resumedID != nil {
+      let explicitID = viaResume && command.count == 2 && command[1] == String(row.id)
+      let natural = command.first.map { !$0.hasPrefix("/") } == true
+      let identified = resumedID == row.id && (natural || (viaResume && command.count == 1))
+      // An automatic return can follow an explicit child resume in the same turn.
+      // Require the service-selected parent and a newly completed child, even for /new.
+      let returning = resumedID == row.id && rows.contains { child in
+        child.parent == row.id && child.status == .finished
+          && previous.contains { $0.id == child.id && $0.parent == row.id && $0.liveRequest }
+      }
+      guard resumed?.turn != turn || returning, prior?.liveRequest == true, prior?.resumable == true,
+        resumedID == nil || resumedID == row.id,
+        returning || explicitID || identified || (viaNext && command.count == 1 && pending.contains(row.id))
       else {
         resumed = nil
         return
       }
-      resumed = (row.id, turn)
+      resumed = (row.id, turn, submitted)
       return
     }
     resumed = nil
@@ -63,12 +141,26 @@ struct TaskRequests {
     }
   }
 
-  func resolve(_ submitted: String, turn: Int) -> String {
-    let command = submitted.split(whereSeparator: { $0.isWhitespace })
-    guard command.first == "/resume" else { return submitted }
-    guard let resumed, resumed.turn == turn, command.count == 2, command[1] == String(resumed.id)
-    else { return "" }
-    return instructions[resumed.id] ?? ""
+  func resolve(
+    _ submitted: String, turn: Int, literalTask: Int? = nil, literal: String? = nil
+  ) -> String {
+    if let literalTask {
+      guard let running, running.id == literalTask, running.turn == turn,
+        running.submission.utf8.elementsEqual(submitted.utf8), let literal, !literal.isEmpty
+      else { return "" }
+      let command = submitted.split(whereSeparator: { $0.isWhitespace }).first
+      if command == "/resume" || command == "/next" || command == "/new" {
+        guard resumed?.id == literalTask, resumed?.turn == turn else { return "" }
+      }
+      return priorInstructions[literalTask]?.last {
+        $0.range(of: literal, options: .literal) != nil
+      } ?? ""
+    }
+    if let resumed, resumed.turn == turn, resumed.submission.utf8.elementsEqual(submitted.utf8) {
+      return instructions[resumed.id] ?? ""
+    }
+    let first = submitted.split(whereSeparator: { $0.isWhitespace }).first
+    return first == "/resume" || first == "/next" ? "" : submitted
   }
 }
 
@@ -191,6 +283,7 @@ struct TaskRequests {
   private var minutes = 30
   private let activity: ActivityMonitoring
   private var budget: Timer?
+  private var requestDeadline: TimeInterval?
   private var hold = false
   private var frameReady = false
   private var annotationWindow: String?
@@ -245,9 +338,10 @@ struct TaskRequests {
   // or the service. A stalled capture must be stoppable without provider I/O.
   func bindSession() {
     gate.committedRequest = { [weak self] in self?.committedText ?? "" }
-    gate.literalRequest = { [weak self] submitted in
+    gate.literalRequest = { [weak self] submitted, literalTask, literal in
       guard let self else { return "" }
-      return self.taskRequests.resolve(submitted, turn: self.turn)
+      return self.taskRequests.resolve(
+        submitted, turn: self.turn, literalTask: literalTask, literal: literal)
     }
     gate.onReview = { [weak self] proposal in
       self?.presentConfirmation(proposal)
@@ -321,7 +415,7 @@ struct TaskRequests {
       guard let self, self.bridge === bridge else { return }
       self.awaitingService = false
       self.ready = false
-      self.pause("Backend offline. Check config and relaunch.")
+      self.pause("Backend offline. Check config and relaunch.", stop: true)
     }
     audio.level = { [weak self] value in self?.level = value }
     audio.interrupted = { [weak self] in
@@ -387,7 +481,7 @@ struct TaskRequests {
 
   /// Never carry a task, microphone grant or queued input across a provider change.
   func reloadModels() {
-    pause()
+    pause(stop: true)
     bridge.stop()
     bridge = bridge.replacement()
     awaitingService = true
@@ -633,11 +727,21 @@ struct TaskRequests {
   }
 
   private func scheduleDeadline(_ session: Int) {
-    budget = Timer.scheduledTimer(withTimeInterval: Double(minutes * 60), repeats: false) {
-      [weak self] _ in
+    let now = uptime
+    if let requestDeadline, now >= requestDeadline { taskRequests = TaskRequests() }
+    let duration = Double(minutes * 60)
+    let deadline = now + duration
+    requestDeadline = deadline
+    budget?.invalidate()
+    budget = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
       Task { @MainActor in
-        guard let self, self.active, self.epoch == session else { return }
-        self.pause("Session time limit", stop: true)
+        guard let self, self.requestDeadline == deadline else { return }
+        if self.active, self.epoch == session {
+          self.pause("Session time limit", stop: true)
+        } else if !self.active {
+          self.taskRequests = TaskRequests()
+          self.requestDeadline = nil
+        }
       }
     }
   }
@@ -912,7 +1016,13 @@ struct TaskRequests {
     committedAt = nil
     active = false
     taskRows = []
-    taskRequests = TaskRequests()
+    if stop {
+      budget?.invalidate()
+      requestDeadline = nil
+      taskRequests = TaskRequests()
+    } else {
+      taskRequests.suspend()
+    }
     automaticReturn = false
     request = nil
     submitted = nil
@@ -926,7 +1036,6 @@ struct TaskRequests {
     cancelTargeting()
     gate.revoke()
     hold = false
-    budget?.invalidate()
     audio.stop()
     capture.stop()
     scope = ""
@@ -1051,10 +1160,9 @@ struct TaskRequests {
   func receive(_ msg: Message) {
     guard let event = ServiceEvent(record: msg) else { return }
     if event == .fatal {
-      automaticStartPending = false
+      pause(msg["message"] as? String ?? "Error", stop: true)
+      ready = false
       awaitingService = false
-      startupInput = nil
-      status = msg["message"] as? String ?? "Error"
       return
     }
     if event == .ready {
@@ -1115,7 +1223,7 @@ struct TaskRequests {
     }
     if event == .micError || event == .pause {
       guard version >= turn else { return }
-      pause(msg["message"] as? String ?? "Paused")
+      pause(msg["message"] as? String ?? "Paused", stop: event == .pause)
       return
     }
     guard version == turn, !hold, awaitingTakeover == nil else { return }
@@ -1170,7 +1278,7 @@ struct TaskRequests {
         taskRequests.update(
           rows, previous: taskRows, turn: turn,
           submitted: request?.epoch == epoch && request?.turn == turn ? request?.text : nil,
-          revised: msg["revised"] as? Int)
+          revised: msg["revised"] as? Int, resumedID: msg["resumed"] as? Int)
         taskRows = rows
         automaticReturn = msg["automatic"] as? Bool ?? false
         taskNotes.update(rows)

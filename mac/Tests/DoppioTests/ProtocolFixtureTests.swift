@@ -279,6 +279,47 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertEqual(defaults.data(forKey: "taskNotes.v1"), Data([0]))
   }
 
+  func testResumeBindsTheServiceSelectedTaskToOnlyThisSubmission() throws {
+    let message = try XCTUnwrap(fixtures("scenarios")["resumed_task"] as? Message)
+    XCTAssertEqual(ServiceEvent(record: message), .tasks)
+    let active = try XCTUnwrap(TaskRow.decode(message))
+    let pause = try XCTUnwrap(fixtures("scenarios")["revised_task"] as? Message)
+    let paused = try XCTUnwrap(TaskRow.decode(pause))
+    for submission in ["/resume", "Resume task one", "继续第一个任务"] {
+      var requests = TaskRequests()
+      requests.update(active, previous: [], turn: 1, submitted: "Underline Orbit")
+      requests.update(paused, previous: active, turn: 2, submitted: nil)
+      requests.update(
+        active, previous: paused, turn: 3, submitted: submission, resumedID: message["resumed"] as? Int)
+      requests.update(active, previous: active, turn: 3, submitted: submission)
+      XCTAssertEqual(requests.resolve(submission, turn: 3), "Underline Orbit")
+      XCTAssertNotEqual(requests.resolve("Something else", turn: 3), "Underline Orbit")
+      XCTAssertNotEqual(requests.resolve(submission, turn: 4), "Underline Orbit")
+      requests.update(active, previous: paused, turn: 4, submitted: "/resume 2", resumedID: 1)
+      XCTAssertEqual(requests.resolve("/resume 2", turn: 4), "")
+      requests.update(active, previous: paused, turn: 5, submitted: "/resume", resumedID: 2)
+      XCTAssertEqual(requests.resolve("/resume", turn: 5), "")
+    }
+    for invalid in [false, 0, 2, "1"] as [Any] {
+      var bad = message
+      bad["resumed"] = invalid
+      XCTAssertNil(ServiceEvent(record: bad))
+    }
+    var bad = message
+    bad["revised"] = 1
+    XCTAssertNil(ServiceEvent(record: bad))
+  }
+
+  func testEarlierLiteralReferenceIsScopedToSelectText() throws {
+    var message = try XCTUnwrap(fixtures("scenarios")["retained_literal"] as? Message)
+    XCTAssertEqual(ServiceEvent(record: message), .action)
+    message["literal_task"] = true
+    XCTAssertNil(ServiceEvent(record: message))
+    message["literal_task"] = 1
+    message["action"] = ["op": "key", "key": "a"]
+    XCTAssertNil(ServiceEvent(record: message))
+  }
+
   func testRevisionBindsOnlyTheCommittedInstructionToItsLiveTask() throws {
     let message = try XCTUnwrap(fixtures("scenarios")["revised_task"] as? Message)
     XCTAssertEqual(ServiceEvent(record: message), .tasks)
