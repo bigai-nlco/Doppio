@@ -855,6 +855,8 @@ async def plan_steps(
                     work.desktop.metric("dialog_invalidated", 1)
                     if await goal.refresh_prompt(work, prompt):
                         continue
+                    if goal.distinct:
+                        raise UnverifiedReaction("The verified dialog step changed.") from None
                 reinspected = True
                 continue
         if continuation == "stop":

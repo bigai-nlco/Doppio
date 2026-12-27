@@ -69,6 +69,11 @@ class DialogFixture:
     unrelated: int = 0
 
     def view(self):
+        if self.page in {"review", "validation"} and self.scenario in {
+            "review_redraw",
+            "validation_redraw",
+        }:
+            return SCREENS[1], [dict(DIALOG, label=PARENT["label"])]
         if self.page == "review":
             label = "Next" if self.scenario in {"wizard", "repaint"} else DIALOG["label"]
             return SCREENS[1], [dict(DIALOG, label=label, modal=self.modal)]
@@ -117,6 +122,8 @@ def dialog_matrix():
         (False, True),
     ):
         yield DialogFixture(scenario, modal, reverse), planned
+    for scenario, planned in product(("review_redraw", "validation_redraw"), (False, True)):
+        yield DialogFixture(scenario), planned
 
 
 class FixedDecisions:
@@ -175,7 +182,11 @@ class FixedDecisions:
             completion="complete" if not self.dialog or self.dialog.finished else "inspect",
         )
         if self.dialog and "previous_button" in state:
-            answers["matches"] = "yes" if self.dialog.page == "destination" else "no"
+            distinct = self.dialog.page == "destination" or (
+                self.dialog.page == "review"
+                and self.dialog.scenario in {"review_redraw", "validation_redraw"}
+            )
+            answers["matches"] = "yes" if distinct else "no"
         for key in questions:
             if key.startswith(("check_b", "check_a")):
                 answers[key] = "allow"
@@ -293,6 +304,8 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
         )
 
     presses = [dict(op="press", id=row["id"]) for row in (PARENT, DIALOG)]
+    if scenario == "validation_redraw":
+        presses.pop()
     if scenario == "wizard":
         presses.append(dict(op="press", id="c" * 16))
     expected = {
@@ -301,7 +314,15 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
         "gesture": [dict(op="key", key="k", modifiers=["cmd"])],
     }.get(case, presses)
     actions = []
-    if transition in {"redraw", "superseded"}:
+    if scenario in {"review_redraw", "validation_redraw"}:
+
+        def repaint_prompt():
+            if scenario == "validation_redraw":
+                dialog.page = "validation"
+            observe(1, redraw=True)
+
+        fixed.redraw = repaint_prompt
+    elif transition in {"redraw", "superseded"}:
         fixed.redraw = lambda: observe(1, redraw=True)
     refused = 0
     opening = None
@@ -383,14 +404,14 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
             opening.cancel()
         elapsed = round((time.monotonic() - start) * 1000, 2)
         await session.close()
-    clarify = scenario in {"resized", "reencoded", "repaint"}
+    clarify = scenario in {"resized", "reencoded", "repaint", "validation_redraw"}
     comparisons = int(not clarify and case not in {"range", "gesture"})
     if transition == "superseded":
         comparisons += 1
     if scenario in {"wizard", "repaint"} and not dialog.modal:
         comparisons += 1
     correct = not dialog or dialog.finished
-    if scenario == "repaint":
+    if scenario in {"repaint", "validation_redraw"}:
         correct = dialog.page == "validation" and not dialog.changes and not dialog.unrelated
     passed = (
         not failed

@@ -65,6 +65,11 @@ class DecisionReplay(unittest.IsolatedAsyncioTestCase):
                 scenario = document.scenario
                 result = await replay("dialog", dialog=document, planned=planned)
                 expected = ["press", "press"]
+                if scenario in {"review_redraw", "validation_redraw"}:
+                    expected = ["press", "goal_step_compare", "goal_step_compare"]
+                    if scenario == "review_redraw":
+                        expected.append("press")
+                    self.assertEqual(result["rebounds"], 1, result)
                 if scenario in {"wizard", "repaint"}:
                     if not document.modal:
                         expected.append("goal_compare")
@@ -73,14 +78,15 @@ class DecisionReplay(unittest.IsolatedAsyncioTestCase):
                         expected.append("press")
                 if scenario in {"resized", "reencoded"}:
                     expected.append("goal_pair_unavailable")
-                elif scenario != "repaint":
+                elif scenario not in {"repaint", "validation_redraw"}:
                     expected += ["goal_compare", "goal_done"]
                 self.assertEqual(result["order"], expected, result)
                 self.assertTrue(result["passed"], result)
                 self.assertEqual(result["plans"], int(planned))
                 self.assertEqual(document.unrelated, 0)
-                self.assertEqual(document.changes, int(scenario != "repaint"))
-                self.assertEqual(document.page, "validation" if scenario == "repaint" else "document")
+                validation = scenario in {"repaint", "validation_redraw"}
+                self.assertEqual(document.changes, int(not validation))
+                self.assertEqual(document.page, "validation" if validation else "document")
 
     def test_replay_model_cannot_substitute_a_press_for_the_requested_effect(self):
         document = DialogFixture(reverse=True)
@@ -738,6 +744,35 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.desktop.dispatch.await_count, 2)
         self.assertIn("completion", self.models.ask.await_args.args[1])
         self.desktop.metric.assert_any_call("goal_reobserve", 1)
+
+    async def test_redrawn_same_label_modal_cannot_reuse_a_vote_or_refresh_twice(self):
+        for failure in ("denied", "second_repaint", "changed_control"):
+            self.setUp()
+            self.second.update(label=self.first["label"], enabled=True)
+            order = []
+
+            def decide(state, questions, image, failure=failure, order=order):
+                if "matches" in questions:
+                    order.append("compare")
+                    return dict(matches="yes", safe="allow")
+                self.assertIn("next_button", questions)
+                order.append("nominate")
+                if len(order) == 4 and failure == "denied":
+                    return dict(self.nomination, scope_b0="routine", check_b0="deny")
+                frame = self.desktop.frame
+                color = "orange" if len(order) == 2 else "purple"
+                self.desktop.frame = replace(frame, seq=frame.seq + 1, image=self.screen(color))
+                if failure == "changed_control":
+                    self.desktop.controls = [dict(self.second, id="e" * 16)]
+                return dict(self.nomination, scope_b0="routine", check_b0="allow")
+
+            self.models.ask.side_effect = decide
+            error = PolicyDenied if failure == "denied" else UnverifiedReaction
+            with self.subTest(failure=failure), self.assertRaises(error):
+                await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+            self.assertEqual(order, ["compare", "nominate"] * (1 if failure == "changed_control" else 2))
+            self.desktop.dispatch.assert_awaited_once()
+            self.models.reason.assert_not_awaited()
 
     async def test_same_label_stage_proof_cannot_authorize_a_press_or_survive_changes(self):
         for mode in ("missing", "denied", "control", "owner", "scope", "review"):
