@@ -305,10 +305,11 @@ class Integration(unittest.IsolatedAsyncioTestCase):
             return None
 
         self.policy.select.side_effect = choose
-        with patch("doppio.core.attention.asyncio.to_thread", side_effect=scan) as decode:
+        with patch("doppio.core.attention.asyncio") as worker:
+            worker.to_thread = AsyncMock(side_effect=scan)
             self.send("say", text="Check again after the view updates")
             await self.session.jobs["work"]
-        decode.assert_awaited_once()
+        worker.to_thread.assert_awaited_once()
         self.assertEqual(self.policy.reason.await_count, 2)
         state, image = self.policy.reason.await_args.args[:2]
         self.assertEqual(image, second)
