@@ -155,7 +155,13 @@ class Turns:
         surface_seq = s.frame.surface_seq if s.frame else None
 
         async def interpret(context: dict) -> Interpretation:
-            raw = await s.models.interpret_turn(context)
+            if pending or self.dictating or queued:
+                raw = await s.models.interpret_turn(context)
+            else:
+                # Only guard the model call. The validated reference and parse
+                # paths below have their own rules for rejected amendments.
+                with s.task_manager.resolving(s._work(), request, s.frame):
+                    raw = await s.models.interpret_turn(context)
             s.check_current()
             if (
                 self.pending is not pending
@@ -287,7 +293,13 @@ class Turns:
         if any(entry.intent.mode in {"mute_turn", "mute"} for entry in turn.intents):
             s.set_narration("mute_turn")
         return_to = None
+        # A clarification may select operations from an older utterance. Never
+        # bind those to the current answer or use a model-generated title.
+        owns_text = "".join(e.intent.text for e in turn.intents) == request.text
+        end = 0
         for n, entry in enumerate(turn.intents):
+            start = end
+            end += len(entry.intent.text.encode("utf-8"))
             # A later local operation can also cancel or resume a task. Hold it
             # behind the same interruption decision as the next desktop input.
             await s._wait_for_output()
@@ -307,7 +319,10 @@ class Turns:
                 s._publish_tasks(revised=entry.target)
             if isinstance(decision, str):
                 s.reply(decision, spoken=False)
-                s._publish_tasks()
+                queued = None
+                if owns_text and k == "create_task" and op.schedule == "queue" and batch.previous:
+                    queued = {"id": batch.previous, "start": start, "end": end}
+                s._publish_tasks(queued=queued)
                 if k == "query_tasks" and op.view in {None, "list"} and not entry.target:
                     self.remember(listed=True)
                 elif len(turn.intents) == 1 and batch.previous and k != "cancel_task":
@@ -333,7 +348,11 @@ class Turns:
                 item = decision.task
                 continuation = await s.task_manager.resume(s._work(), s.epoch, request.source, decision)
                 if continuation:
-                    await s._continue(continuation, request.source)
+                    await s._continue(
+                        continuation,
+                        request.source,
+                        explicit_resume=k in {"resume_task", "handback_task"},
+                    )
                 elif s.tasks.current is not item:
                     if n + 1 < len(turn.intents):
                         s.reply("Remaining operations stopped. Resume needs review.", spoken=False)

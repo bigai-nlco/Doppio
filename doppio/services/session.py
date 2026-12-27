@@ -168,7 +168,13 @@ class SessionController:
         """The session's task book, also used for read-only intent context."""
         return self.task_manager.book
 
-    def _publish_tasks(self, *, revised: int | None = None, resumed: int | None = None) -> None:
+    def _publish_tasks(
+        self,
+        *,
+        revised: int | None = None,
+        resumed: int | None = None,
+        queued: dict[str, int] | None = None,
+    ) -> None:
         if self.task_updates and self.active:
             snapshot = self.task_manager.snapshot()
             self.emit(
@@ -177,6 +183,7 @@ class SessionController:
                 items=snapshot["items"],
                 **({"revised": revised} if revised is not None else {}),
                 **({"resumed": resumed} if resumed is not None else {}),
+                **({"queued": queued} if queued is not None else {}),
             )
 
     def emit(self, event: str, **fields) -> None:
@@ -757,7 +764,12 @@ class SessionController:
             return
         request = self._request(text, source)
         if request.local and request.local[0] == "list_tasks" and not self.confirmation:
-            if not self.microphone.busy and not self._hold and len(text) <= 5000:
+            if (
+                not self.microphone.busy
+                and not self._hold
+                and not self.desktop.awaiting_evidence
+                and len(text) <= 5000
+            ):
                 self._advance_aside()
                 try:
                     message = self.task_manager.list_tasks(request.local[1])

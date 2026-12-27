@@ -29,7 +29,7 @@ struct TaskRequests {
 
   mutating func update(
     _ rows: [TaskRow], previous: [TaskRow], turn: Int, submitted: String?, revised: Int? = nil,
-    resumedID: Int? = nil
+    resumedID: Int? = nil, queuedSpan: QueuedSpan? = nil
   ) {
     let previousRouting = routing
     routing = nil
@@ -75,6 +75,15 @@ struct TaskRequests {
     let command = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
       .split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
     let added = rows.filter { row in !previous.contains { $0.id == row.id } }
+    if let span = queuedSpan {
+      guard added.count == 1, let row = added.first, row.id == span.id,
+        row.liveRequest, row.status == .paused, !submitted.hasPrefix("/"),
+        let text = span.text(in: submitted), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { return }
+      instructions[row.id] = text
+      queued.insert(row.id)
+      return
+    }
     // Invalidation publishes a snapshot before routing admits the typed request.
     // Only the immediately following pause or insertion can create it already paused.
     if running.isEmpty, added.isEmpty, let first = command.first, !first.hasPrefix("/") {
@@ -1280,7 +1289,8 @@ struct TaskRequests {
         taskRequests.update(
           rows, previous: taskRows, turn: turn,
           submitted: request?.epoch == epoch && request?.turn == turn ? request?.text : nil,
-          revised: msg["revised"] as? Int, resumedID: msg["resumed"] as? Int)
+          revised: msg["revised"] as? Int, resumedID: msg["resumed"] as? Int,
+          queuedSpan: QueuedSpan(msg["queued"]))
         taskRows = rows
         automaticReturn = msg["automatic"] as? Bool ?? false
         taskNotes.update(rows)

@@ -1831,6 +1831,36 @@
       "title": "Proposal",
       "type": "object"
     },
+    "QueuedSpan": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "exclusiveMinimum": 0,
+          "maximum": 20000,
+          "title": "End",
+          "type": "integer"
+        },
+        "id": {
+          "exclusiveMinimum": 0,
+          "maximum": 9223372036854775807,
+          "title": "Id",
+          "type": "integer"
+        },
+        "start": {
+          "exclusiveMaximum": 20000,
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "start",
+        "end"
+      ],
+      "title": "QueuedSpan",
+      "type": "object"
+    },
     "Ready": {
       "additionalProperties": false,
       "properties": {
@@ -2790,6 +2820,17 @@
           "maxItems": 16,
           "title": "Items",
           "type": "array"
+        },
+        "queued": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueuedSpan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "resumed": {
           "anyOf": [
