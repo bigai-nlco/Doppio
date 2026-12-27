@@ -22,10 +22,17 @@ from doppio.core.workflows.editing import (
     focus_empty_field,
     refresh_named_entry,
 )
-from doppio.core.workflows.navigation import in_place, open_editor, ready_page, verify_editor
+from doppio.core.workflows.navigation import (
+    in_place,
+    launch_destination,
+    open_editor,
+    ready_page,
+    verify_editor,
+)
 from doppio.domain.context import ControlBinding, Conversation, Frame, Settings
 from doppio.domain.decisions import FieldNotPosted, MissingTarget, Rejected, UnverifiedReaction
 from doppio.domain.events import Control, Controls, Observation, Receipt
+from doppio.domain.tasks import TaskBook
 
 EMPTY = {"role": "AXEmptyField", "id": "2" * 16, "label": "Summary"}
 BUTTON = {"role": "AXButton", "id": "3" * 16, "label": "New message"}
@@ -546,30 +553,51 @@ class FieldContract(unittest.IsolatedAsyncioTestCase):
                         0 if case in ("uncertain", "suggestion", "denied") else 1,
                     )
 
+    def track_editor_launch(self, work, source):
+        book = TaskBook()
+        work.task = book.begin("New message", source)
+        work.settings = Settings.start(
+            Control(
+                event="control", mode="start", epoch=1, apps=["gmail"], continuous=True, control=True
+            )
+        )
+
+        async def post(action, *args, **kwargs):
+            work.task.propose(action, False)
+            work.task.acknowledge(True)
+            return "posted"
+
+        work.desktop.dispatch.side_effect = post
+        return book
+
     async def test_editor_click_requires_new_evidence_and_never_retries(self):
         for state in ("hover", "old-editor", "editor", "fields", "different-page"):
             work, action, before = self.editor_setup()
             self.assertIn(action.target, work.settings.applications)
+            self.track_editor_launch(work, before)
+            post = work.desktop.dispatch.side_effect
             work.desktop.editor = state == "old-editor"
 
-            async def dispatch(*args, work=work, state=state, **kwargs):
+            async def dispatch(*args, work=work, state=state, post=post, **kwargs):
                 if state in ("editor", "old-editor", "different-page"):
                     work.desktop.editor = True
                 if state == "different-page":
                     work.desktop.service = "other"
                 if state == "fields":
                     work.desktop.controls = [EMPTY, dict(EMPTY, label="Details", id="4" * 16)]
-                return "posted"
+                return await post(*args, **kwargs)
 
             work.desktop.dispatch.side_effect = dispatch
-            attempt = open_editor(work, "New message", action, before)
+            attempt = launch_destination(work, "New message", action, before)
             if state in ("editor", "fields"):
                 await attempt
                 self.assertEqual(work.state.destination, action.target)
+                self.assertEqual(work.task.completion, "visual")
             else:
                 with self.assertRaises(UnverifiedReaction):
                     await attempt
                 self.assertFalse(work.state.destination)
+                self.assertIsNone(work.task.completion)
             work.desktop.dispatch.assert_awaited_once_with(
                 {"op": "press", "id": BUTTON["id"]}, before, routine=True
             )
@@ -601,7 +629,11 @@ class FieldContract(unittest.IsolatedAsyncioTestCase):
             return work.desktop.frame
 
         work.desktop.settle.side_effect = change
-        await open_editor(work, "New message", action, source)
+        book = self.track_editor_launch(work, source)
+        await launch_destination(work, "New message", action, source)
+        self.assertEqual(work.task.completion, "visual")
+        book.finish(work.state, failed=False)
+        self.assertEqual(work.task.status, "finished")
         self.assertEqual(
             [c.args[0] for c in work.desktop.dispatch.await_args_list],
             [{"op": "open", "target": "gmail"}, {"op": "press", "id": BUTTON["id"]}],

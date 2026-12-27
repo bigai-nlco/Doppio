@@ -70,6 +70,15 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(item.status, "finished")
         self.assertEqual(len(book.records), 16)
 
+    def test_open_and_press_receipts_alone_cannot_finish_an_editor_launch(self):
+        item = self.manager.book.create("New message", self.frame)
+        for op in ("open", "press"):
+            item.propose({"op": op}, False)
+            item.acknowledge(True)
+            item.observed()
+        item.proof = "gesture"
+        self.assertIsNone(item.completion)
+
     def test_gesture_proof_requires_one_confirmed_input(self):
         for operations in (
             (("play", True),),
