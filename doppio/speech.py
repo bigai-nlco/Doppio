@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from . import batch
 from .config import Recognition, Synthesis
 from .core.ports import Metric, ShortTurn, Transcript, TurnDetector
-from .providers import elevenlabs, realtime
+from .providers import elevenlabs, realtime, sglang
 from .providers.gateway import Models
 from .providers.realtime import asr_session, socket
 
@@ -19,7 +19,10 @@ def synthesize(http, cfg: Synthesis, text: str) -> AsyncGenerator[bytes, None]:
         return batch.speak(http, cfg, text)
     if cfg.wire == "elevenlabs":
         return elevenlabs.synthesize(http, cfg, text)
-    return realtime.synthesize(http, batch.voice_for_reply(cfg, text), text)
+    speaker = batch.voice_for_reply(cfg, text)
+    if cfg.wire == "sglang":
+        return sglang.speak(http, speaker, batch.phrases(text))
+    return realtime.synthesize(http, speaker, text)
 
 
 async def recognize(
@@ -38,6 +41,8 @@ async def recognize(
         await batch.listen(http, cfg, queue, emit, detector, metric, short_turn=short_turn)
     elif cfg.wire == "elevenlabs":
         await elevenlabs.recognize(http, cfg, queue, emit)
+    elif cfg.wire == "sglang":
+        await sglang.recognize(http, cfg, queue, emit, metric)
     else:
         await realtime.recognize(http, cfg, queue, emit)
 

@@ -105,6 +105,8 @@ class JsonProvider(Generic[E]):
         deadline_s: float | None = None,
     ) -> AsyncIterator[aiohttp.ClientResponse]:
         headers = {**(extra_headers or {}), **self.endpoint.headers()}
+        role = "reasoning" if path == "responses" else "decision"
+        self.metric(role + "_submitted", 1)
         async with (
             asyncio.timeout(self.timeout if deadline_s is None else deadline_s),
             self.http.post(

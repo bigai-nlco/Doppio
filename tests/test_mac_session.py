@@ -39,6 +39,31 @@ class MacSessionTests(unittest.TestCase):
         for name in self.release.RELEASE:
             self.assertEqual((self.out / name).read_text(), expected)
 
+    def test_identity_defaults_only_for_new_or_ad_hoc_app(self):
+        self.assertEqual(self.release.signing_identity(self.stage / "fresh"), "-")
+        self.identity.return_value += "\nSignature=adhoc"
+        self.assertEqual(self.release.signing_identity(self.out), "-")
+        self.identity.return_value = "Identifier=some.other.app\nCDHash=" + "a" * 40
+        with self.assertRaises(ValueError):
+            self.release.signing_identity(self.out)
+
+    def test_reuse_leaf_certificate_and_fail_closed_if_missing(self):
+        import hashlib
+
+        with self.assertRaises(FileNotFoundError):
+            self.release.signing_identity(self.out)
+
+        def extract(args, **kwargs):
+            if "-d" in args:
+                prefix = args[2].split("=", 1)[1]
+                Path(prefix + "0").write_bytes(b"public certificate")
+                Path(prefix + "1").write_bytes(b"issuer")
+
+        self.release.subprocess.run.side_effect = extract
+        expected = hashlib.sha1(b"public certificate", usedforsecurity=False).hexdigest().upper()
+        self.assertEqual(self.release.signing_identity(self.out), expected)
+        self.check_active("active")
+
     def test_pin_stages_even_an_ordinary_publish(self):
         self.release.update(self.out, "pin")
         self.release.update(self.out, "publish", self.stage)

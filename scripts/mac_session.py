@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -19,8 +20,7 @@ def boot_session():
     return str(uuid.UUID(value.strip()))
 
 
-def fingerprint(out):
-    app = out / APP
+def verified_signature(app):
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
     info = subprocess.check_output(
         ["/usr/bin/codesign", "-dv", "--verbose=4", app], text=True, stderr=subprocess.STDOUT
@@ -28,8 +28,37 @@ def fingerprint(out):
     signature = re.search(r"^CDHash=([\da-f]{40})$", info, re.MULTILINE)
     if not signature or "Identifier=dev.doppio.companion" not in info.splitlines():
         raise ValueError("Expected a signed Doppio app in .build")
+    return signature[1], info
+
+
+def signing_identity(out):
+    """Reuse only the verified local app's exact signing certificate."""
+    app = out / APP
+    if not app.exists():
+        return "-"
+    _, info = verified_signature(app)
+    if "Signature=adhoc" in info.splitlines():
+        return "-"
+    # codesign accepts a public certificate's SHA-1 identifier. It finds
+    # the matching private key in Keychain or fails the build.
+    with tempfile.TemporaryDirectory(dir=out) as directory:
+        prefix = Path(directory) / "cert"
+        subprocess.run(
+            ["/usr/bin/codesign", "-d", f"--extract-certificates={prefix}", app],
+            check=True,
+            capture_output=True,
+        )
+        return (
+            hashlib.sha1((Path(directory) / "cert0").read_bytes(), usedforsecurity=False)
+            .hexdigest()
+            .upper()
+        )
+
+
+def fingerprint(out):
+    digest, _ = verified_signature(out / APP)
     return {
-        "cdhash": signature[1],
+        "cdhash": digest,
         **{
             name: hashlib.sha256((out / name).read_bytes()).hexdigest()
             for name in RELEASE
@@ -96,11 +125,14 @@ def update(out, mode, stage=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["pin", "unpin", "check", "publish", "candidate"])
+    parser.add_argument("mode", choices=["pin", "unpin", "check", "publish", "candidate", "identity"])
     parser.add_argument("stage", type=Path, nargs="?")
     args = parser.parse_args()
     OUT.mkdir(exist_ok=True)
     try:
-        update(OUT, args.mode, args.stage)
+        if args.mode == "identity":
+            print(signing_identity(OUT))
+        else:
+            update(OUT, args.mode, args.stage)
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
         raise SystemExit(f"Mac session check failed: {error}") from None

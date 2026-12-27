@@ -37,7 +37,7 @@ for scale in 16 32 128 256 512; do
     sips -z "$double" "$double" "$stage/mascot.png" --out "$icons/icon_${scale}x${scale}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$resources/AppIcon.icns"
-identity="${DOPPIO_SIGN_IDENTITY:--}"
+identity="${DOPPIO_SIGN_IDENTITY:-$(python3 scripts/mac_session.py identity)}"
 if [ "${1:-}" = "--standalone" ]; then
     # Drop the linker's local object paths before applying the final bundle signature.
     /usr/bin/strip -S "$app/Contents/MacOS/Doppio"

@@ -11,6 +11,7 @@ struct Control {
   let element: AXUIElement
   var dialog: CFHashCode? = nil
   var enabled: Bool? = nil
+  var panelField = false
 
   /// AX messaging timeouts belong to the element reference. A short scan
   /// budget must not turn a posted action into an apparent read timeout.
@@ -24,7 +25,7 @@ struct Control {
 
   var json: Message {
     var data: Message = ["id": id, "role": role, "label": title]
-    if dialog != nil { data["modal"] = true }
+    if dialog != nil && !panelField { data["modal"] = true }
     if let enabled { data["enabled"] = enabled }
     return data
   }
@@ -32,13 +33,16 @@ struct Control {
 
 enum Accessibility {
   static func document(_ target: Surface) -> AXUIElement? {
-    guard target.app == Chrome.bundle else { return nil }
+    document(target, at: CGPoint(x: target.bounds.midX, y: target.bounds.midY))
+  }
+
+  private static func document(_ target: Surface, at point: CGPoint) -> AXUIElement? {
+    guard target.app == Chrome.bundle, target.bounds.contains(point) else { return nil }
     let app = AXUIElementCreateApplication(target.pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
     var hit: AXUIElement?
     guard
-      AXUIElementCopyElementAtPosition(
-        app, Float(target.bounds.midX), Float(target.bounds.midY), &hit) == .success,
+      AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
       let hit
     else { return nil }
     return webAncestor(hit, pid: target.pid)
@@ -165,13 +169,15 @@ enum Accessibility {
   }
 
   static func scan(
-    _ target: Surface, documentRoot: AXUIElement? = nil, discovery: Discovery = .all
+    _ target: Surface, documentRoot: AXUIElement? = nil, discovery: Discovery = .all,
+    fieldPoint: CGPoint? = nil
   ) -> AXScan {
     guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else {
       return .incomplete(.unavailable)
     }
     let start = ProcessInfo.processInfo.systemUptime
-    let reader = AXReader.native(pid: target.pid, deadline: start + 0.25)
+    let webDocument = target.app == Chrome.bundle && discovery == .all
+    let reader = AXReader.native(pid: target.pid, deadline: start + (webDocument ? 0.48 : 0.25))
     let app = AXUIElementCreateApplication(target.pid)
     guard
       let window = try? reader.attributes(app, [kAXFocusedWindowAttribute])[
@@ -189,16 +195,22 @@ enum Accessibility {
       else { return .incomplete(.readFailed) }
       root = page
       pageURL = pageInfo[kAXURLAttribute] as? URL
-      if discovery == .focusedField {
+      if discovery == .nearbyFields, let fieldPoint {
+        // Re-hit the original location. Neither a cached point nor a
+        // matching name can substitute for the document-bound field ID.
+        guard let hit = BrowserFields.named(at: fieldPoint, on: target),
+          let owner = webAncestor(hit.element, pid: target.pid), CFEqual(owner, page)
+        else { return .incomplete(.unavailable) }
+        seeds = [hit.element]
+      } else if discovery == .focusedField {
         guard
           let field = BrowserFields.focused(
             on: target, application: app, page: page, deadline: start + 0.07)
         else { return .incomplete(.unavailable) }
         seeds = [field]
-      } else {
+      } else if discovery == .nearbyFields {
         seeds = BrowserFields.visible(
-          on: target, application: app, page: page,
-          deadline: start + (discovery == .all ? 0.07 : 0.135))
+          on: target, application: app, page: page, deadline: start + 0.135)
       }
     }
     let result = scanTree(
@@ -222,8 +234,12 @@ enum Accessibility {
       "AXDisclosureTriangle", "AXTab", "AXMenuItem",
     ]
     var seen = Set<String>()
-    let roots = discovery == .all ? [root] + seeds : seeds
-    return reader.walk(roots, in: target, limit: 48) { item, role, owner in
+    // A hit-test seed has no ancestor context. It must never suppress
+    // the document walk's copy of a field in a nested panel.
+    let roots = discovery == .all ? [root] : seeds
+    let webDocument = target.app == Chrome.bundle && discovery == .all
+    return reader.walk(roots, in: target, limit: webDocument ? 128 : 48, webDocument: webDocument) {
+      item, role, owner in
       let field = ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
       guard field || roles.contains(role) else {
         return discovery == .all && role != "AXStaticText" ? .descend : .skip
@@ -242,9 +258,12 @@ enum Accessibility {
         return .skip
       }
       let url = attrs[kAXURLAttribute] as? URL
+      let scoped = field && discovery != .all && target.app == Chrome.bundle
+      let container = scoped ? try reader.fieldPanel(item, root: root) : owner
       let id = controlID(
         target, role: role, title: title, center: center, url: url, pageURL: pageURL,
-        root: CFHash(root), element: CFHash(item), dialog: role == "AXButton" ? owner : nil)
+        root: CFHash(root), element: CFHash(item),
+        dialog: role == "AXButton" || field ? container : nil)
       guard seen.insert(id).inserted else { return .skip }
       let host = Chrome.resultHost(page: pageURL, link: url)
       var kind = host == nil ? role : "AXSearchResult"
@@ -278,19 +297,34 @@ enum Accessibility {
       return .control(
         Control(
           id: id, role: kind, title: label, point: center, element: item,
-          dialog: owner, enabled: enabled))
+          dialog: container, enabled: enabled, panelField: scoped && container != nil))
     }
   }
 
-  static func resolve(_ id: String, on target: Surface) async throws -> Control {
-    let lookup = Task.detached { visible(target) }
+  static func resolve(_ id: String, on target: Surface, webPoint: CGPoint? = nil) async throws
+    -> Control
+  {
+    let lookup = Task.detached { () -> [Control] in
+      guard let webPoint else { return visible(target) }
+      // Chrome resolves a point asynchronously. Start the existing document
+      // lookup at the reviewed control so the full scan overlaps hit testing.
+      // This local hint can never replace the document-scoped ID or final hit.
+      guard let page = document(target, at: webPoint) else { return [] }
+      return visible(target, documentRoot: page)
+    }
     let controls = await withTaskCancellationHandler {
-      await lookup.value.filter { $0.id == id }
+      await lookup.value
     } onCancel: {
       lookup.cancel()
     }
     try Task.checkCancellation()
-    guard controls.count == 1 else { throw Failure("Control is no longer unique or visible") }
-    return controls[0]
+    return try unique(id, in: controls, webPoint: webPoint)
+  }
+
+  static func unique(_ id: String, in controls: [Control], webPoint: CGPoint?) throws -> Control {
+    let matches = controls.filter { $0.id == id }
+    guard matches.count == 1, let item = matches.first, webPoint == nil || webPoint == item.point
+    else { throw Failure("Control is no longer unique or visible") }
+    return item
   }
 }

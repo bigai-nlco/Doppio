@@ -96,8 +96,16 @@ class Models:
                 "literal"
             }:
                 return miss.decided
+            self.metric("edit_uncertain", 1)
+            for key in ("ordinary", "field", "literal", "operation"):
+                if key in questions and key not in miss.decided:
+                    self.metric(key + "_abstention", 1)
             return None
-        except (aiohttp.ClientError, TimeoutError, Rejected, ValueError, TypeError, KeyError):
+        except TimeoutError:
+            self.metric("edit_timeout", 1)
+            return None
+        except (aiohttp.ClientError, Rejected, ValueError, TypeError, KeyError):
+            self.metric("edit_unavailable", 1)
             return None
 
     async def select(

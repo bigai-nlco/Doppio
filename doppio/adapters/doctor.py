@@ -6,7 +6,7 @@ import time
 from .. import batch
 from ..config import SERVICES, config_path
 from ..domain.decisions import question
-from ..providers import elevenlabs
+from ..providers import elevenlabs, sglang
 from ..services.session import describe
 from ..speech import asr_session, socket, synthesize
 
@@ -42,6 +42,9 @@ async def doctor(models, live):
                         await models.detector.warm()
                     elif cfg.wire == "elevenlabs":
                         async with elevenlabs.socket(models.pool[name], cfg):
+                            pass
+                    elif cfg.wire == "sglang":
+                        async with sglang.socket(models.pool[name], cfg):
                             pass
                     else:
                         async with socket(models.pool[name], cfg, asr_session(cfg)):

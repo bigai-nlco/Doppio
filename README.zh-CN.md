@@ -111,7 +111,7 @@ open -e .env config/credentials.yaml
 <details>
 <summary><strong>已有 Mac 版 ZIP 压缩包？</strong> 使用内置的 Python 服务</summary>
 
-解压后把 Doppio 拖到“应用程序”并打开，按下方说明完成授权。在 **Settings → Models → Config…** 中找到 `~/Library/Application Support/Doppio/credentials.yaml`，在同一目录创建 `.env`。按下方说明配置后，退出并重新打开 Doppio。本页中的终端命令需要在源码目录下运行。参阅[安装与签名](docs/deployment.md)。
+解压后把 Doppio 拖到“应用程序”并打开，按下方说明完成授权。打开 **Settings → Models**，分别点击决策、推理、语音识别和语音合成旁的 **Edit…**，填写所用服务的提供商、模型 ID、基础地址和鉴权方式。**Save & Apply** 会重新加载服务并暂停会话。应用内置 Python 运行环境，可直接填写密钥，无需创建 `.env`。直接输入的密钥以明文保存在[个人配置文件](docs/models.md#settings--models)中。下方终端命令供源码用户使用。参阅[安装与签名](docs/deployment.md)。
 
 </details>
 
@@ -185,7 +185,19 @@ make doctor && make run
 
 ## 开启语音
 
-Doppio 使用 macOS 的默认输入和输出设备。配置模板默认使用[流式语音 API](docs/models.md#alternative-streaming-apis)。如果使用非流式 Qwen 服务，Silero VAD 会检测你何时开口。Qwen 转写语音的同时，[DoppioTurn v1 mini](https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini) 会判断你是否说完。两个检测模型都在本地运行。Doppio 按短句请求语音合成，播放期间也能响应打断。
+Doppio 使用 macOS 的默认输入和输出设备，麦克风默认关闭。新安装的应用默认使用 **Qwen3 · SGLang-Omni** 流式语音服务。识别和合成也可以分别选择[其他流式 API](docs/models.md#alternative-streaming-apis)。
+
+### 自行部署流式语音服务
+
+在自己的 Linux GPU 主机上[从源码安装 SGLang-Omni](docs/sglang.md)，激活其 Python 环境后，在 Doppio 源码目录下运行
+
+```sh
+python scripts/serve_speech.py --sglang-dir /path/to/sglang-omni
+```
+
+脚本会启动实时转写服务 Qwen3-ASR 和使用内置音色的 Qwen3-TTS CustomVoice。在 **Settings → Models** 中，两项本地服务均选择 **Qwen3 · SGLang-Omni** 和 **No key**。识别地址为 `ws://127.0.0.1:8000/v1`，合成地址为 `http://127.0.0.1:8001/v1`。如果 GPU 在另一台主机上，建议[用 SSH 转发两个端口](docs/sglang.md#connect-the-mac)。在确保网络安全之前，请保留默认的本机监听地址。
+
+可用 `--host`、`--asr-port` 和 `--tts-port` 修改监听地址和端口。如需使用已获授权的参考音频，可通过 `--reference-wav` 切换到 [Base 模型](docs/sglang.md#optional-voice-reference)。流式识别由服务端检测语音起止，只有非流式识别需要[本地轮次检测器](docs/turns.md)。
 
 <details>
 <summary><strong>通过 HTTP 接入 Qwen3-ASR 和 Qwen3-TTS</strong></summary>

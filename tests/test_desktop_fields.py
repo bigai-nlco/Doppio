@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import io
+import time
 import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, patch
@@ -14,9 +15,15 @@ from doppio.actions import Open, Plan, Press
 from doppio.adapters.desktop import NativeDesktop
 from doppio.core.perception import editor_comparison
 from doppio.core.selection import select
-from doppio.core.workflows.editing import fields_arrived, focus_empty_field, refresh_named_entry
+from doppio.core.shortcuts import DirectChoices
+from doppio.core.workflows.editing import (
+    editor_review_frame,
+    fields_arrived,
+    focus_empty_field,
+    refresh_named_entry,
+)
 from doppio.core.workflows.navigation import in_place, open_editor, ready_page, verify_editor
-from doppio.domain.context import Conversation, Frame, Settings
+from doppio.domain.context import ControlBinding, Conversation, Frame, Settings
 from doppio.domain.decisions import FieldNotPosted, MissingTarget, Rejected, UnverifiedReaction
 from doppio.domain.events import Control, Controls, Observation, Receipt
 
@@ -249,6 +256,81 @@ class FieldContract(unittest.IsolatedAsyncioTestCase):
         work.desktop.frame = replace(frame, window="new")
         self.assertFalse(fields_arrived(work, state, plan, frame))
         work.desktop.dispatch.assert_not_called()
+
+    async def test_direct_dictation_refreshes_the_nomination_only_on_the_same_document(self):
+        work, _, before = self.editor_setup()
+        node = dict(EMPTY, role="AXInsertField")
+        binding = ControlBinding(node["id"], node["role"], node["label"], "other", False)
+        before = replace(before, target="doc", received=time.monotonic(), bindings=(binding,))
+        fresh = replace(before, seq=2, image="repaint")
+        direct = DirectChoices.snapshot("Type Orange", before, {"chrome"}, [node])
+        direct.action = Plan.model_validate(
+            {"alternatives": [dict(self.entry, op="insert")]}
+        ).alternatives[0]
+        work.desktop.controls = [node]
+        work.desktop.frame = fresh
+        new = await direct.for_review(work.desktop)
+        self.assertIs(new.frame, fresh)
+        self.assertIs(direct.frame, before)
+        self.assertIs(new.action, direct.action)
+        for update in [
+            dict(bindings=(replace(binding, service="another"),)),
+            dict(bindings=(replace(binding, id="9" * 16),)),
+            dict(bindings=(replace(binding, role="AXEmptyField"),)),
+            dict(target="new-doc"),
+            dict(controls_incomplete=True),
+            dict(surface_seq=2),
+        ]:
+            work.desktop.frame = replace(fresh, **update)
+            self.assertIsNone(await direct.for_review(work.desktop))
+        work.desktop.dispatch.assert_not_called()
+
+    async def test_single_field_plan_repaints_before_review_without_carrying_authority(self):
+        for role in ("AXInsertField", "AXEmptyField"):
+            work, _, before = self.editor_setup()
+            node = dict(EMPTY, role=role)
+            binding = ControlBinding(node["id"], role, node["label"], "gmail", True)
+            before = replace(before, target="same", received=time.monotonic(), bindings=(binding,))
+            fresh = replace(before, seq=2, image="new")
+            state = self.state | {"controls": [node], "active_service": "gmail"}
+            proposal = (
+                fill([self.entry])
+                if role == "AXEmptyField"
+                else Plan.model_validate({"alternatives": [dict(self.entry, op="insert")]})
+            )
+            work.desktop.frame = fresh
+            work.desktop.controls = [node]
+            result = await editor_review_frame(work, state, before, proposal)
+            self.assertIs(result, fresh)
+            self.assertIsNone(proposal._routine)
+            for other in [dict(current_request="Change the summary"), dict(pending_question=True)]:
+                self.assertIsNone(await editor_review_frame(work, state | other, before, proposal))
+            self.assertIsNone(
+                await editor_review_frame(work, state, replace(before, app="native"), proposal)
+            )
+            self.assertIsNone(
+                await editor_review_frame(work, state, replace(before, bindings=()), proposal)
+            )
+            for change in [
+                dict(target="other"),
+                dict(surface_seq=2),
+                dict(foreground=False),
+                dict(controls_incomplete=True),
+                dict(incomplete_seq=1),
+                dict(bindings=()),
+                dict(bindings=(replace(binding, label="Other"),)),
+                dict(bindings=(replace(binding, editor=False),)),
+                dict(bindings=(binding, replace(binding, id="b" * 16))),
+            ]:
+                work.desktop.frame = replace(fresh, **change)
+                with self.assertRaises(MissingTarget):
+                    await editor_review_frame(work, state, before, proposal)
+            work.desktop.frame = fresh
+            work.desktop.controls = [dict(node, enabled=False)]
+            with self.assertRaises(MissingTarget):
+                await editor_review_frame(work, state, before, proposal)
+            work.desktop.dispatch.assert_not_called()
+            work.models.select.assert_not_called()
 
     async def test_named_edit_refresh_requires_same_field_and_new_authority(self):
         for case in ("ok", "more", "stale", "replaced", "newpage", "denied", "takeover"):

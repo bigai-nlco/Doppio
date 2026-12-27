@@ -17,8 +17,8 @@ from ..config import Config, config_path, resolve_keys
 _FIELDS = {
     "reasoning": {"effort"},
     "decision": {"images"},
-    "asr": {"wire", "language"},
-    "tts": {"wire", "voice", "mandarin_voice", "language"},
+    "asr": {"wire", "language", "allow_private_http", "silence_ms", "decode_interval_ms"},
+    "tts": {"wire", "voice", "mandarin_voice", "language", "allow_private_http"},
 }
 _COMMON = {"base_url", "model", "key_env"}
 _LIMIT = 64 * 1024

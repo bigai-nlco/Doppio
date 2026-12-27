@@ -206,6 +206,9 @@ final class Bridge {
     }
     // A dismissed sheet may still have an unanswered read. Don't route its reply to another role.
     if pending != nil { stop() }
+    // First launch of a signed one-file helper can include macOS validation
+    // and extraction. Keep the ordinary deadline on writes and warm reads.
+    let startingRead = helper == nil && message["changes"] == nil
     if helper == nil {
       let process = session.replacement()
       process.onMessage = { [weak self, weak process] value in
@@ -222,7 +225,7 @@ final class Bridge {
     return try await withCheckedThrowingContinuation { continuation in
       pending = continuation
       timeout = Task { [weak self] in
-        do { try await Task.sleep(for: .seconds(15)) } catch { return }
+        do { try await Task.sleep(for: .seconds(startingRead ? 45 : 15)) } catch { return }
         self?.stop()
       }
       helper?.send(message)

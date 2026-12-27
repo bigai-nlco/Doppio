@@ -111,7 +111,7 @@ open -e .env config/credentials.yaml
 <details>
 <summary><strong>Already have the Mac ZIP?</strong> Use the bundled Python service</summary>
 
-Move Doppio to Applications, open it and complete the permission step below. Open **Settings → Models → Config…** to locate `~/Library/Application Support/Doppio/credentials.yaml`. Create `.env` alongside it. Use the same configuration below, then quit and reopen Doppio. The terminal commands on this page run from a source checkout. [Installation and signing](docs/deployment.md)
+Move Doppio to Applications, open it and complete the permission step below. In **Settings → Models**, choose **Edit…** for Decision, Reasoning, Speech recognition and Speech synthesis. Enter the provider, model ID, base URL and authentication for each service you use. **Save & Apply** reloads the service and leaves the session paused. The app includes its Python runtime. You can enter keys directly without creating a `.env` file. Inline keys are stored in plaintext in your private [configuration file](docs/models.md#settings--models). The terminal commands below are for source checkouts. [Installation and signing](docs/deployment.md)
 
 </details>
 
@@ -185,7 +185,19 @@ If window capture starts but no frame arrives within four seconds, Doppio pauses
 
 ## Voice
 
-Doppio follows the Mac’s input and output devices. The template uses [streaming speech APIs](docs/models.md#alternative-streaming-apis). With request-based Qwen services, Silero VAD detects speech onset and [DoppioTurn v1 mini](https://huggingface.co/bigai-nlco/doppio-turn-detector-v1-mini) checks whether you’ve finished while Qwen transcribes. Both detectors run locally. Doppio requests speech one phrase at a time so you can interrupt playback.
+Doppio follows the Mac’s input and output devices. The microphone stays off until you enable it. New installations use **Qwen3 · SGLang-Omni** for streaming speech. You can also choose [other streaming APIs](docs/models.md#alternative-streaming-apis) independently for recognition and synthesis.
+
+### Self-host streaming speech
+
+On your own Linux GPU host, [install SGLang-Omni from source](docs/sglang.md) and activate its environment. From the Doppio checkout, run
+
+```sh
+python scripts/serve_speech.py --sglang-dir /path/to/sglang-omni
+```
+
+The launcher starts Qwen3-ASR with realtime transcription and Qwen3-TTS CustomVoice with a built-in voice. In **Settings → Models**, select **Qwen3 · SGLang-Omni** and **No key** for both local services. Use `ws://127.0.0.1:8000/v1` for ASR and `http://127.0.0.1:8001/v1` for TTS. For a separate GPU host, [forward both ports over SSH](docs/sglang.md#connect-the-mac). Keep the default loopback binding unless you have secured the network.
+
+Use `--host`, `--asr-port` and `--tts-port` to change the listeners. The optional `--reference-wav` flag switches TTS to the [Base model with an authorized voice sample](docs/sglang.md#optional-voice-reference). Streaming ASR uses server-side speech detection. Only batch ASR needs the [local turn detector](docs/turns.md).
 
 <details>
 <summary><strong>Configure Qwen3-ASR and Qwen3-TTS over HTTP</strong></summary>

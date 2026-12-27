@@ -10,12 +10,12 @@ from doppio.adapters.desktop import NativeDesktop
 from doppio.adapters.stdio import MAX_LINE, write
 from doppio.domain.context import DispatchTiming
 from doppio.domain.decisions import Rejected
-from doppio.domain.events import MESSAGES, Observation, Receipt
+from doppio.domain.events import MESSAGES, Controls, Observation, Receipt
 
 from .contract import OUTBOUND, ROOT, Proposal, TargetWindow
 
 
-async def proposal_record(request: Proposal | TargetWindow, origin: Observation) -> dict:
+async def proposal_record(request: Proposal | TargetWindow, origin: Observation, form: Controls) -> dict:
     """Exercise the real request builder. The only receiver here always declines."""
     sent = []
 
@@ -29,6 +29,8 @@ async def proposal_record(request: Proposal | TargetWindow, origin: Observation)
 
     desktop = NativeDesktop(decline, lambda *_: None, lambda: None, lambda: True)
     desktop.observe(origin)
+    if isinstance(request, Proposal) and getattr(request.action, "origin", None):
+        desktop.labels(form.model_copy(update={"seq": origin.seq}))
     try:
         if isinstance(request, TargetWindow):
             await desktop.target_window(request.key, present=request.present)
@@ -50,10 +52,17 @@ async def service_records(fixtures):
     # Use a synthetic foreground view so the ordinary input proposals can be prepared.
     pixels = next(m for m in fixtures["client"] if m["event"] == "frame" and m["image"])
     origin = Observation.model_validate(pixels | {"foreground": True})
+    form = Controls.model_validate(
+        next(
+            m
+            for m in fixtures["client"]
+            if m["event"] == "controls" and any(c.get("tab_origin") for c in m["items"])
+        )
+    )
     for example in fixtures["service"]:
         outbound = OUTBOUND.validate_python(example)
         if isinstance(outbound, Proposal | TargetWindow):
-            yield await proposal_record(outbound, origin)
+            yield await proposal_record(outbound, origin, form)
         else:
             yield outbound.model_dump(mode="json", exclude_unset=True)
 

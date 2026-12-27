@@ -12,8 +12,9 @@ from .context import Work
 # These are candidate boundaries, not command triggers. Slices remain verbatim
 # and a live model must decide both their meaning and the destination.
 _BOUNDARY = re.compile(
-    r"[:：]|\b(?:type|put|insert|enter|write|add|append|paste|to|with|exactly|just|only|the words)\s+"
-    r"|输入|写入|填入|添加|加上|改成|改为|换成|换为|写上|写下|内容是|正文是|标题是|键入|追加",
+    r"[:：]|\b(?:type|put|insert|enter|write|add|append|paste|to|with|is|named|called|exactly|just|only|the words)\s+"
+    r"|输入|写入|填入|填写|添加|加上|改成|改为|换成|换为|写上|写下|是|设为|填为|键入|追加"
+    r"|(?:^|[\s，,：:]|里|内|中|栏|框|上|请|正文)写(?!入|上|下)",
     re.I,
 )
 _END = re.compile(r"[，,。！？!?；;]|\s+(?:in|into|on|to|under|as|at|and|please)\b", re.I)
@@ -40,6 +41,10 @@ def literals(request: str, labels: tuple[str, ...] = ()) -> tuple[str, ...]:
         boundaries.update(m.end() for m in re.finditer(pattern, request, re.IGNORECASE))
     for end in sorted(boundaries):
         suffix = request[end:].strip()
+        if suffix.startswith((":", "：")) and suffix[1:].strip():
+            # The adjacent delimiter is itself a boundary. Do not duplicate
+            # the same excerpt with a command separator as its first token.
+            continue
         stop = _END.search(suffix)
         phrase = suffix[: stop.start()] if stop else suffix
         # ASR may transcribe the pause after a dictation verb as a comma.
@@ -47,6 +52,10 @@ def literals(request: str, labels: tuple[str, ...] = ()) -> tuple[str, ...]:
         # verbatim slice. Keep the original too so a leading mark is never
         # silently removed, and do not split at commas inside the message.
         parts = (phrase.strip(), suffix)
+        # A separate constraint may follow the dictated sentence. Let the
+        # model keep its final punctuation without copying the next sentence.
+        if stop and stop[0] in "。！？!" and stop.start() and stop.end() < len(suffix):
+            parts += (suffix[: stop.end()],)
         if suffix.startswith(("，", ",")):
             parts += (suffix[1:].lstrip(),)
         for part in parts:
@@ -91,6 +100,43 @@ def remember_insertion(work: Work, frame: Frame | None, action, info: str) -> No
         )
 
 
+_EXCLUDED = re.compile(
+    r"\b(?:password|passcode|pin|cvv|otp|credit card|card number|payment|security code|secret|"
+    r"recipients?|cc|bcc|e-?mail address)\b|^\s*to\s*:?\s*$|密码|验证码|卡号|收件人|抄送|密送|付款",
+    re.I,
+)
+
+
+def writable_fields(controls, available):
+    """Limit the model view to distinct, eligible names. No values or native identities."""
+    roles = {"AXInsertField": "insert", "AXEmptyField": "fill"}
+    if any(c.get("modal") for c in controls):
+        return []
+    items = [c for c in controls if roles.get(c["role"]) in available and c.get("enabled") is not False]
+    labels = [c["label"].strip().casefold() for c in items]
+    all_labels = [c["label"].strip().casefold() for c in controls if c["role"].endswith("Field")]
+    if (
+        len(items) > 8
+        or any(all_labels.count(label) != 1 for label in labels)
+        or len({c["id"] for c in controls}) != len(controls)
+        or any(not s or len(s) > 100 or not s.isprintable() for s in labels)
+    ):
+        return []
+    return [c for c in items if not _EXCLUDED.search(c["label"]) and "@" not in c["label"]]
+
+
+def element_rows(choices):
+    return [
+        {
+            "index": key,
+            "role": "empty text field" if c["role"] == "AXEmptyField" else "insertion editor",
+            "name": c["label"],
+            "operation": "fill" if c["role"] == "AXEmptyField" else "insert",
+        }
+        for key, c in choices.items()
+    ]
+
+
 async def direct_edit(work: Work, state: dict) -> Plan | None:
     """Generate a narrow candidate from current choices, never grant input authority."""
     if (
@@ -103,13 +149,10 @@ async def direct_edit(work: Work, state: dict) -> Plan | None:
         or needs_planning(state["current_request"])
     ):
         return None
-    roles = {"AXInsertField": "insert", "AXEmptyField": "fill"}
-    fields = [c for c in state.get("controls", ()) if roles.get(c["role"]) in state["available_ops"]]
-    if not fields or len(fields) > 8:
+    fields = writable_fields(state.get("controls", ()), state["available_ops"])
+    if not fields:
         return None
     labels = [c["label"].strip().casefold() for c in fields]
-    if len(set(labels)) != len(labels) or any(not s or len(s) > 100 for s in labels):
-        return None
     prior = state.get("revisable")
     parts = literals(state["current_request"], tuple(labels))
     if not parts and not prior:
@@ -130,6 +173,7 @@ async def direct_edit(work: Work, state: dict) -> Plan | None:
             erase="Remove just the last inserted passage",
         )
     context = {"request": state["current_request"], "source": state["source"]}
+    context["elements"] = element_rows(choices)
     if prior:
         context["last_insertion"] = {
             "text": prior["before"],
@@ -151,7 +195,7 @@ async def direct_edit(work: Work, state: dict) -> Plan | None:
             spans | {"none": "No exact insertion"},
         ),
         "ordinary": question(
-            "Is this a direct, ordinary text edit only? Exclude secrets, account and payment forms, "
+            "Is the requested field ordinary document text such as a title, subject, body or description? Exclude secrets, account and payment forms, "
             "recipients, publication, sending, persistent preferences, and any request for a spoken response.",
             {"yes": "One ordinary edit, no reply requested", "no": "Anything else or uncertain"},
         ),
@@ -163,6 +207,8 @@ async def direct_edit(work: Work, state: dict) -> Plan | None:
     work.ui.check_current()
     if not vote:
         work.desktop.metric("direct_edit_fallback", 1)
+    if isinstance(vote, dict) and vote.get("ordinary") == "no":
+        work.desktop.metric("edit_denied", 1)
     if not isinstance(vote, dict) or vote.get("ordinary") != "yes":
         return None
     field = choices.get(vote.get("field"))

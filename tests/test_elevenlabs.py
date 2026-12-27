@@ -41,7 +41,7 @@ class ElevenLabs(unittest.IsolatedAsyncioTestCase):
             mixed = Config.model_validate(cfg | {role: endpoint})
             self.assertEqual(getattr(mixed, role).headers(), {"xi-api-key": self.key})
             other = "tts" if role == "asr" else "asr"
-            self.assertEqual(getattr(mixed, other).wire, "vllm")
+            self.assertEqual(getattr(mixed, other).wire, getattr(original, other).wire)
             wrong = self.asr.base_url if role == "tts" else self.tts.base_url
             with self.assertRaises(ValidationError):
                 Config.model_validate(cfg | {role: endpoint.model_dump() | {"base_url": wrong}})

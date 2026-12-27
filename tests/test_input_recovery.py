@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, patch
 
 from pydantic import ValidationError
@@ -38,6 +39,78 @@ class RepaintTests(unittest.IsolatedAsyncioTestCase):
         self.desktop.labels(
             Controls(event="controls", epoch=1, window="window-" + A, seq=seq, items=list(items))
         )
+
+    async def test_navigation_rechecks_evidence_after_speech_without_waiting_for_pixels(self):
+        origin = dict(BUTTON, role="AXFocusedField", tab_origin=True)
+        action = dict(op="key", key="tab", modifiers=[], origin=origin["id"])
+
+        def observe(seq, clock):
+            self.desktop.observe(frame(seq).model_copy(update={"captured_at_ns": clock}))
+
+        async def change(case, seq):
+            if case == "surface":
+                self.desktop.observe(frame(seq, B))
+                seq += 1
+            if case == "old_copy":
+                self.desktop.observe(
+                    frame(seq).model_copy(
+                        update={"captured_at_ns": 8, "image": self.desktop.frame.image}
+                    )
+                )
+            else:
+                observe(seq, 8 if case == "clock" else 20)
+            if case == "pending":
+                return
+            if case == "incomplete":
+                self.desktop.labels(
+                    Controls(
+                        event="controls",
+                        epoch=1,
+                        window="window-" + A,
+                        seq=seq,
+                        items=[],
+                        incomplete=True,
+                    )
+                )
+                seq += 1
+                observe(seq, 30)
+            if case == "scope":
+                self.labels(seq, origin, COVERED)
+            else:
+                self.labels(seq, dict(origin, tab_origin=case != "focus"))
+
+        for i, case in enumerate(
+            (
+                "fresh",
+                "pending",
+                "incomplete",
+                "focus",
+                "scope",
+                "surface",
+                "clock",
+                "old_copy",
+                "expired",
+            )
+        ):
+            with self.subTest(case=case):
+                start = i * 4 + 1
+                observe(start, 10)
+                self.labels(start, origin)
+                original = self.desktop.frame
+                self.emitted.clear()
+                self.desktop.before_input = lambda case=case, seq=start + 1: change(case, seq)
+                if case == "expired":
+                    original = replace(original, received=original.received - 13)
+                with patch.object(
+                    self.desktop, "_reviewed_frame", side_effect=AssertionError("unexpected wait")
+                ):
+                    if case == "fresh":
+                        await self.desktop.dispatch(action, original, routine=True)
+                        self.assertEqual([p["seq"] for p in self.emitted], [start + 1])
+                    else:
+                        with self.assertRaises(Rejected):
+                            await self.desktop.dispatch(action, original, routine=True)
+                        self.assertFalse(self.emitted)
 
     async def test_unchanged_named_target_survives_unrelated_animation(self):
         for op in ("press", "fill"):

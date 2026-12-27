@@ -68,6 +68,28 @@ class LiteralEditTests(unittest.IsolatedAsyncioTestCase):
         for s in ['Enter "abc\ndef"', "Type abc\u2028def", "Type " + "x" * 501, "insert " * 18]:
             self.assertFalse(literals(s))
 
+    def test_dictation_separates_literal_from_a_following_constraint(self):
+        for phrase in ("请在标题栏填写雾中花。", "标题栏写雾中花。", "在描述里写雾中花。"):
+            self.assertIn("雾中花", literals(phrase))
+        for phrase in ("正文写渡口见。其他留空。", "请在说明框内输入渡口见。不要提交。"):
+            choices = literals(phrase)
+            self.assertIn("渡口见。", choices)
+            self.assertTrue(all(part in phrase for part in choices))
+        self.assertFalse(literals("描写一段风景"))
+        self.assertFalse(literals("请撰写一份新的说明"))
+        self.assertEqual(literals("写入一个字"), ("一个字",))
+
+    async def test_sentence_with_trailing_instruction_still_needs_literal_and_target_votes(self):
+        state = self.state | {"current_request": "请在描述里写蓝色。其他位置留空。"}
+        self.assertIsNone(await direct_edit(self.work, state))
+        choices = self.work.models.choose_edit.await_args.args[1]["literal"]["criteria"]
+        key = next(k for k, v in choices.items() if v == "蓝色。")
+        self.work.models.choose_edit.return_value = self.add | {"literal": key}
+        proposal = await direct_edit(self.work, state)
+        self.assertEqual(proposal.alternatives[0].text, "蓝色。")
+        self.assertIsNone(proposal._routine)
+        self.work.desktop.dispatch.assert_not_called()
+
     def test_dictation_pause_preserves_the_complete_literal(self):
         for pause in ("，", ", "):
             value = "窗外有风，记得关窗。"

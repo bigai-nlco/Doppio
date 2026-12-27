@@ -37,6 +37,20 @@ class ModelSettings(unittest.TestCase):
         revision = settings({"role": role})["revision"]
         return settings({"role": role, "changes": changes, "revision": revision})
 
+    def test_streaming_timing_is_validated_and_saved_independently(self):
+        original = settings({"role": "tts"})["fields"]
+        self.save("asr", language="zh", silence_ms=550, decode_interval_ms=450)
+        self.assertEqual(settings({"role": "tts"})["fields"], original)
+        fields = settings({"role": "asr"})["fields"]
+        self.assertEqual(fields["language"], "zh")
+        self.assertEqual(fields["silence_ms"], 550)
+        self.assertEqual(fields["decode_interval_ms"], 450)
+        with self.assertRaises(SettingsError):
+            self.save("asr", decode_interval_ms=100)
+        self.assertEqual(load().asr.decode_interval_ms, 450)
+        with self.assertRaises(SettingsError):
+            self.save("decision", allow_private_http=True)
+
     def test_read_and_update_never_export_or_inline_keys(self):
         before = self.path.read_text()
         for role in ("reasoning", "decision", "asr", "tts"):
@@ -71,7 +85,7 @@ class ModelSettings(unittest.TestCase):
         )
         tts = load().tts
         self.assertEqual(load().asr.language, "zh")
-        self.assertEqual(tts.wire, "vllm")
+        self.assertEqual(tts.wire, "sglang")
         self.assertEqual(self.path.read_text().split("\ntts:")[1], before.split("\ntts:")[1])
         self.save(
             "tts",

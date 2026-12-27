@@ -5,6 +5,24 @@ import Carbon
 /// the capture while AX is reading. Retain only document-bound navigation IDs
 /// when both ends of the scan agree on the foreground document and URL.
 struct ControlScan {
+  /// Prioritize a paint of an active editor over a heartbeat. Keep the
+  /// regular scan interval on constantly animating windows. This hint only
+  /// schedules discovery and cannot carry an ID or authorize any input.
+  struct Schedule {
+    private var lastRead: TimeInterval = -.infinity
+    private var lastPaint: TimeInterval = -.infinity
+    var editor: Surface?
+
+    mutating func start(_ snapshot: Snapshot, changed: Bool) -> Bool {
+      let now = snapshot.time
+      let editing = changed && snapshot.foreground && editor == snapshot.surface
+      guard now - lastRead > 0.3 || (editing && now - lastPaint > 0.3) else { return false }
+      lastRead = now
+      if changed { lastPaint = now }
+      return true
+    }
+  }
+
   let items: [Message]
   let page: URL?
   var incomplete = false
@@ -16,6 +34,54 @@ struct ControlScan {
   var timeline: PremiereWorkspace? = nil
   var drawing = false
   var caret: FieldWriter.Caret?
+  var tabOrigin: String?
+  // Local lookup hints only. Never encode coordinates in the control message.
+  var fieldPoints: [String: CGPoint] = [:]
+
+  var editing: Bool {
+    !incomplete && (tabOrigin != nil || caret != nil) && timeline == nil && !drawing
+  }
+
+  func interruptedEditor(from start: Snapshot, through end: Snapshot) -> Bool {
+    editing && start.foreground && end.foreground && start.surface == end.surface
+      && start.seq < end.seq && start.digest != end.digest
+      && (0...0.5).contains(end.time - start.time)
+  }
+
+  private static func origin(_ controls: [Control], on target: Surface) -> String? {
+    guard controls.contains(where: { $0.role.hasSuffix("Field") }),
+      !controls.contains(where: { $0.dialog != nil }),
+      let focused = FieldWriter.currentFocus(target)
+    else { return nil }
+    let matches = controls.filter { CFEqual($0.element, focused) }
+    guard matches.count == 1, FieldWriter.tabOrigin(matches[0], on: target) else { return nil }
+    return matches[0].id
+  }
+
+  /// Project a completed web walk onto whole control groups. Never pick
+  /// the first N matches or mix a partial group into a uniqueness check.
+  /// The wire accepts at most 50 items and the host retains the full scan.
+  static func webItems(_ controls: [Control]) -> [Control]? {
+    if controls.contains(where: { $0.panelField }) {
+      // A modeless editor has its own scope. No buttons, background
+      // content or focus-traversal authority accompany its field names.
+      let fields = controls.filter { $0.panelField }
+      guard let owner = fields.first?.dialog, controls.allSatisfy({ $0.dialog == owner }),
+        fields.count <= 50, fields.allSatisfy({ $0.role.hasSuffix("Field") })
+      else { return nil }
+      return fields
+    }
+    guard controls.count > 50 else { return controls }
+    guard !controls.contains(where: { $0.dialog != nil }) else { return nil }
+    let fields = controls.filter { $0.role.hasSuffix("Field") }
+    guard fields.count <= 50 else { return nil }
+    var result = fields
+    for role in ["AXButton", "AXSearchResult", "AXLink"] {
+      let group = controls.filter { $0.role == role }
+      if group.count + result.count <= 50 { result += group }
+    }
+    return result.isEmpty ? nil : result
+  }
 
   static func read(_ snap: Snapshot, image: Data? = nil) -> Self {
     let target = snap.surface
@@ -32,6 +98,7 @@ struct ControlScan {
       if !result.items.contains(where: { $0["modal"] as? Bool == true }),
         !IsSecureEventInputEnabled(), !Task.isCancelled
       {
+        result.tabOrigin = origin(controls, on: target)
         if PremiereWorkspace.accepts(target.app), let image {
           result.timeline = try? PremiereWorkspace.inspect(target, image: image)
         } else {
@@ -45,9 +112,10 @@ struct ControlScan {
     guard case .complete(let controls) = Accessibility.scan(target, documentRoot: root) else {
       return invalidation
     }
+    guard let items = webItems(controls) else { return invalidation }
     var navigation = Set<String>()
     if let url, Chrome.isMailbox(url), !Chrome.hasEditor(url), Chrome.safeLink(url) {
-      for item in controls where item.role == "AXButton" {
+      for item in items where item.role == "AXButton" {
         guard BrowserChoice.navigation(role: item.role, labels: [item.title], page: url),
           let verified = try? BrowserChoice.named(item, on: target),
           verified.control.id == item.id
@@ -57,17 +125,36 @@ struct ControlScan {
     }
     let caret = controls.lazy.filter { $0.role == "AXInsertField" }
       .compactMap { FieldWriter.Caret.read($0, on: target) }.first
+    let navigationOrigin = origin(controls, on: target)
     guard let after = Accessibility.document(target), CFEqual(root, after),
       Accessibility.attribute(after, kAXURLAttribute) as? URL == url,
       !IsSecureEventInputEnabled(), Surface.front() == target
     else { return invalidation }
-    return Self(items: controls.map(\.json), page: url, inboxNavigation: navigation, caret: caret)
+    return Self(
+      items: items.map(\.json), page: url, inboxNavigation: navigation, caret: caret,
+      tabOrigin: navigationOrigin,
+      fieldPoints: Dictionary(
+        uniqueKeysWithValues: items.compactMap { item in
+          guard item.dialog == nil || item.panelField,
+            ["AXEmptyField", "AXInsertField"].contains(item.role)
+          else {
+            return nil
+          }
+          return (item.id, item.point)
+        }))
   }
 
   func message(epoch: Int, from start: Snapshot, through end: Snapshot) -> Message? {
     guard start.surface == end.surface, start.foreground == end.foreground, start.seq <= end.seq
     else { return nil }
     if start.digest == end.digest {
+      var items = self.items
+      if start.foreground, !incomplete, timeline == nil, !drawing, let tabOrigin,
+        !items.contains(where: { $0["modal"] as? Bool == true }),
+        let index = items.firstIndex(where: { $0["id"] as? String == tabOrigin })
+      {
+        items[index]["tab_origin"] = true
+      }
       return ClientMessage.controls(
         epoch: epoch, window: start.surface.identity, seq: end.seq, items: items, page: page,
         incomplete: incomplete,
