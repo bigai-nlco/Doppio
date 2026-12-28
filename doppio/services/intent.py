@@ -78,6 +78,27 @@ class IntentCache:
             origin = self.desktop.frame
             if (
                 self.route_applications
+                and origin
+                and origin.app == "com.google.Chrome"
+                and origin.target
+                and origin.foreground
+                and not self.desktop.service
+                and not OperationTable.can_prefetch_key(text, origin)
+                and not speculative()
+                and not self.state.delegation
+                and not self.state.clarification
+                and not self.state.visible()
+            ):
+                # The first frame often wins the race against Chrome's web tree.
+                # Coalesce discovery before making any intent request.
+                await self.desktop.visible_controls(budget=0.42, web_document=True)
+                if (
+                    not origin.same_surface(self.desktop.frame)
+                    or self.desktop.frame.surface_seq > origin.seq
+                ):
+                    raise Rejected("Window changed before route discovery.")
+            elif (
+                self.route_applications
                 and not speculative()
                 and origin
                 and origin.target

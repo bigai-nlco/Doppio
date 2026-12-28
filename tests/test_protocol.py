@@ -123,6 +123,16 @@ class ProtocolContract(unittest.TestCase):
                     with self.assertRaises(ValidationError):
                         adapter.validate_json(json.dumps(message))
 
+    def test_listing_hint_requires_document_bound_link(self):
+        controls = next(m for m in EXAMPLES["client"] if m["event"] == "controls" and m["seq"] == 2)
+        for invalid in (
+            dict(controls, seq=None),
+            dict(controls, service=None),
+            dict(controls, items=[dict(controls["items"][0], role="AXButton")]),
+        ):
+            with self.assertRaises(ValidationError):
+                ADAPTERS["client"].validate_python(invalid)
+
     def test_dispatch_operations_cover_the_gate(self):
         verbs = set(DEFS["Proposal"]["properties"]["action"]["discriminator"]["mapping"])
         self.assertEqual(

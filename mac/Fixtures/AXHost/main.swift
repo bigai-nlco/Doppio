@@ -26,6 +26,14 @@ guard selected.count == 1, let test = selected.first else { exit(4) }
 test.run()
 if let result = test.testRun, result.executionCount == 1, result.hasSucceeded, result.skipCount == 0
 {
+  if ProcessInfo.processInfo.environment["DOPPIO_DUPLEX_CLIPS"] != nil {
+    guard let duplex = NSClassFromString("DoppioTests.DuplexLiveTests") as? XCTestCase.Type
+    else { exit(6) }
+    let trial = XCTestSuite(forTestCaseClass: duplex)
+    trial.run()
+    guard let run = trial.testRun, run.executionCount > 0, run.hasSucceeded, run.skipCount == 0
+    else { exit(7) }
+  }
   print("AX fixture verified")
   exit(0)
 }

@@ -71,7 +71,7 @@ enum Input {
     return postedAtNS
   }
 
-  static func hitTest(_ point: CGPoint, _ target: Surface) -> Bool {
+  static func hitTest(_ point: CGPoint, _ target: Surface, requireWindow: Bool = false) -> Bool {
     var element: AXUIElement?
     let result = AXUIElementCopyElementAtPosition(
       AXUIElementCreateSystemWide(), Float(point.x),
@@ -80,6 +80,15 @@ enum Input {
     guard result == .success, let element, AXUIElementGetPid(element, &pid) == .success,
       pid == target.pid
     else { return false }
+    if requireWindow {
+      let app = AXUIElementCreateApplication(target.pid)
+      AXUIElementSetMessagingTimeout(app, 0.05)
+      AXUIElementSetMessagingTimeout(element, 0.05)
+      guard let owner = Accessibility.attribute(element, kAXWindowAttribute),
+        let focused = Accessibility.attribute(app, kAXFocusedWindowAttribute),
+        CFEqual(owner, focused)
+      else { return false }
+    }
     var subrole: CFTypeRef?
     AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
     return (subrole as? String) != "AXSecureTextField"
@@ -99,8 +108,17 @@ enum Input {
       let event = CGEvent(
         scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
         wheel1: Int32(lines), wheel2: 0, wheel3: 0)
-      event?.location = start
-      return try post(event, target)
+      // Scroll wheels are routed by the window server at the hit point.
+      // A PID-directed event can go to the key view without scrolling it.
+      guard let event, !target.isDesktop, !Task.isCancelled,
+        hitTest(start, target, requireWindow: true), !IsSecureEventInputEnabled(),
+        Surface.front() == target
+      else { throw Failure("Scroll target changed") }
+      event.location = start
+      event.flags = []
+      event.setIntegerValueField(.eventSourceUserData, value: tag)
+      event.post(tap: .cgSessionEventTap)
+      return HostClock.nowNS
     }
     func click(_ count: Int) throws -> UInt64 {
       func mouseEvent(_ kind: CGEventType, _ p: CGPoint) throws -> UInt64 {

@@ -513,6 +513,36 @@ struct FocusedEditor: RangeEditor {
     !IsSecureEventInputEnabled() && Self.applicationFocus(surface).map { CFEqual($0, node) } == true
   }
 
+  /// A focused text area is independent of sibling toolbar enumeration.
+  /// This hint never identifies a fillable field or establishes uniqueness.
+  static func nativeFocus(on target: Surface) -> String? {
+    guard target.app != Chrome.bundle, !Task.isCancelled, DesktopAccess.canControl(target.app),
+      let editor = try? Self(target), (try? editor.checkFocus()) == .ready,
+      Accessibility.attribute(editor.owner, kAXSubroleAttribute) as? String == "AXStandardWindow",
+      Accessibility.attribute(editor.owner, kAXModalAttribute) as? Bool != true,
+      editor.selection != nil, let bounds = BrowserFields.bounds(of: editor.node),
+      bounds.intersects(target.bounds),
+      !Task.isCancelled
+    else { return nil }
+    return Accessibility.controlID(
+      target, role: "focused-document", title: "", center: .zero, url: nil, pageURL: nil,
+      root: CFHash(editor.owner), element: CFHash(editor.node))
+  }
+
+  /// Process-directed typing can outlive a panel focus handoff. Require the
+  /// same foreground editor, document and collapsed selection for every chunk.
+  var acceptsInsertion: Bool {
+    guard surface.app != Chrome.bundle, selection?.length == 0,
+      (try? checkFocus()) == .ready,
+      let window = Accessibility.attribute(node, kAXWindowAttribute), CFEqual(window, owner),
+      Accessibility.attribute(owner, kAXDocumentAttribute) as? String == document,
+      Accessibility.attribute(node, kAXEnabledAttribute) as? Bool != false,
+      Accessibility.attribute(node, kAXSubroleAttribute) as? String != "AXSecureTextField",
+      !Accessibility.labels(node).contains(where: RoutineInput.sensitive)
+    else { return false }
+    return true
+  }
+
   var selection: NSRange? {
     RoutineInput.selectedRange(node).map { NSRange(location: $0.location, length: $0.length) }
   }

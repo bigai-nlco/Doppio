@@ -25,6 +25,12 @@ if [[ ${DOPPIO_AX_LIVE:-0} == 1 ]]; then
     codesign --verify --deep --strict "$app"
     cp "$app/Contents/Helpers/doppio-service" "$contents/Helpers/doppio-service"
     codesign --verify --strict "$contents/Helpers/doppio-service"
+    if [[ -n ${DOPPIO_DUPLEX_CLIPS:-} ]]; then
+        launch+=(--env "DOPPIO_DUPLEX_CLIPS=$DOPPIO_DUPLEX_CLIPS")
+    fi
+    if [[ -n ${DOPPIO_METRICS_PATH:-} ]]; then
+        launch+=(--env "DOPPIO_METRICS_PATH=$DOPPIO_METRICS_PATH")
+    fi
     launch+=(--env DOPPIO_AX_LIVE=1 --env "DOPPIO_ROOT=$PWD"
         --env "DOPPIO_CONFIG=${DOPPIO_CONFIG:-$PWD/config/credentials.yaml}"
         --env "DOPPIO_ENV=${DOPPIO_ENV:-$PWD/.env}")

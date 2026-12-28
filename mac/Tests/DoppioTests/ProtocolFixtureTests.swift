@@ -55,14 +55,20 @@ final class ProtocolFixtureTests: XCTestCase {
         epoch: 1, window: "A", seq: 1, items: [button.json],
         page: URL(string: "https://mail.google.com/mail/?view=cm")),
       ClientMessage.controls(
-        epoch: 1, window: "A", seq: 2, items: [], page: URL(string: "https://example.org/")),
+        epoch: 1, window: "A", seq: 2,
+        items: [
+          ["id": "0123456789abcdef", "role": "AXLink", "label": "More", "listing_peer": true]
+        ],
+        page: URL(string: "https://example.org/")),
       ClientMessage.controls(
         epoch: 1, window: "A", seq: 3, items: [], page: URL(string: "https://excalidraw.com/")),
       ClientMessage.controls(
         epoch: 1, window: "A", seq: 4,
         items: [button.json.merging(["modal": true, "enabled": true]) { _, new in new }]),
       ClientMessage.controls(epoch: 1, window: "A", seq: 5, items: [], shortcutScope: "timeline"),
-      ClientMessage.controls(epoch: 1, window: "A", seq: 6, items: [], incomplete: true),
+      ClientMessage.controls(
+        epoch: 1, window: "A", seq: 6, items: [], incomplete: true,
+        documentFocus: "0123456789abcdef"),
       ClientMessage.controls(
         epoch: 1, window: "A", seq: 7,
         items: [

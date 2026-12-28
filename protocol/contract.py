@@ -95,6 +95,8 @@ class Notice(Envelope):
     event: Literal["status", "pause", "mic_error", "error"]
     message: str
     progress_voice: bool | None = None
+    voice_elapsed_ms: int | None = Field(default=None, ge=0)
+    playback: Literal["hold", "resume", "discard"] | None = None
 
 
 class Text(Envelope):
@@ -123,6 +125,7 @@ class ConfirmationText(Envelope):
 class Invalidate(Envelope):
     event: Literal["invalidate"]
     takeover: Epoch | None = None
+    voice_commit: bool | None = None
 
 
 class FrameAck(Envelope):

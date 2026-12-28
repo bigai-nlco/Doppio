@@ -31,6 +31,7 @@ def workspace_controls(controls) -> tuple:
                 bool(c.get("modal")),
                 c.get("enabled") is not False,
                 bool(c.get("tab_origin")),
+                bool(c.get("listing_peer")),
                 c.get("window_action", ""),
             )
             for c in controls

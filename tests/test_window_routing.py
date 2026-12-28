@@ -526,6 +526,26 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
             items=[dict(id=B, role="AXFocusedField", label="Editor")],
         )
 
+    async def test_independent_editor_probe_does_not_restore_any_form_or_button(self):
+        self.document(2)
+        self.send("controls", window="window-" + A, seq=2, items=[], incomplete=True, document_focus=B)
+        self.assertTrue(self.session.frame.controls_incomplete)
+        self.assertEqual(self.session.frame.bindings, ())
+        self.assertFalse(self.session.desktop.controls)
+        self.models.ask.return_value.update(window="w0", document="scroll_down", lines="n4")
+        self.send("say", text="Scroll the document down four lines")
+        await self.drain()
+        (scroll,) = self.emitted("action")
+        self.assertEqual(scroll["action"], dict(op="scroll", x=0.5, y=0.5, lines=-4))
+        self.models.reason.assert_not_called()
+        self.send("receipt", id=scroll["id"], result="ok")
+        self.session.accept(frame(3))
+        self.assertIsNone(self.session.frame.document_focus)
+        await self.drain()
+        self.session.accept(frame(4).model_copy(update={"app": "com.google.Chrome"}))
+        self.send("controls", window="window-" + A, seq=4, items=[], incomplete=True, document_focus=B)
+        self.assertIsNone(self.session.frame.document_focus)
+
     async def test_settled_navigation_repeats_and_reverses_without_replanning(self):
         self.document(2)
         for index, (request, choice, lines) in enumerate(
@@ -607,6 +627,48 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
             service="other",
             items=[dict(id=token, role="AXLink", label=label)],
         )
+
+    async def test_cold_listing_waits_for_document_before_choosing_a_link(self):
+        self.session.accept(frame(2).model_copy(update={"app": "com.google.Chrome"}))
+        self.models.ask.side_effect = [
+            dict(intent="command", window="w0", routing="next_page", visibility="inspect"),
+            dict(target="c0", scope="yes"),
+        ]
+        self.send("say", text="Next page of results")
+        await self.drain()
+        self.send(
+            "controls", window="window-" + A, seq=2, items=[dict(id=C, role="AXButton", label="More")]
+        )
+        await self.drain()
+        self.models.ask.assert_not_called()
+        self.send(
+            "controls",
+            window="window-" + A,
+            seq=2,
+            service="other",
+            items=[dict(id=B, role="AXLink", label="Next")],
+        )
+        await self.drain()
+        (press,) = self.emitted("action")
+        self.assertEqual(press["action"], dict(op="press", id=B))
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.models.reason.assert_not_called()
+
+    async def test_listing_peer_selection_uses_labels_and_rejects_duplicate_names(self):
+        self.models.ask.side_effect = [
+            dict(intent="command", window="w0", routing="next_page", visibility="inspect"),
+            dict(target="c0", scope="yes"),
+        ] * 2
+        peer = dict(id=B, role="AXLink", label="Suivant", listing_peer=True)
+        for seq, items in [(2, [peer, dict(id=C, role="AXLink", label="Suivant")]), (3, [peer])]:
+            self.session.accept(frame(seq).model_copy(update={"app": "com.google.Chrome"}))
+            self.send("controls", seq=seq, window="window-" + A, service="other", items=items)
+            self.send("say", text="Page suivante")
+            await self.drain()
+            self.assertFalse(self.models.ask.await_args.args[2])
+            self.assertEqual(len(self.emitted("action")), seq - 2)
+        self.assertEqual(self.emitted("action")[0]["action"], dict(op="press", id=B))
+        self.models.reason.assert_not_called()
 
     async def test_viewport_key_and_result_navigation_are_distinct(self):
         self.listing(2)

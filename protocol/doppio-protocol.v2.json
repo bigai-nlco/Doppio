@@ -428,6 +428,19 @@
     "Controls": {
       "additionalProperties": false,
       "properties": {
+        "document_focus": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Focus"
+        },
         "editor": {
           "default": false,
           "title": "Editor",
@@ -577,6 +590,18 @@
           "minLength": 1,
           "title": "Label",
           "type": "string"
+        },
+        "listing_peer": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Peer"
         },
         "modal": {
           "anyOf": [
@@ -830,6 +855,18 @@
           "minimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "voice_commit": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Voice Commit"
         }
       },
       "required": [
@@ -1192,6 +1229,23 @@
           "title": "Message",
           "type": "string"
         },
+        "playback": {
+          "anyOf": [
+            {
+              "enum": [
+                "hold",
+                "resume",
+                "discard"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Playback"
+        },
         "progress_voice": {
           "anyOf": [
             {
@@ -1209,6 +1263,19 @@
           "minimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "voice_elapsed_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Voice Elapsed Ms"
         }
       },
       "required": [
@@ -2637,6 +2704,9 @@
             "visible_ms",
             "stop_ms",
             "playback_ms",
+            "first_audible_ms",
+            "first_applied_ms",
+            "link_arrived_ms",
             "review_ms",
             "approved_ms",
             "review_open_ms",

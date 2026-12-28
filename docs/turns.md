@@ -42,14 +42,11 @@ For a short opening (up to 1.4 seconds including pre-roll), `opening_pause_ms` d
 
 ## Selective interruption
 
-The default `runtime.speech_interruption: immediate` cancels work and playback on speech onset. To try selective interruption, set the following field under the existing `runtime` section of your private `config/credentials.yaml` and restart the service.
+New configurations default to `runtime.speech_interruption: selective`. An existing explicit setting stays in effect. Use `immediate` to cancel work and playback at every onset.
 
-```yaml
-runtime:
-  speech_interruption: selective
-```
+For an eligible active turn, speech onset blocks new desktop proposals, assistant window changes and outgoing audio. The Mac pauses the player so the buffered tail can resume on the same turn. Stop, takeover, an accepted redirect or a stale observation discards that tail. Planning, text replies and annotations may continue while output is held.
 
-During an eligible active turn, speech onset immediately blocks new desktop proposals, window changes requested by the assistant and outgoing audio blocks. Planning, text replies and annotations may continue. Audio already delivered to the device can still play. The service normally queues about 400 ms ahead. Native Stop and physical takeover retain their immediate cancellation paths.
+For batch recognition, the first candidate pause starts the response clock from the last voiced frame. A continuation retracts that candidate. The final transcript inherits its deadline. An eligible interruption waits for its classification before giving feedback, so a listening cue cannot trigger a separate acknowledgement. The two-second target refers to the first applied action or non-silent playback, including a short progress notice when necessary. A progress notice says nothing about task completion.
 
 During a hold, `runtime.interruption_prefetch` (default `true`) starts the interruption vote and ordinary intent prediction together on a batch candidate or after 85 ms of stable realtime text. With no usable candidate both start at commit. Resumed speech, changed text or changed task memory discards the preview. Only a matching final can release output. Normal intent is consumed only on handoff, with fresh context and desktop checks. A native confirmation stays on its separate path.
 

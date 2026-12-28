@@ -6,11 +6,27 @@ import XCTest
 
 /// Drive only disposable AppKit windows. No screen capture, global events or microphone.
 final class WindowContinuityLiveTests: XCTestCase {
+  @MainActor func testBoundaryAndFinalShareOneDeadline() async throws {
+    let feedback = TurnFeedback()
+    let before = ProcessInfo.processInfo.systemUptime
+    feedback.arm(chinese: false, spoken: false, elapsed: 0.4) { _, _ in XCTFail() }
+    let start = try XCTUnwrap(feedback.origin)
+    XCTAssertLessThan(start, before - 0.35)
+    feedback.arm(chinese: true, spoken: false) { _, _ in XCTFail() }
+    XCTAssertEqual(feedback.origin, start)
+    XCTAssertEqual(feedback.effect(), start)
+    XCTAssertNil(feedback.effect())
+    feedback.cancel()
+    XCTAssertNil(feedback.origin)
+    XCTAssertFalse(feedback.responded)
+  }
+
   @MainActor func testLocalFeedback() async throws {
     try XCTSkipUnless(
       ProcessInfo.processInfo.environment["DOPPIO_WINDOW_LIVE"] == "1", "Local voices")
     let cue = TurnFeedback()
     for chinese in [true, false] {
+      cue.cancel()
       let notice = expectation(description: "Turn deadline")
       let output = MutedOutput()
       try output.start(mic: false, voice: true) { _ in }
@@ -331,12 +347,16 @@ final class WindowContinuityLiveTests: XCTestCase {
 }
 
 /// Time the first non-silent PCM block after playback, with only this player's gain set to zero.
-private final class MutedOutput: Audio {
+final class MutedOutput: Audio {
   private let engine = AVAudioEngine()
   private let player = AVAudioPlayerNode()
   private let decoder = SpeechPCM(rate: 24000, channels: 1)!
   private var generation = 0
   private(set) var rendered: Double?
+  var heard: ((Double) -> Void)?
+  var suspended: ((Bool) -> Void)?
+  private var outstanding = 0
+  override var playbackPending: Bool { outstanding > 0 }
   var feed: ((Data) -> Void)?
   override var hasMicrophone: Bool { true }
   override var microphoneAuthorized: Bool { true }
@@ -350,19 +370,35 @@ private final class MutedOutput: Audio {
   }
   override func play(_ data: Data) -> Bool {
     guard let block = decoder.decode(data) else { return false }
+    outstanding += 1
     let version = generation
     let audible = block.level > 0.001
     player.scheduleBuffer(block.buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
       DispatchQueue.main.async {
-        guard let self, self.generation == version, audible, self.rendered == nil else { return }
-        self.rendered = ProcessInfo.processInfo.systemUptime
+        guard let self, self.generation == version else { return }
+        self.outstanding -= 1
+        guard audible else { return }
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        self.audibleBlock()
+        self.heard?(timestamp)
+        if self.rendered == nil { self.rendered = timestamp }
       }
     }
-    if !player.isPlaying { player.play() }
+    if !held && !player.isPlaying { player.play() }
     return true
   }
+  private var held = false
+  override func setPlaybackHeld(_ value: Bool) {
+    guard held != value else { return }
+    held = value
+    suspended?(held)
+    if held { player.pause() } else if outstanding > 0 { player.play() }
+  }
+
   override func silence() {
+    held = false
     generation += 1
+    outstanding = 0
     player.stop()
   }
   func resetClock() {

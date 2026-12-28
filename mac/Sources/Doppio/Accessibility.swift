@@ -13,6 +13,7 @@ struct Control {
   var enabled: Bool? = nil
   var panelField = false
   var windowAction: String?
+  var sameListing = false
 
   /// AX messaging timeouts belong to the element reference. A short scan
   /// budget must not turn a posted action into an apparent read timeout.
@@ -29,6 +30,7 @@ struct Control {
     if dialog != nil && !panelField { data["modal"] = true }
     if let enabled { data["enabled"] = enabled }
     if let windowAction { data["window_action"] = windowAction }
+    if sameListing { data["listing_peer"] = true }
     return data
   }
 }
@@ -38,7 +40,7 @@ enum Accessibility {
     document(target, at: CGPoint(x: target.bounds.midX, y: target.bounds.midY))
   }
 
-  private static func document(_ target: Surface, at point: CGPoint) -> AXUIElement? {
+  static func document(_ target: Surface, at point: CGPoint) -> AXUIElement? {
     guard target.app == Chrome.bundle, target.bounds.contains(point) else { return nil }
     let app = AXUIElementCreateApplication(target.pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
@@ -281,10 +283,18 @@ enum Accessibility {
       let windowAction =
         role == "AXButton" && !webDocument && owner == nil
         ? windowOperation(subrole) : nil
-      guard let title = names.first ?? windowAction, title.count <= 320, enabled != false else {
+      // A native document can be an untitled, taller-than-window AXTextArea.
+      // Expose it only as a focus hint, never as a destination for a named fill.
+      let anonymous =
+        role == "AXTextArea" && !webDocument && names.isEmpty
+        && owner == nil && discovery == .all
+      guard let title = names.first ?? windowAction ?? (anonymous ? "Document" : nil),
+        title.count <= 320, enabled != false
+      else {
         return .skip
       }
-      let rect = try AXReader.bounds(attrs)
+      let bounds = try AXReader.bounds(attrs)
+      let rect = anonymous ? bounds.intersection(target.bounds) : bounds
       let center = CGPoint(x: rect.midX, y: rect.midY)
       guard rect.size.width > 0, rect.size.height > 0, target.bounds.contains(center) else {
         return .skip
@@ -324,6 +334,7 @@ enum Accessibility {
             browser: target.app == Chrome.bundle,
             safePage: pageURL.map(Chrome.safeLink) == true, comboCaret: caret)
         else { return .skip }
+        if anonymous && fieldRole != "AXFocusedField" { return .skip }
         kind = fieldRole
       }
       let label = host.map { String(($0 + " · " + title).prefix(450)) } ?? title
@@ -331,7 +342,8 @@ enum Accessibility {
         Control(
           id: id, role: kind, title: label, point: center, element: item,
           dialog: container, enabled: enabled, panelField: scoped && container != nil,
-          windowAction: windowAction))
+          windowAction: windowAction,
+          sameListing: role == "AXLink" && Chrome.sameListing(page: pageURL, link: url)))
     }
   }
 

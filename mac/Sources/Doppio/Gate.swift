@@ -61,6 +61,7 @@ struct Review: Identifiable {
   var itemOpen: ItemOpen? = nil
   var textGesture: BrowserText? = nil
   var webPressPoint: CGPoint? = nil
+  var typingEditor: FocusedEditor? = nil
   var op: String { action["op"] as? String ?? "" }
 
   var sceneSensitive: Bool {
@@ -203,6 +204,22 @@ struct Lease {
   private let adapters = Adapters()
   var onReview: (Review?) -> Void = { _ in }
   var onReceipt: (InputReceipt) -> Void = { _ in }
+  private var pendingLink: (target: BrowserLink.Identity, digest: Data, time: TimeInterval)?
+
+  /// Observe a real document transition on the normal scan path. Never wait
+  /// for an extra frame, poll the browser, or authorize input with this result.
+  func linkArrivalStart(at page: URL?, frame: Snapshot) -> TimeInterval? {
+    guard let expected = pendingLink else { return nil }
+    if now - expected.time > 8 {
+      pendingLink = nil
+      return nil
+    }
+    guard frame.time > expected.time, frame.digest != expected.digest,
+      frame.foreground, expected.target.arrived(at: page, on: frame.surface)
+    else { return nil }
+    pendingLink = nil
+    return expected.time
+  }
   var fail: (String) -> Void = { _ in }
   var permitted: () -> Bool = { false }
   var assisted: () -> Bool = { false }
@@ -217,6 +234,7 @@ struct Lease {
   }
 
   func revoke(keepLease: Bool = false) {
+    pendingLink = nil
     selectionProof = nil
     if !keepLease {
       observedTimeline = nil
@@ -570,6 +588,7 @@ struct Lease {
         }
         if op != "revise", routine, itemOpen == nil {
           var item: RoutineInput.Target?
+          var typingEditor: FocusedEditor?
           var canvas: BrowserCanvas?
           var choice: BrowserChoice?
           if let control = webControl,
@@ -585,6 +604,13 @@ struct Lease {
             item = RoutineInput.inspect(frame.surface, at: controlPoint)
           } else if op == "type" || (op == "click" && doubleClick == nil) {
             item = RoutineInput.inspect(frame.surface, at: frame.surface.point(data))
+            if op == "type", item == nil, frame.surface.app != Chrome.bundle,
+              let editor = try? await FocusedEditor.bind(frame.surface), editor.acceptsInsertion
+            {
+              typingEditor = editor
+              item = RoutineInput.Target(
+                role: "AXTextArea", label: "", editable: true, emptySelection: true)
+            }
           }
           if frame.surface.app == Chrome.bundle {
             if webControl != nil, item?.ordinaryWebControl == true {
@@ -634,7 +660,7 @@ struct Lease {
               preview: "", binding: bound, movie: movie, timeline: timeline, validation: .scoped,
               resolvedTarget: resolvedTarget, exact: exact, link: link,
               canvas: canvas, choice: choice, doubleClick: doubleClick, textGesture: textGesture,
-              webPressPoint: webControl?.point)
+              webPressPoint: webControl?.point, typingEditor: typingEditor)
             try await performAndReport(request, ticket)
             return
           }
@@ -917,6 +943,7 @@ struct Lease {
             || self.capture.current?.digest == r.frame.digest)
       }
       if generation == ticket {
+        pendingLink = (link.identity, r.frame.digest, now)
         receipt(r.id, "ok", "Link clicked. Verify the resulting page.", posted)
       }
       return
@@ -1139,6 +1166,7 @@ struct Lease {
       posted = try await Input.text(data["text"] as? String ?? "", target) {
         self.generation == ticket && self.eligible(target) && self.now < r.expires
           && (focus.map { FieldWriter.focused($0, target: target) } ?? !bindFocus)
+          && (r.typingEditor?.acceptsInsertion ?? true)
       }
     case "click", "drag", "scroll":
       if r.op != "scroll", target.app == Chrome.bundle, let point = target.point(data),

@@ -79,6 +79,7 @@ class Desktop(Protocol):
         budget: float = 0.45,
         *,
         route_only: bool = False,
+        web_document: bool = False,
         after_buttons: set[str] | None = None,
         quiet: float = 0,
     ) -> None: ...

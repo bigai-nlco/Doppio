@@ -160,6 +160,36 @@ final class AXScanTests: XCTestCase {
     XCTAssertTrue(page().controls.isEmpty)
   }
 
+  func testUntitledNativeDocumentOnlyAdvertisesFocus() throws {
+    let doc = add("AXTextArea", title: "")
+    attributes[CFHash(doc)]?[kAXNumberOfCharactersAttribute] = 500 as NSNumber
+    XCTAssertTrue(scan().controls.isEmpty)
+    attributes[CFHash(doc)]?[kAXFocusedAttribute] = true as NSNumber
+    var size = CGSize(width: 400, height: 2000)
+    attributes[CFHash(doc)]?[kAXSizeAttribute] = AXValueCreate(.cgSize, &size)!
+    let control = try XCTUnwrap(scan().controls.first)
+    XCTAssertEqual(control.role, "AXFocusedField")
+    XCTAssertTrue(target.bounds.contains(control.point))
+    attributes[CFHash(doc)]?[kAXNumberOfCharactersAttribute] = 0 as NSNumber
+    XCTAssertTrue(scan().controls.isEmpty)
+    XCTAssertFalse(requests.contains { $0.1.contains(kAXValueAttribute) })
+  }
+
+  func testLargeListingKeepsEveryNamePeerOrNone() throws {
+    func link(_ id: Int, _ name: String, _ related: Bool = false) -> Control {
+      Control(
+        id: String(id), role: "AXLink", title: name, point: .zero, element: root,
+        sameListing: related)
+    }
+    let footer = (0..<53).map { link($0, "Reference \($0)") }
+    let peers = [link(60, "Next", true), link(61, " NEXT "), link(62, "3", true)]
+    let items = try XCTUnwrap(ControlScan.webItems(footer + peers))
+    XCTAssertEqual(items.map(\.id), ["60", "61", "62"])
+    let extra = (70..<120).map { link($0, "next") }
+    XCTAssertNil(ControlScan.webItems(footer + peers + extra))
+    XCTAssertEqual(items.map { $0.json["listing_peer"] as? Bool }, [true, nil, true])
+  }
+
   func testWebProjectionNeverDropsOneDuplicateOrAdvertisesPartialFields() throws {
     let web = Surface(app: Chrome.bundle, pid: target.pid, id: target.id, bounds: target.bounds)
     childRequest = 129

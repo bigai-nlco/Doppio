@@ -111,6 +111,9 @@ class WindowRoute:
             self.previous = self.subject.resolve(self.entries) if self.subject else None
 
     def nominate(self, controls: list[dict]) -> None:
+        if self.frame.foreground and self.frame.document_focus:
+            self.focused_document = True
+            return
         if (
             not self.frame.foreground
             or self.frame.controls_incomplete
@@ -150,7 +153,8 @@ class WindowRoute:
             and self.frame.same_view(frame)
             and self.frame.scope() == frame.scope()
             and frame.control_revision == self.frame.control_revision
-            and not frame.controls_incomplete
+            and self.frame.document_focus == frame.document_focus
+            and (not frame.controls_incomplete or frame.document_focus is not None)
             and not work.desktop.modal_active
         ):
             return None

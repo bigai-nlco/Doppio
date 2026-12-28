@@ -72,8 +72,10 @@ UI = """click(x,y,button=left|double|right|option), drag(x,y,end:{x,y}), scroll(
 positive up), type(text), key(key,modifiers:[cmd|ctrl|shift|alt]).
 A click is {"op":"click","x":0.4,"y":0.6} with fractional coordinates measured in this image. Keys are single a-z or digits, arrows
 left right up down, tab enter escape space backspace delete home end pageup pagedown minus plus comma period slash backslash.
-Distinguish viewport navigation from caret or selection changes. For one viewport page use
-pagedown or pageup with no modifiers. Use the previous viewport movement only for an explicit
+For line or wheel scrolling use scroll at a point inside the requested pane, with positive
+lines to go up and negative to go down. Arrow keys move a caret or selection and do not
+establish viewport movement. For one viewport page use pagedown or pageup with no modifiers.
+Use the previous viewport movement only for an explicit
 repeat or reverse request on this surface. Do not infer permission to repeat edits."""
 GUIDE = """For teaching or showing where to click, guide the user without operating the app.
 When asked to teach a workflow with its app visible, start an interactive walkthrough.

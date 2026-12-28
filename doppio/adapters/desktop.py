@@ -306,6 +306,7 @@ class NativeDesktop:
             self._surface_seq,
             controls_incomplete=bool(same and prior.controls_incomplete),
             incomplete_seq=prior.incomplete_seq if same else -1,
+            document_focus=prior.document_focus if same and not msg.image else None,
             bindings=prior.bindings if same and not msg.image else (),
             control_revision=prior.control_revision if same and not msg.image else None,
             tab_origin=prior.tab_origin if same and not msg.image else None,
@@ -388,8 +389,14 @@ class NativeDesktop:
             self._invalidate_inventory()
             self._clear_controls()
             self._labels_seq = msg.seq
+            focus = None
+            if msg.document_focus and frame.foreground and frame.app != "com.google.Chrome":
+                focus = frame.document_focus
+                if not focus or focus[0] != msg.document_focus:
+                    focus = (msg.document_focus, msg.seq)
             self.frame = replace(
                 frame,
+                document_focus=focus,
                 controls_incomplete=True,
                 incomplete_seq=msg.seq,
                 bindings=(),
@@ -439,6 +446,7 @@ class NativeDesktop:
         self.frame = replace(
             frame,
             controls_incomplete=False,
+            document_focus=None,
             bindings=bindings if sequenced else (),
             control_revision=self.control_revision if sequenced else None,
             tab_origin=origin if sequenced else None,
@@ -465,6 +473,7 @@ class NativeDesktop:
         budget: float = 0.45,
         *,
         route_only: bool = False,
+        web_document: bool = False,
         after_buttons: set[str] | None = None,
         quiet: float = 0,
     ) -> None:
@@ -498,12 +507,18 @@ class NativeDesktop:
             self.ensure_current()
             return
         ready = self._route_ready if route_only else self._labels_ready
-        if self.frame and (not ready.is_set() or quiet):
+        if self.frame and (not ready.is_set() or quiet or web_document and not self.service):
             started = time.monotonic()
             try:
                 async with asyncio.timeout(budget):
                     while self.frame:
                         self.ensure_current()
+                        # A repaint can yield a button-only projection without
+                        # a document identity. It cannot resolve a paging target.
+                        if web_document and not self.service and not self.modal_active:
+                            self._controls_changed.clear()
+                            await self._controls_changed.wait()
+                            continue
                         if not ready.is_set():
                             await ready.wait()
                             continue

@@ -45,6 +45,8 @@ import SwiftUI
   private var committedAt: TimeInterval?
   private let feedback = TurnFeedback()
   private var submittedAt: TimeInterval?
+  private var provisionalVoice = false
+  private var heldFeedback: TimeInterval?
   private var reviewAt: TimeInterval?
   private var draftingFor: UUID?
   @Published private var answeringByVoice: String?
@@ -199,7 +201,7 @@ import SwiftUI
       self.approvedAt = nil
       self.bridge.send(receipt.message(epoch: self.epoch))
       if receipt.result == "ok" {
-        self.feedback.cancel()
+        if let start = self.feedback.effect() { self.timing("first_applied_ms", since: start) }
         if receipt.info != "Exact selection verified." { self.gate.readback = nil }
       }
     }
@@ -257,6 +259,10 @@ import SwiftUI
       self.ready = false
       self.pause("Backend offline. Check config and relaunch.")
     }
+    audio.audibleBlock = { [weak self] in
+      guard let self, self.active, let start = self.feedback.effect() else { return }
+      self.timing("first_audible_ms", since: start)
+    }
     audio.level = { [weak self] value in self?.level = value }
     audio.interrupted = { [weak self] in
       self?.audioInterrupted()
@@ -298,6 +304,9 @@ import SwiftUI
         current || message["service"] == nil && end.digest != snap.digest
       else { return }
       let unchanged = snap.digest == end.digest
+      if unchanged, current, let start = self.gate.linkArrivalStart(at: observation.page, frame: end) {
+        self.timing("link_arrived_ms", since: start)
+      }
       self.scanSchedule.editor = unchanged && observation.editing ? end.surface : nil
       self.gate.recordTimeline(unchanged ? observation.timeline : nil, frame: end)
       self.capture.recordCaret(
@@ -590,6 +599,15 @@ import SwiftUI
     }
   }
 
+  private func armFeedback(spoken: Bool, elapsed: Double = 0) {
+    feedback.arm(chinese: chinese, spoken: voice && spoken, elapsed: elapsed) {
+      [weak self] notice, samples in
+      guard let self, self.active, self.review == nil, self.awaitingTakeover == nil else { return }
+      if self.reply.isEmpty { self.status = notice }
+      if self.voice { for block in samples { self.play(block) } }
+    }
+  }
+
   private func play(_ data: Data) {
     guard mutedTurn != turn else { return }
     if !mic && !audio.running {
@@ -679,8 +697,10 @@ import SwiftUI
     audio.silence()
     hold = true
     chinese = Confirmation.chinese(draft)
+    provisionalVoice = false
     feedback.cancel()
     submittedAt = submittedAt ?? uptime
+    armFeedback(spoken: true, elapsed: uptime - (submittedAt ?? uptime))
     request = (epoch, turn + 1, draft)
     bridge.send(ClientMessage.say(epoch: epoch, text: draft))
     draft = ""
@@ -829,6 +849,8 @@ import SwiftUI
 
   func pause(_ message: String = "Paused", stop: Bool = false) {
     feedback.cancel()
+    provisionalVoice = false
+    heldFeedback = nil
     submittedAt = nil
     // Revoke locally first. No IPC or model acknowledgement on this path.
     automaticStartPending = false
@@ -1008,7 +1030,11 @@ import SwiftUI
         awaitingTakeover = nil
       }
       turn = version
-      feedback.cancel()
+      let handoff = provisionalVoice && msg["voice_commit"] as? Bool == true
+      let submitted = request?.turn == turn && submittedAt != nil
+      if !handoff && !submitted { feedback.cancel() }
+      provisionalVoice = false
+      heldFeedback = nil
       if request?.turn != turn {
         request = nil
         submittedAt = nil
@@ -1021,8 +1047,8 @@ import SwiftUI
       gate.revoke(keepLease: true)
       let wasPlaying = playbackLevel != nil
       let start = uptime
-      audio.silence()
-      if wasPlaying { timing("stop_ms", since: start) }
+      if !handoff && !submitted { audio.silence() }
+      if wasPlaying && !handoff && !submitted { timing("stop_ms", since: start) }
       busy = false
       partial = ""
       reply = ""
@@ -1050,21 +1076,38 @@ import SwiftUI
     case .status:
       status = msg["message"] as? String ?? ""
       busy = true
-      if let spoken = msg["progress_voice"] as? Bool, request?.turn == turn {
-        // Leave room for speech boundary detection and final transcription.
-        let elapsed =
-          uptime - (submittedAt ?? committedAt ?? uptime) + (submittedAt == nil ? 0.5 : 0)
-        submittedAt = nil
-        feedback.arm(chinese: chinese, spoken: voice && spoken, elapsed: elapsed) {
-          [weak self] notice, samples in
-          guard let self, self.active, self.turn == version, self.review == nil,
-            !self.hold, self.awaitingTakeover == nil
-          else { return }
-          if self.reply.isEmpty { self.status = notice }
-          if self.voice { for block in samples { self.play(block) } }
-        }
-      } else if status == "Listening…" {
+      switch msg["playback"] as? String {
+      case "hold":
+        heldFeedback = feedback.responded ? nil : feedback.origin
         feedback.cancel()
+        audio.setPlaybackHeld(true)
+      case "resume":
+        audio.setPlaybackHeld(false)
+        if let start = heldFeedback {
+          armFeedback(spoken: true, elapsed: uptime - start)
+        }
+        heldFeedback = nil
+      case "discard":
+        heldFeedback = nil
+        feedback.cancel()
+        audio.silence()
+      default:
+        if let spoken = msg["progress_voice"] as? Bool {
+          let quiet = (msg["voice_elapsed_ms"] as? Int).map { Double($0) / 1000 }
+          if request?.turn == turn {
+            let elapsed = quiet ?? (submittedAt.map { uptime - $0 } ?? 0.5)
+            submittedAt = nil
+            if !spoken { feedback.cancel() }
+            armFeedback(spoken: spoken, elapsed: elapsed)
+          } else if mic, let quiet, review == nil {
+            provisionalVoice = true
+            armFeedback(spoken: spoken, elapsed: quiet)
+          }
+        } else if status == "Listening…" {
+          if provisionalVoice { audio.silence() }
+          provisionalVoice = false
+          feedback.cancel()
+        }
       }
     case .confirmationOnset:
       guard mic && listening, let review, review.id == msg["id"] as? String else { return }
@@ -1123,7 +1166,6 @@ import SwiftUI
     case .pcm:
       guard msg["confirmation"] as? String == review?.id, answeringByVoice == nil else { return }
       if voice, let raw = msg["pcm"] as? String, let data = Data(base64Encoded: raw) {
-        feedback.cancel()
         play(data)
       }
     case .overlay:

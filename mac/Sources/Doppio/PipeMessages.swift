@@ -49,7 +49,16 @@ enum ServiceEvent: String, CaseIterable {
         guard let text = record["text"] as? String, (1...5000).contains(text.unicodeScalars.count)
         else { return nil }
       }
+    case .status:
+      if let elapsed = record["voice_elapsed_ms"], !Self.counter(elapsed) { return nil }
+      if let action = record["playback"],
+        !["hold", "resume", "discard"].contains(action as? String ?? "")
+      {
+        return nil
+      }
+      if let spoken = record["progress_voice"], !Self.flag(spoken) { return nil }
     case .invalidate:
+      if let flag = record["voice_commit"], !Self.flag(flag) { return nil }
       if let serial = record["takeover"], !(serial is NSNull) {
         guard Self.counter(serial), (serial as? Int) != 0 else { return nil }
       }
@@ -99,7 +108,7 @@ enum ClientMessage {
 
   static func controls(
     epoch: Int, window: String, seq: Int, items: [Message], page: URL? = nil,
-    incomplete: Bool = false, shortcutScope: String? = nil
+    incomplete: Bool = false, documentFocus: String? = nil, shortcutScope: String? = nil
   )
     -> Message
   {
@@ -109,6 +118,7 @@ enum ClientMessage {
     if incomplete {
       data["items"] = [Message]()
       data["incomplete"] = true
+      if let documentFocus { data["document_focus"] = documentFocus }
       return data
     }
     if let shortcutScope { data["shortcut_scope"] = shortcutScope }

@@ -136,6 +136,8 @@ class SessionController:
     def emit(self, event: str, **fields) -> None:
         if event in {"target_window", "action", "reply", "overlay", "question"}:
             self._undispatched = None
+        if event == "status" and "voice_elapsed_ms" in fields:
+            fields["progress_voice"] = self.settings.voice and not self.state.captions.text_only
         if event == "pcm" and self.confirmation:
             fields["confirmation"] = self.confirmation.id
         if event in {"listening", "question", "reply"}:
@@ -199,7 +201,7 @@ class SessionController:
         if not self.active or asyncio.current_task() is not self.jobs.get("work"):
             raise asyncio.CancelledError
 
-    def revoke(self, *, takeover: int = 0) -> None:
+    def revoke(self, *, takeover: int = 0, voice_commit: bool = False) -> None:
         self._undispatched = None
         self.confirmation = None
         self._spoken_review = None
@@ -213,7 +215,10 @@ class SessionController:
         self.first_output = None
         self._muted = False
         self.desktop.revoke()
-        self.emit("invalidate", **({"takeover": takeover} if takeover else {}))
+        if voice_commit:
+            self.emit("invalidate", voice_commit=True)
+        else:
+            self.emit("invalidate", **({"takeover": takeover} if takeover else {}))
 
     def _spoken_onset(self) -> None:
         # The writer is blocked on one exact receipt. A fresh utterance can
@@ -237,6 +242,9 @@ class SessionController:
             and not self.desktop.awaiting_evidence
         ):
             self._output_ready.clear()
+            # Hold even the PCM already handed to the device. The hold owns
+            # this turn only. Invalidation always drops the buffered tail.
+            self.emit("status", message="Listening…", playback="hold")
             self._hold = SpeechHold(
                 self.desktop.invalidated,
                 working,
@@ -377,9 +385,8 @@ class SessionController:
             self._muted = True
             self.scheduler.cancel("tts")
         self._release_hold()
-        if "work" in self.jobs:
-            self.emit("status", message="Thinking…")
-        else:
+        self.emit("status", message="Thinking…", playback="discard" if choice == "mute" else "resume")
+        if "work" not in self.jobs:
             self.emit("idle")
 
     def _interrupt_active(self) -> None:
@@ -603,7 +610,9 @@ class SessionController:
             self.microphone.supersede()
             if self.desktop.awaiting_evidence:
                 self.state.interrupt(self.turn, awaiting_evidence=True)
-        self.revoke()
+        boundary = self.microphone.boundary if source == "speech" else None
+        self.microphone.boundary = None
+        self.revoke(voice_commit=boundary is not None)
         self.last_activity = time.monotonic()
         if len(text) > 5000:
             self.emit("error", message="Instruction too long")
@@ -611,6 +620,8 @@ class SessionController:
         self.first_output = self.last_activity
         if self.frame and self.frame.controls_incomplete:
             self.record("form_scan_incomplete", 1)
+            if self.frame.document_focus:
+                self.record("document_focused", 1)
         elif not self.desktop.controls:
             self.record("form_scan_empty", 1)
         if self.desktop.controls:
@@ -629,7 +640,11 @@ class SessionController:
         self.emit(
             "status",
             message="Thinking…",
-            progress_voice=self.settings.voice and not self.state.captions.text_only,
+            **(
+                {"voice_elapsed_ms": int((self.last_activity - boundary) * 1000)}
+                if boundary is not None
+                else {"progress_voice": self.settings.voice and not self.state.captions.text_only}
+            ),
         )
         if self.settings.continuous and source in {"speech", "typed"}:
             self._undispatched = (text, source)

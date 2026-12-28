@@ -49,6 +49,8 @@ class Frame:
     controls_incomplete: bool = False
     # A later successful scan cannot revive a review from before an incomplete walk.
     incomplete_seq: int = -1
+    # A separate native focus probe never restores a failed form scan.
+    document_focus: tuple[str, int] | None = field(default=None, repr=False)
     # The AX scan is local evidence. Never include it in frame logs or model state.
     bindings: tuple[ControlBinding, ...] = field(default=(), repr=False, compare=False)
     # Native window transition, bound to one preceding capture and committed turn.

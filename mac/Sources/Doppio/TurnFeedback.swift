@@ -7,6 +7,8 @@ import Foundation
   static let budget: TimeInterval = 2
   static let outputReserve: TimeInterval = 0.85
   private var deadline: Task<Void, Never>?
+  private(set) var origin: TimeInterval?
+  private(set) var responded = false
   private(set) var awaitingVoice = false
 
   static func prepare() {
@@ -22,7 +24,10 @@ import Foundation
     chinese: Bool, spoken: Bool, elapsed: TimeInterval = 0,
     fire: @escaping (String, [Data]) -> Void
   ) {
-    cancel()
+    // Reaching ASR final or receiving the service acknowledgement does
+    // not restart an existing local deadline.
+    guard origin == nil else { return }
+    origin = ProcessInfo.processInfo.systemUptime - elapsed
     let cue = chinese ? LocalCue.chinese : LocalCue.english
     if spoken { cue.prepare() }
     let delay = max(0, Self.budget - Self.outputReserve - elapsed)
@@ -38,7 +43,18 @@ import Foundation
     if spoken { awaitingVoice = true } else { cancel() }
   }
 
+  func effect() -> TimeInterval? {
+    guard let origin, !responded else { return nil }
+    responded = true
+    deadline?.cancel()
+    deadline = nil
+    awaitingVoice = false
+    return origin
+  }
+
   func cancel() {
+    origin = nil
+    responded = false
     deadline?.cancel()
     deadline = nil
     awaitingVoice = false
