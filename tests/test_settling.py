@@ -254,6 +254,27 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         self.ack()
         await self.assert_planned_on("after")
 
+    async def test_modal_that_arrives_during_planning_does_not_need_another_transition(self):
+        self.send("controls", window="w", seq=1, items=[])
+
+        async def reason(state, image, **kwargs):
+            if image == "before":
+                self.frame(2, "dialog", 200)
+                button = dict(id="a" * 16, role="AXButton", label="Next", enabled=True, modal=True)
+                self.send("controls", window="w", seq=2, items=[button])
+                waiting = plan("wait", ms=5000, until={"kind": "modal_changed"})
+                waiting.more = True
+                return waiting
+            return plan()
+
+        self.policy.reason.side_effect = reason
+        self.send("say", text="Wait for the dialog")
+        await self.drain()
+        self.assertEqual(self.policy.reason.await_count, 2)
+        state, image = self.policy.reason.await_args.args
+        self.assertEqual((state.get("wait_result"), image), ("observed", "dialog"))
+        self.assertFalse(self.output("action") or self.output("error"))
+
     async def test_only_relative_native_capture_time_reaches_the_next_planner(self):
         await self.start()
         self.frame(2, "after", 138_000_300)

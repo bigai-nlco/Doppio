@@ -10,7 +10,7 @@ from ..core.candidates import workspace_controls
 from ..core.ports import Emit, Metric
 from ..core.workflows.waiting import ConditionMonitor
 from ..domain.actions import APPROVAL_OPS, Approval, WaitCondition
-from ..domain.context import ControlBinding, DispatchTiming, Frame
+from ..domain.context import ControlBinding, DispatchTiming, Frame, WaitScan
 from ..domain.decisions import (
     BoardNotPosted,
     ButtonNotPosted,
@@ -309,6 +309,9 @@ class NativeDesktop:
             bindings=prior.bindings if same and not msg.image else (),
             control_revision=prior.control_revision if same and not msg.image else None,
             tab_origin=prior.tab_origin if same and not msg.image else None,
+            wait_scan=prior.wait_scan
+            if same and not msg.image and not msg.desktop_unavailable
+            else None,
             transition=prior.transition if same else transition,
         )
         self.changed.set()
@@ -394,6 +397,7 @@ class NativeDesktop:
                 bindings=(),
                 control_revision=None,
                 tab_origin=None,
+                wait_scan=None,
             )
             self._controls_changed.set()
             self.changed.set()
@@ -427,18 +431,20 @@ class NativeDesktop:
             self._inventory = inventory
             self.control_revision += 1
         sequenced = msg.seq is not None and not modal
+        # Keep modal evidence available to a later wait, never to form dispatch.
+        bindings = tuple(
+            ControlBinding(c["id"], c["role"], c["label"], self.service, self.editor)
+            for c in self.controls
+            if msg.seq is not None
+        )
+        origin = next((c["id"] for c in self.controls if c.get("tab_origin")), None)
         self.frame = replace(
             frame,
             controls_incomplete=False,
-            bindings=tuple(
-                ControlBinding(c["id"], c["role"], c["label"], self.service, self.editor)
-                for c in self.controls
-                if sequenced
-            ),
+            bindings=bindings if sequenced else (),
             control_revision=self.control_revision if sequenced else None,
-            tab_origin=next((c["id"] for c in self.controls if c.get("tab_origin")), None)
-            if sequenced
-            else None,
+            tab_origin=origin if sequenced else None,
+            wait_scan=WaitScan(modal, bindings, origin) if msg.seq is not None else None,
         )
         self._dialog_ready = bool(
             msg.seq is not None
@@ -546,13 +552,7 @@ class NativeDesktop:
                 while True:
                     frame = current()
                     self.changed.clear()
-                    if await monitor.ready(
-                        before,
-                        frame,
-                        self.controls,
-                        self.modal_active,
-                        self._labels_seq >= self.image_seq >= 0 and not frame.controls_incomplete,
-                    ):
+                    if await monitor.ready(before, frame):
                         if current() is frame:
                             return True
                         continue

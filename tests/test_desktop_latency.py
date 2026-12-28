@@ -136,6 +136,45 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         self.scan(4, DIALOG)
         self.assertTrue(await modal)
 
+    async def test_transitions_during_planning_use_the_original_scan(self):
+        field = dict(PARENT, role="AXFocusedField")
+        cases = (
+            (dict(kind="modal_changed"), [], [DIALOG]),
+            (dict(kind="modal_changed"), [DIALOG], [PARENT]),
+            (dict(kind="focus_changed"), [field], [dict(field, id="f" * 16)]),
+            (AVAILABLE | dict(kind="control_gone"), [PARENT], []),
+        )
+        for index, (condition, prior, latest) in enumerate(cases):
+            with self.subTest(kind=condition["kind"], index=index):
+                seq = 2 + 3 * index
+                self.view(seq, SCREENS[0])
+                self.scan(seq, *prior)
+                self.view(seq + 1)
+                before = self.desk.frame
+                if DIALOG in prior:
+                    self.assertEqual(before.bindings, ())
+                    self.assertIsNone(before.control_revision)
+                self.view(seq + 2, SCREENS[1])
+                self.assertIsNone(self.desk.frame.wait_scan)
+                self.scan(seq + 2, *latest)
+                until = Wait(op="wait", until=condition).until
+                self.assertTrue(await self.desk.wait_until(before, until, 40))
+
+    async def test_planning_scan_cannot_supply_a_missing_live_match(self):
+        self.scan(1, PARENT)
+        before = self.desk.frame
+        self.view(2, SCREENS[1])
+        self.scan(2, incomplete=True)
+        self.assertIsNone(self.desk.frame.wait_scan)
+        for kind in ("control_available", "control_gone", "modal_changed"):
+            condition = dict(kind=kind) if kind == "modal_changed" else AVAILABLE | dict(kind=kind)
+            until = Wait(op="wait", until=condition).until
+            self.assertFalse(await ConditionMonitor(until).ready(before, self.desk.frame))
+        self.view(3)
+        self.scan(3)
+        until = Wait(op="wait", until=AVAILABLE).until
+        self.assertFalse(await ConditionMonitor(until).ready(before, self.desk.frame))
+
     async def test_no_event_or_heartbeat_never_proves_change(self):
         task = await self.wait(REGION, 40)
         self.view(2)
@@ -145,16 +184,16 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         monitor = ConditionMonitor(Wait(op="wait", until=REGION | dict(x=0.8, width=0.15)).until)
         for image in [SCREENS[1], "bad", picture("blue", size=(800, 600))]:
             current = replace(self.origin, seq=2, image=image)
-            self.assertFalse(await monitor.ready(self.origin, current, [], False, True))
+            self.assertFalse(await monitor.ready(self.origin, current))
 
     async def test_region_stability_requires_movement_then_a_later_observation(self):
         monitor = ConditionMonitor(Wait(op="wait", until=REGION | dict(kind="region_stable")).until)
         changed = replace(self.origin, seq=2, image=SCREENS[1])
-        self.assertFalse(await monitor.ready(self.origin, changed, [], False, True))
+        self.assertFalse(await monitor.ready(self.origin, changed))
         self.assertIsNotNone(monitor.moved)
         monitor.moved -= 1
-        self.assertFalse(await monitor.ready(self.origin, changed, [], False, True))
-        self.assertTrue(await monitor.ready(self.origin, replace(changed, seq=3), [], False, True))
+        self.assertFalse(await monitor.ready(self.origin, changed))
+        self.assertTrue(await monitor.ready(self.origin, replace(changed, seq=3)))
 
     async def test_small_progress_increments_restart_the_quiet_interval(self):
         monitor = ConditionMonitor(Wait(op="wait", until=REGION | dict(kind="region_stable")).until)
@@ -167,11 +206,11 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
             (size, bytes([50]) * 2284 + bytes(20)),
         ]
         with patch("doppio.core.workflows.waiting.region_sample", side_effect=samples):
-            self.assertFalse(await monitor.ready(self.origin, changed, [], False, True))
+            self.assertFalse(await monitor.ready(self.origin, changed))
             monitor.moved -= 1
-            self.assertFalse(await monitor.ready(self.origin, latest, [], False, True))
+            self.assertFalse(await monitor.ready(self.origin, latest))
             monitor.moved -= 1
-            self.assertTrue(await monitor.ready(self.origin, replace(latest, seq=4), [], False, True))
+            self.assertTrue(await monitor.ready(self.origin, replace(latest, seq=4)))
 
     async def test_late_image_worker_cannot_wake_after_surface_rebound(self):
         task = await self.wait(REGION)

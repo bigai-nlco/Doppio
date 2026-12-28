@@ -90,7 +90,7 @@ A plain `wait(ms)` still sleeps for the requested duration. On the foreground de
 | `focus_changed`, `modal_changed` | A different uniquely attested field or a change of modal state across complete scans. |
 | `region_changed`, `region_stable` | A bounded rectangle specified by normalized `x`, `y`, `width` and `height`. The [monitor](../doppio/core/workflows/waiting.py) compares 64 × 36 luminance samples. At least 2% must differ by 16 levels to detect movement. Use stability for ongoing progress. After movement, even a 0.2% change restarts the quiet interval. A later frame or heartbeat must confirm at least 100 ms of quiet. |
 
-A new surface or loss of control stops observation. Missing evidence leaves the condition unresolved. Image decoding runs off the event loop only during an explicit regional wait. No extra capture or upload is requested. The normal post-dispatch checks, user pacing and outcome deadline remain in force.
+A new surface or loss of control stops observation. A complete, sequenced scan on the planning frame anchors the comparison so a change during inference can wake the wait immediately. Only the latest complete scan can satisfy the condition. Modal observations grant no form binding. Missing evidence leaves the condition unresolved. Image decoding runs off the event loop only during an explicit regional wait. No extra capture or upload is requested. The normal post-dispatch checks, user pacing and outcome deadline remain in force.
 
 ### Comparing outcomes
 

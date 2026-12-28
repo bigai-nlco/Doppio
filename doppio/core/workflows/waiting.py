@@ -4,8 +4,8 @@ import asyncio
 import time
 from dataclasses import dataclass
 
-from ...domain.actions import ControlCondition, RegionCondition, WaitCondition
-from ...domain.context import Frame
+from ...domain.actions import ControlCondition, RegionCondition, TransitionCondition, WaitCondition
+from ...domain.context import Frame, WaitScan
 from ..perception import region_sample
 
 
@@ -18,29 +18,30 @@ class ConditionMonitor:
     moved: float | None = None
     movement_seq: int = -1
 
-    async def ready(
-        self, before: Frame, frame: Frame, controls: list[dict], modal: bool, complete: bool
-    ) -> bool:
+    async def ready(self, before: Frame, frame: Frame) -> bool:
         condition = self.condition
         if isinstance(condition, RegionCondition):
             return await self._region(condition, before, frame)
-        if not complete:
-            return False
+        # A transition may already have happened while the planner was running.
+        # Use the original scan only to seed the comparison, never as a live match.
+        if self.initial is None and before.wait_scan and condition.kind != "control_available":
+            self._scan(condition, before.wait_scan)
+        return self._scan(condition, frame.wait_scan) if frame.wait_scan else False
+
+    def _scan(self, condition: ControlCondition | TransitionCondition, scan: WaitScan) -> bool:
         if isinstance(condition, ControlCondition):
-            matches = any(
-                c["role"] == condition.role and c["label"] == condition.label for c in controls
-            )
+            matches = any(c.role == condition.role and c.label == condition.label for c in scan.bindings)
             if condition.kind == "control_available":
                 return matches
             # A sheet can hide the parent menu without removing a control.
             if self.initial is None and matches:
-                self.initial = modal
-            return self.initial is modal and not matches
+                self.initial = scan.modal
+            return self.initial is scan.modal and not matches
         if condition.kind == "modal_changed":
             if self.initial is None:
-                self.initial = modal
-            return self.initial != modal
-        focused = [c["id"] for c in controls if c["role"] == "AXFocusedField" or c.get("tab_origin")]
+                self.initial = scan.modal
+            return self.initial != scan.modal
+        focused = [c.id for c in scan.bindings if c.role == "AXFocusedField" or c.id == scan.tab_origin]
         if len(focused) != 1:
             return False
         if self.initial is None:

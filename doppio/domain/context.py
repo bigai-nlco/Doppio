@@ -20,6 +20,15 @@ class ControlBinding:
     editor: bool
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class WaitScan:
+    """Read-only evidence from a complete, sequenced scan, including modal controls."""
+
+    modal: bool
+    bindings: tuple[ControlBinding, ...]
+    tab_origin: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class Frame:
     seq: int
@@ -47,6 +56,7 @@ class Frame:
     # its own scan arrives. A changed then restored inventory gets a new stamp.
     control_revision: int | None = None
     tab_origin: str | None = field(default=None, repr=False)
+    wait_scan: WaitScan | None = field(default=None, repr=False, compare=False)
 
     def same_form(self, earlier: "Frame") -> bool:
         return bool(
