@@ -4,6 +4,7 @@ from collections.abc import Callable
 
 from .core.ports import Voice
 from .domain.context import Frame
+from .providers.choices import prepare_review
 from .providers.gateway import Models
 from .services.session import SessionController, describe
 from .speech import ConfiguredVoice
@@ -22,6 +23,8 @@ class Session(SessionController):
             output=output,
             record=lambda name, value: models.metric(name, value),
         )
+        if models.config.decision.images:
+            self.intents.prepare_review = prepare_review
 
     # Read-only diagnostics used by existing integration clients.
     @property

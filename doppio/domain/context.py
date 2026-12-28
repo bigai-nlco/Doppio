@@ -20,6 +20,15 @@ class ControlBinding:
     editor: bool
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class WaitScan:
+    """Read-only evidence from a complete, sequenced scan, including modal controls."""
+
+    modal: bool
+    bindings: tuple[ControlBinding, ...]
+    tab_origin: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class Frame:
     seq: int
@@ -47,6 +56,7 @@ class Frame:
     # its own scan arrives. A changed then restored inventory gets a new stamp.
     control_revision: int | None = None
     tab_origin: str | None = field(default=None, repr=False)
+    wait_scan: WaitScan | None = field(default=None, repr=False, compare=False)
 
     def same_form(self, earlier: "Frame") -> bool:
         return bool(
@@ -126,6 +136,18 @@ class DispatchTiming:
     posted_at_ns: int | None
     focus_verified: bool = False
     selection_unchanged: bool = False
+
+    def elapsed_ms(self, frame: Frame) -> int | None:
+        """Age of these exact pixels relative to the last input on the same native clock."""
+        if (
+            self.posted_at_ns is None
+            or frame.captured_at_ns is None
+            or not frame.foreground
+            or frame.surface_seq > self.sent_seq
+            or not self.shows_after(frame.seq, frame.captured_at_ns)
+        ):
+            return None
+        return (frame.captured_at_ns - self.posted_at_ns) // 1_000_000
 
     def shows_after(self, image_seq: int, captured_at_ns: int | None) -> bool:
         # Adapted from Freefall's capture/ring.py (see mac/Resources/Freefall-LICENSE.txt).

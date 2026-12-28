@@ -315,6 +315,11 @@ Do not propose operations, give advice, or infer success in the app."""
 
 def instructions(mode, state):
     parts = [COMMON]
+    if "capture_after_input_ms" in state:
+        parts.append(
+            "capture_after_input_ms measures when these pixels were captured after input. "
+            "Allow for a delayed response. Timing proves no effect and never permits a retry."
+        )
     if state.get("consecutive_waits"):
         parts.append(
             "Several observations have already passed without a new action. Wait again only "
@@ -519,6 +524,26 @@ Do not repeat the operation or add new tasks."""
         )
     if mode == "mac":
         parts.append(MAC)
+        if (
+            "wait" in state.get("available_ops", ())
+            and not state.get("background")
+            and (
+                state.get("recent_operations")
+                or state.get("wait_result")
+                or state.get("navigation_progress")
+            )
+        ):
+            parts.append(
+                "For pending work include until in wait, with more=true. For progress, loading "
+                "or animation use region_stable on the actual status area to avoid checking "
+                "intermediate updates. Example "
+                '{"op":"wait","ms":5000,"until":{"kind":"region_stable","x":0.1,"y":0.2,'
+                '"width":0.8,"height":0.4}}. Use region_changed only for a discrete change, '
+                "control_available or control_gone "
+                "with exact role and label for an eligible control, or modal_changed or focus_changed. "
+                "ms is a deadline. Omit until only for a fixed delay. Reinspect after either wait_result "
+                "(observed or timeout). Neither proves success or permits retry."
+            )
         if state.get("app") in {"com.adobe.PremierePro", "com.adobe.PremierePro.27"} and (
             state.get("source") in {"speech", "typed"} and "key" in state.get("available_ops", ())
         ):

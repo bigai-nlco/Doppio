@@ -260,9 +260,39 @@ class Fill(Strict):
         return self
 
 
+class ControlCondition(Strict):
+    kind: Literal["control_available", "control_gone"]
+    role: str = Field(min_length=1, max_length=128)
+    label: str = Field(min_length=1, max_length=512)
+
+
+class TransitionCondition(Strict):
+    kind: Literal["focus_changed", "modal_changed"]
+
+
+class RegionCondition(Strict):
+    kind: Literal["region_changed", "region_stable"]
+    x: Unit
+    y: Unit
+    width: Unit
+    height: Unit
+
+    @model_validator(mode="after")
+    def check_bounds(self):
+        if not self.width or not self.height or self.x + self.width > 1 or self.y + self.height > 1:
+            raise ValueError("Wait region must fit inside the shared window")
+        return self
+
+
+WaitCondition = Annotated[
+    ControlCondition | TransitionCondition | RegionCondition, Field(discriminator="kind")
+]
+
+
 class Wait(Strict):
     op: Literal["wait"]
     ms: int = Field(ge=40, le=5000, default=300)
+    until: WaitCondition | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Finish(Strict):

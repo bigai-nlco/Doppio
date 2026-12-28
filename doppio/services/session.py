@@ -4,6 +4,7 @@ import asyncio
 import errno
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 
 from ..adapters.desktop import NativeDesktop
@@ -770,9 +771,16 @@ class SessionController:
             if decision.intent != intent:
                 # A reclassified request must not inherit a shortcut from another goal.
                 route = direct = None
-            await execute(
-                replace(work, task=decision.task), text, source, decision.intent, route, direct=direct
-            )
+            review = direct.prepared_review if direct else None
+            with review or nullcontext():
+                await execute(
+                    replace(work, task=decision.task),
+                    text,
+                    source,
+                    decision.intent,
+                    route,
+                    direct=direct,
+                )
 
     def overlay(self, action: Overlay) -> None:
         self.emit("overlay", marks=self.state.update(action))

@@ -417,7 +417,11 @@ class TaskTransitions(unittest.IsolatedAsyncioTestCase):
                 posted.append(event["id"])
                 seq = len(posted) + 1
                 loop = asyncio.get_running_loop()
-                loop.call_soon(lambda: self.send("receipt", id=event["id"], result="ok"))
+                loop.call_soon(
+                    lambda: self.send(
+                        "receipt", id=event["id"], result="ok", posted_at_ns=seq * 100_000_000
+                    )
+                )
                 loop.call_soon(
                     lambda: self.send(
                         "frame",
@@ -425,6 +429,7 @@ class TaskTransitions(unittest.IsolatedAsyncioTestCase):
                         app="editor",
                         window="A",
                         image=picture("red" if seq == 2 else "blue"),
+                        captured_at_ns=seq * 100_000_000 + 60_000_000,
                     )
                 )
 
@@ -443,6 +448,8 @@ class TaskTransitions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy.reason.await_count, 3)
         first, later, corrected = [call.args[0] for call in self.policy.reason.await_args_list]
         self.assertNotIn("reviewed_remainder", first)
+        self.assertNotIn("capture_after_input_ms", first)
+        self.assertEqual(later["capture_after_input_ms"], 60)
         self.assertEqual(later["reviewed_remainder"]["pending"], [{"index": 2, "result": "enable grid"}])
         self.assertEqual(corrected, later | {"correct_plan_format": True})
         self.assertEqual(self.policy.select.await_count, 2)

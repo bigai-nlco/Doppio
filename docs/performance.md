@@ -4,6 +4,24 @@ A voice request can spend time in speech detection, transcription, model calls, 
 
 For SGLang-Omni, `asr_ready_ms` measures socket setup through the server acknowledgement. `asr_first_partial_ms` runs from the server's speech-start event to the first nonempty hypothesis. `asr_finalize_ms` runs from the speech-stop event to the final transcript. This last metric excludes the server's end pause. To measure perceived delay, replay identical 16 kHz clips at their native rate, timestamp the final input sample and the client's committed utterance, and count split, empty and missing results. Separate time to first PCM from audible device playback.
 
+## Comparing desktop controller revisions
+
+Run the same [latency harness](../benchmark/desktop_latency.py) against both revisions from the candidate checkout. Use a fresh ignored directory for the older Python package. Install the locked environment first and use compatible dependency versions. The default suite replays nine controller scenarios. Add `--observations` to both commands for timing, conditional waits and local JPEG preparation. Repeat `--scenario` to select individual cases.
+
+```sh
+base=$(mktemp -d)
+git archive origin/main doppio | tar -x -C "$base"
+mkdir -p results
+PYTHONPATH="$base:." .venv/bin/python -P benchmark/desktop_latency.py --runs 100 > results/base.json
+.venv/bin/python -m benchmark.desktop_latency --runs 100 --baseline results/base.json > results/candidate.json
+```
+
+Compare the same delays and attempt counts. Each case reports wall time and totals for decision, planning, constrained resolution, clarification and image calls. In the controller matrix the default simulated inference delays are 40 ms and 150 ms. The script exits with a failure on an unexpected result, any added request in a category or a median increase above `--tolerance-ms` (5 ms by default). It checks p95 from 100 attempts. This tolerance accounts for timer jitter in local replays. It is not a production latency guarantee. Use paired runs on an idle host before interpreting small differences. Include safe refusals in their own category.
+
+The [observation fixtures](../benchmark/observation_replay.py) compare a 150 ms fixed delay to a simulated event 30 ms into a wait, an absent condition, an explicit delay and a timestamped input. The progress case allows 400 ms, changes the view at 30 and 110 ms and sends a heartbeat at 270 ms. Inspecting the intermediate state fails the case. These cases use two scripted planner answers without provider delays. The image cases measure through the first expected proposal with a delayed intent and real local normalization on generated JPEGs. The HTTP transport is replaced. `warm` counts actual reuse. These checks contact no services and cannot measure model accuracy or provider latency.
+
+For instrumented desktop sessions compare `review_image_started` and `review_image_reused`, `condition_wait_ms`, `condition_observed`, `condition_timeout` and `capture_after_input_ms` with submitted requests. Count all `reasoning_submitted` calls including failures. `reasoning_escalation` is a subset of reasoning work, so report it separately.
+
 ## Paired controller replay
 
 Run `.venv/bin/python -m benchmark.decision_replay --transitions --runs 2 --decision-ms 376 --reason-ms 1870` to exercise duplicate-window routing, a planned outcome, prompt redraw, explicit preflight refusal, uncertain delivery and superseded result comparisons. Use the same harness with each controller revision. The fixture deliberately makes the full duplicate-window question uncertain and the local question answerable. The result measures the cost of those paths. It cannot predict how often a real model will take either path.
