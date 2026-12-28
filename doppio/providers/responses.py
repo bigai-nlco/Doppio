@@ -11,7 +11,7 @@ from ..config import Reasoner
 from ..core.tracing import timed
 from ..domain.actions import OutcomeOutline, Plan, Point, RecallPlan, WorkflowPlan
 from ..domain.annotations import PointerObservation
-from ..domain.decisions import InvalidPlan, Rejected
+from ..domain.decisions import InvalidPlan, ProviderUnavailable, Rejected
 from . import prompts
 from .http import JsonProvider
 from .vision import TextDetail, target_detail
@@ -56,7 +56,17 @@ async def response_text(stream, first: Callable[[], None]) -> str:
                 if not parts or event.get("response", {}).get("status") != "completed":
                     raise Rejected("Incomplete response")
                 return "".join(parts)
-            case "response.incomplete" | "response.failed" | "error" | "response.refusal.delta":
+            case "response.failed" | "error":
+                # A successful HTTP handshake can still end in a server failure.
+                # Trust only the structured code and discard all partial output.
+                match event:
+                    case {"type": "response.failed", "response": {"error": {"code": "server_error"}}} | {
+                        "type": "error",
+                        "code": "server_error",
+                    }:
+                        raise ProviderUnavailable("Reasoning provider server error")
+                raise Rejected("Reasoning failed or refused")
+            case "response.incomplete" | "response.refusal.delta" | "response.refusal.done":
                 raise Rejected("Reasoning failed or refused")
     raise Rejected("Interrupted model stream")
 

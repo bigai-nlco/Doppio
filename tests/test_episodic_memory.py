@@ -8,11 +8,12 @@ import time
 import unittest
 from copy import deepcopy
 from dataclasses import replace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from PIL import Image
 from pydantic import ValidationError
 
+from doppio.config import Reasoner
 from doppio.core.memory import RecallContext, reply_context
 from doppio.core.selection import review_reply
 from doppio.core.workflows.visual_memory import VisualWindow
@@ -346,6 +347,86 @@ class RecallSessionTests(unittest.IsolatedAsyncioTestCase):
         await self.run_turn(error=True)
         self.policy.reason.assert_not_awaited()
         self.policy.select.assert_not_awaited()
+
+    def stream_history_focus(self, content):
+        """Run the real escalation and Responses decoder for the optional vote only."""
+        for _ in range(7):
+            self.log.record(None, "request", "earlier")
+        http = MagicMock()
+        http.post.return_value.__aenter__.return_value = Mock(status=200, content=content)
+        gateway = DesktopModels(config(), Mock())
+        gateway._decision = AsyncMock()
+        gateway._decision.ask.side_effect = Uncertain()
+        endpoint = Reasoner(model="test", base_url="http://127.0.0.1")
+        gateway._reasoning = Responses(http, endpoint, 2, Mock())
+
+        async def decide(state, questions, *args):
+            if "history_focus" in questions:
+                return await gateway.ask(state, questions, *args)
+            return {"intent": "reply_only", "composition": "single"}
+
+        self.policy.ask.side_effect = decide
+        return http.post
+
+    async def test_failed_history_stream_discards_partial_vote_and_reviews_reply(self):
+        async def content():
+            for event in (
+                {"type": "response.output_text.delta", "delta": '{"history_focus":"first_request"}'},
+                {
+                    "type": "response.failed",
+                    "response": {"status": "failed", "error": {"code": "server_error"}},
+                },
+            ):
+                yield b"data: " + json.dumps(event).encode() + b"\n"
+                yield b"\n"
+
+        post = self.stream_history_focus(content())
+        await self.run_turn()
+        post.assert_called_once()
+        self.policy.reason.assert_awaited_once()
+        state = self.policy.reason.await_args.args[0]
+        self.assertEqual(state["available_ops"], ["done", "fail"])
+        self.assertEqual(state["recall_available"], ["text"])
+        self.assertNotIn("recalled_events", state)
+        self.policy.select.assert_awaited_once()
+        self.assertEqual([e["event"] for e in self.events if e["event"] == "reply"], ["reply"])
+
+    async def test_refused_history_stream_stops_before_planning(self):
+        async def content():
+            yield b'data: {"type":"response.refusal.delta","delta":"server_error"}\n'
+            yield b"\n"
+
+        post = self.stream_history_focus(content())
+        await self.run_turn(error=True)
+        post.assert_called_once()
+        self.policy.reason.assert_not_awaited()
+        self.policy.select.assert_not_awaited()
+        self.assertFalse(any(e["event"] == "reply" for e in self.events))
+
+    async def test_cancelled_history_stream_never_falls_through(self):
+        entered = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def content():
+            yield b": heartbeat\n"
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        post = self.stream_history_focus(content())
+        async with asyncio.timeout(2):
+            self.send("say", text="question")
+            job = self.s.jobs["work"]
+            await entered.wait()
+            self.send("cancel")
+            await asyncio.gather(job, return_exceptions=True)
+        self.assertTrue(stopped.is_set())
+        post.assert_called_once()
+        self.policy.reason.assert_not_awaited()
+        self.policy.select.assert_not_awaited()
+        self.assertFalse(any(e["event"] in {"action", "reply", "error"} for e in self.events))
 
     async def test_source_timeout_cannot_publish_into_changed_memory(self):
         for _ in range(7):

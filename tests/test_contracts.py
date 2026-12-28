@@ -1,6 +1,7 @@
 import ast
 import base64
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ from benchmark.agent import command
 from benchmark.report import summary
 from doppio.actions import Click, Plan, TypeText
 from doppio.config import Config, Decider, load
+from doppio.domain.decisions import ProviderUnavailable
 from doppio.models import Rejected, response_text, winner
 from doppio.perception import decision_image, islands
 
@@ -102,6 +104,37 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             await response_text(stream(chunks), lambda: None)
         chunks += ['data: {"type":"response.completed","response":{"status":"completed"}}\n', "\n"]
         self.assertEqual(await response_text(stream(chunks), lambda: None), "{}")
+
+    async def test_streamed_server_errors_are_unavailable_without_provider_text(self):
+        for event in (
+            {
+                "type": "response.failed",
+                "response": {"error": {"code": "server_error", "message": "private"}},
+            },
+            {"type": "error", "code": "server_error", "message": "private"},
+        ):
+            with self.subTest(kind=event["type"]):
+                with self.assertRaises(ProviderUnavailable) as failure:
+                    await response_text(stream(["data: " + json.dumps(event), ""]), lambda: None)
+                self.assertNotIn("private", str(failure.exception))
+
+    async def test_other_stream_failures_are_not_optional(self):
+        for event in (
+            {
+                "type": "response.failed",
+                "response": {"error": {"code": "content_filter", "message": "server_error"}},
+            },
+            {"type": "response.failed", "response": {"error": None}},
+            {"type": "response.failed", "response": {"error": {"code": ["server_error"]}}},
+            {"type": "error", "code": "invalid_request_error"},
+            {"type": "response.incomplete", "response": {"error": {"code": "server_error"}}},
+            {"type": "response.refusal.delta", "delta": "server_error"},
+            {"type": "response.refusal.done", "refusal": "server_error"},
+        ):
+            with self.subTest(kind=event["type"]):
+                with self.assertRaises(Rejected) as failure:
+                    await response_text(stream(["data: " + json.dumps(event), ""]), lambda: None)
+                self.assertNotIsInstance(failure.exception, ProviderUnavailable)
 
     def test_resize_and_pixel_proposals(self):
         for width, height in [(240, 200), (1920, 1080), (800, 600)]:
