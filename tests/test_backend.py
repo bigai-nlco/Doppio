@@ -164,9 +164,12 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.policy.select.side_effect = lambda p, *_: p.alternatives[0]
         self.events = []
         self.reply_ready = asyncio.Event()
+        self.action_ready = asyncio.Event()
 
         def receive(event):
             self.events.append(event)
+            if event["event"] == "action":
+                self.action_ready.set()
             if event["event"] == "reply":
                 self.reply_ready.set()
 
@@ -190,7 +193,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.policy.reason.return_value = Plan.model_validate(
             {"alternatives": [{"op": "ask"}], "say": "Which color?"}
         )
-        self.policy.ask.return_value = {"intent": "command"}
+        self.policy.ask.return_value = {"intent": "command", "constraint_check": "within"}
         self.send("say", text="Find me a shirt")
         await self.settle()
         self.assertTrue(self.output("question"))
@@ -201,7 +204,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.policy.reason.return_value = plan("search", query="blue shirt")
         self.session.heard("start", "")
         self.session.heard("final", "Blue")
-        await self.settle()
+        await asyncio.wait_for(self.action_ready.wait(), 1)
         state = self.policy.reason.await_args.args[0]
         self.assertEqual(
             state["pending_question"], {"request": "Find me a shirt", "question": "Which color?"}
@@ -676,9 +679,10 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
             self.send("say", text=text)
             await self.settle()
         self.policy.reason.side_effect = None
+        self.policy.ask.return_value = {"intent": "command", "constraint_check": "within"}
         self.policy.reason.return_value = plan("select_text", text="Heading")
         self.send("say", text="Left")
-        await self.settle()
+        await asyncio.wait_for(self.action_ready.wait(), 1)
         task = self.session.tasks.records[1]
         self.assertEqual(task.revision, "")
         self.assertEqual(task.supplements, ["First", "Left"])
@@ -701,9 +705,10 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         item = self.session.tasks.records[1]
         self.assertEqual(item.status, "waiting")
+        self.policy.ask.return_value = {"intent": "command", "constraint_check": "within"}
         self.policy.reason.return_value = plan("select_text", text="Heading")
         self.send("say", text="/detail Left")
-        await self.settle()
+        await asyncio.wait_for(self.action_ready.wait(), 1)
         self.assertEqual(item.supplements, ["Left"])
         self.assert_task_binding_before_action(item.id)
 
@@ -758,38 +763,40 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.output("action"))
         self.assertEqual([r["revised"] for r in self.output("tasks") if "revised" in r], [item.id])
         self.send("frame", app="a", window="scope", seq=2, image="updated")
-        self.policy.ask.return_value = {"progress": "remaining"}
+        self.policy.ask.return_value = {"progress": "remaining", "constraint_check": "within"}
         self.policy.reason.return_value = plan("select_text", text="Summary")
         self.send("say", text="/resume 1")
-        await self.settle()
+        await asyncio.wait_for(self.action_ready.wait(), 1)
         self.assertEqual([a["action"]["text"] for a in self.output("action")], ["Summary"])
 
     async def test_partial_revision_preserves_verified_original_literal(self):
         item = self.session.tasks.begin("Underline Summary", self.session.frame)
         self.session.task_updates = True
-        self.policy.ask.return_value = {"literal_scope": "active"}
+        self.policy.ask.return_value = {"literal_scope": "active", "constraint_check": "within"}
         self.policy.reason.return_value = plan(
             "select_text", text="Summary", then={"op": "style_text", "style": "bold", "enabled": True}
         )
         self.send("say", text="/revise Make it bold instead")
-        await self.settle()
+        await asyncio.wait_for(self.action_ready.wait(), 1)
         (proposal,) = self.output("action")
         self.assertEqual(proposal["literal_task"], item.id)
         self.assertEqual(proposal["action"]["text"], "Summary")
-        self.assertEqual(self.policy.ask.await_args.args[0]["revisions"], ["Make it bold instead"])
+        self.assertEqual(
+            self.policy.ask.await_args_list[-2].args[0]["revisions"], ["Make it bold instead"]
+        )
 
     async def test_partial_revision_can_preserve_a_revised_literal(self):
         item = self.session.tasks.begin("Underline Heading", self.session.frame)
         item.amend("Select Summary instead", "")
         item.amend("In the second paragraph", "Footnote")
         self.session.task_updates = True
-        self.policy.ask.return_value = {"literal_scope": "active"}
+        self.policy.ask.return_value = {"literal_scope": "active", "constraint_check": "within"}
         self.policy.reason.return_value = plan("select_text", text="Summary")
         self.send("say", text="/resume 1")
-        await self.settle()
+        await asyncio.wait_for(self.action_ready.wait(), 1)
         (proposal,) = self.output("action")
         self.assertEqual(proposal["literal_task"], item.id)
-        self.assertNotIn("Footnote", str(self.policy.ask.await_args.args[0]))
+        self.assertNotIn("Footnote", str(self.policy.ask.await_args_list[-2].args[0]))
 
     async def test_replaced_literal_is_denied_even_when_present_in_original(self):
         item = self.session.tasks.begin("Underline Heading", self.session.frame)
@@ -953,11 +960,14 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("progress" in call.args[1] for call in self.policy.ask.await_args_list))
         self.policy.ask.reset_mock()
         self.send("frame", app="a", window="scope", seq=2, image="manual")
-        self.policy.ask.return_value = {"progress": "remaining"}
+        self.policy.ask.return_value = {"progress": "remaining", "constraint_check": "within"}
         self.send("say", text="/resume 1")
-        await self.settle()
-        self.policy.ask.assert_awaited_once()
-        self.assertEqual(self.policy.ask.await_args.args[0]["checkpoint"]["details"], ["January"])
+        await asyncio.wait_for(self.action_ready.wait(), 1)
+        self.assertEqual(self.policy.ask.await_count, 2)
+        self.assertIn("constraint_check", self.policy.ask.await_args.args[1])
+        self.assertEqual(
+            self.policy.ask.await_args_list[0].args[0]["checkpoint"]["details"], ["January"]
+        )
         state = self.policy.reason.await_args.args[0]
         self.assertIn("January", state["current_request"])
         self.assertEqual(state["pending_question"]["question"], "Which month?")

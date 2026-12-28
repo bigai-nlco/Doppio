@@ -126,6 +126,12 @@ class Task:
         return TaskSpec(self.goal, tuple(self.changes))
 
     @property
+    def needs_constraint_check(self) -> bool:
+        # A detail or revision may restrict an action in any language. Never rely
+        # on a separate constraint label being available at admission.
+        return bool(self.changes or (self.plan and self.plan.constraints))
+
+    @property
     def completion(self) -> Proof | None:
         if self.revision_pending or self.external or self.obsolete or self.receipt == "pending":
             return None
@@ -184,11 +190,30 @@ class Task:
             self.evidence.append(
                 Evidence(self.spec.version, key, self.steps, number, status, source, links)
             )
+        # A read-only retry must not evict the only proof of earlier input
+        # order. Keep those links inside the same budget, in chronological order.
+        excess = len(self.evidence) - 36
+        if excess > 0 and self.plan and self.plan.ordered:
+            kept = []
+            for entry in self.evidence:
+                if excess and not self._order_evidence(entry):
+                    excess -= 1
+                    continue
+                kept.append(entry)
+            self.evidence = kept
         del self.evidence[:-36]
         self.last_reviewed = self.proposals
         if self.plan:
             self.plan.review(statuses, self.proposals)
             self.plan.checked = key
+
+    def _order_evidence(self, entry: Evidence) -> bool:
+        return (
+            entry.version == self.spec.version
+            and entry.status == "visible"
+            and entry.source == "post_action"
+            and entry.milestones == (entry.outcome,)
+        )
 
     def reviewed_prefix(self, frame: Frame) -> tuple[int, ...]:
         """Identify previously reviewed input order, never the current results."""
@@ -221,14 +246,7 @@ class Task:
                 or step.operation not in {"click", "press"}
                 or step.protected
                 or step.outcome != "observed"
-                or not any(
-                    e.version == step.version
-                    and e.outcome == i
-                    and e.status == "visible"
-                    and e.source == "post_action"
-                    and e.milestones == (i,)
-                    for e in self.evidence
-                )
+                or not any(e.outcome == i and self._order_evidence(e) for e in self.evidence)
             ):
                 return ()
         return tuple(range(1, self.proposals + 1))
