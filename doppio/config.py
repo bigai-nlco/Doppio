@@ -20,6 +20,10 @@ class Endpoint(Strict):
     api_key: SecretStr = SecretStr("")
 
     @property
+    def openrouter(self) -> bool:
+        return urlsplit(self.base_url).hostname == "openrouter.ai"
+
+    @property
     def local(self) -> bool:
         host = urlsplit(self.base_url).hostname
         if host == "localhost":
@@ -73,10 +77,6 @@ class Reasoner(Endpoint):
 
 class Decider(Endpoint):
     images: bool = False
-
-    @property
-    def openrouter(self):
-        return urlsplit(self.base_url).hostname == "openrouter.ai"
 
     @property
     def wire_model(self):

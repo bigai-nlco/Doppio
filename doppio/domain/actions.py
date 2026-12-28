@@ -176,7 +176,7 @@ class Scroll(Point):
 class Key(Strict):
     op: Literal["key"]
     key: str = Field(
-        pattern=r"^([a-z0-9]|left|right|up|down|tab|enter|escape|space|backspace|delete|home|end|minus|plus|comma|period|slash|backslash)$"
+        pattern=r"^([a-z0-9]|left|right|up|down|tab|enter|escape|space|backspace|delete|home|end|pageup|pagedown|minus|plus|comma|period|slash|backslash)$"
     )
     modifiers: list[Literal["cmd", "ctrl", "alt", "shift"]] = Field(default_factory=list, max_length=4)
 
@@ -184,6 +184,8 @@ class Key(Strict):
 
     @model_validator(mode="after")
     def check_origin(self):
+        if self.key in {"pageup", "pagedown"} and self.modifiers:
+            raise ValueError("Page navigation cannot carry modifiers")
         if self.origin is not None and (self.key != "tab" or self.modifiers not in ([], ["shift"])):
             raise ValueError("Only field traversal can carry a focus binding")
         return self

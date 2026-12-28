@@ -28,7 +28,9 @@ final class ProtocolFixtureTests: XCTestCase {
     let heartbeat = frame(2).message(epoch: 1, image: Data())
     var transition = frame(3)
     transition.foreground = true
-    transition.windows = [WindowCandidate(key: key, name: "Test", front: true)]
+    transition.windows = [
+      WindowCandidate(key: key, name: "Test", front: true, reference: "3333333333333333")
+    ]
     transition.transition = ("1111111111111111", 1)
     for record in [pixels, heartbeat] {
       XCTAssertEqual(record["window"] as? String, screen.identity)
@@ -38,6 +40,9 @@ final class ProtocolFixtureTests: XCTestCase {
     let button = Control(
       id: "0123456789abcdef", role: "AXButton", title: "Next", point: .zero,
       element: AXUIElementCreateApplication(0))
+    let close = Control(
+      id: "ffffffffffffffff", role: "AXButton", title: "Close", point: .zero,
+      element: AXUIElementCreateApplication(0), enabled: true, windowAction: "close")
     return [
       ClientMessage.start(
         epoch: 1, mic: false, voice: false, control: true, proactive: false, assisted: false,
@@ -68,6 +73,7 @@ final class ProtocolFixtureTests: XCTestCase {
         items: [
           ["id": "bbbbbbbbbbbbbbbb", "role": "AXInsertField", "label": "Notes", "tab_origin": true]
         ], page: URL(string: "https://example.org/form")),
+      ClientMessage.controls(epoch: 1, window: "A", seq: 9, items: [close.json]),
       ClientMessage.audio(epoch: 1, pcm: Data([0, 0])),
       ClientMessage.say(epoch: 1, text: "α\nβ"),
       ClientMessage.cancel(epoch: 1),

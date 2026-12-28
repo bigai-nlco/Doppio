@@ -197,6 +197,7 @@ struct Lease {
     else { return nil }
     return observedTimeline.workspace
   }
+  var readback: ExactText.Readback?
   var committedRequest: () -> String = { "" }
   private var insertionOwnership = FieldRevision.Ownership()
   private let adapters = Adapters()
@@ -217,7 +218,10 @@ struct Lease {
 
   func revoke(keepLease: Bool = false) {
     selectionProof = nil
-    if !keepLease { observedTimeline = nil }
+    if !keepLease {
+      observedTimeline = nil
+      readback = nil
+    }
     generation += 1
     executing?.cancel()
     executing = nil
@@ -256,7 +260,8 @@ struct Lease {
   private func checkAuthority(_ s: Surface) throws {
     guard permitted() else { throw Failure("Review authority changed") }
     guard !IsSecureEventInputEnabled() else { throw Failure("Review protected input") }
-    guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()
+    guard s.isDesktop ? AXIsProcessTrusted() : DesktopAccess.canControl(s.app),
+      CGPreflightScreenCaptureAccess()
     else { throw Failure("Review permission changed") }
     guard capture.current?.surface == s else { throw Failure("Review window changed") }
     guard capture.current?.foreground == true, Surface.front(allowDesktop: s.isDesktop) == s
@@ -412,6 +417,7 @@ struct Lease {
       do {
         let bound: String
         var resolvedTarget = false
+        var standardButton = false
         var movie: MovieBinding?
         var revision: FieldRevision.Proof?
         var exact: ExactText?
@@ -459,7 +465,8 @@ struct Lease {
           if op == "select_text" {
             exact = try await ExactText.bind(
               data, request: committedRequest(), on: frame.surface,
-              image: capture.foregroundImage(frame.surface))
+              image: capture.foregroundImage(frame.surface),
+              readback: readback?.resolve(window: frame.surface.identity, now: now))
             try await awaitFieldReview(frame, ticket: ticket, expires: frame.time + 12)
             bound = data["text"] as? String ?? ""
           } else {
@@ -494,6 +501,14 @@ struct Lease {
           resolvedTarget =
             frame.surface.app != Chrome.bundle && control.role == "AXButton"
             && control.dialog == nil && control.enabled != false
+          if control.windowAction != nil {
+            standardButton = RoutineInput.allowsWindowButton(
+              data, control: control, on: frame.surface
+            ) {
+              Accessibility.ownsWindowButton(control, on: frame.surface, attribute: $0)
+            }
+            guard standardButton else { throw Failure("View changed before dispatch") }
+          }
           bound = control.title
           labels = [bound] + Accessibility.labels(control.element)
           if frame.surface.app == Chrome.bundle, BrowserLink.isLink(control.role) {
@@ -566,7 +581,7 @@ struct Lease {
               guard reason != .document else { throw Failure("View changed before dispatch") }
               // Continue through the stricter full-frame binding below.
             }
-          } else if op == "press", let controlPoint {
+          } else if op == "press", !standardButton, let controlPoint {
             item = RoutineInput.inspect(frame.surface, at: controlPoint)
           } else if op == "type" || (op == "click" && doubleClick == nil) {
             item = RoutineInput.inspect(frame.surface, at: frame.surface.point(data))
@@ -596,7 +611,8 @@ struct Lease {
           {
             throw Failure("Link changed before dispatch")
           }
-          if exact != nil || op == "fill" || op == "insert" || canvas != nil || choice != nil
+          if standardButton || exact != nil || op == "fill" || op == "insert" || canvas != nil
+            || choice != nil
             || textGesture != nil
             || doubleClick != nil
             || EditorShortcut.supports(data, in: frame.surface.app)
@@ -670,7 +686,8 @@ struct Lease {
         }
         pending = review
         onReview(review)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, token = review.token] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+          [weak self = self, token = review.token] in
           self?.resolve(token: token, approved: false)
         }
       } catch {
@@ -1046,11 +1063,26 @@ struct Lease {
           })
         return ("Control activated. Check the resulting page.", start)
       }
+      if item.windowAction != nil {
+        guard named,
+          RoutineInput.allowsWindowButton(
+            data, control: item, on: target,
+            matches: {
+              Accessibility.ownsWindowButton(item, on: target, attribute: $0)
+            })
+        else { throw Failure("View changed") }
+      }
       guard Accessibility.ownsPoint(item, on: target, passiveChildrenOnly: true),
         Accessibility.attribute(item.element, kAXEnabledAttribute) as? Bool != false,
         generation == ticket, eligible(target), now < r.expires,
         InputEvidence.accepts(r.frame, current: capture.current, resolved: named)
       else { throw Failure("View changed") }
+      if item.windowAction != nil {
+        let start = DispatchTime.now().uptimeNanoseconds
+        delivery = .unknown
+        guard item.pressOnce() else { throw Failure("Control activation unconfirmed") }
+        return ("Standard window button pressed.", start)
+      }
       posted = try Input.pointer(
         [
           "x": Double((item.point.x - target.bounds.minX) / (target.bounds.width - 1)),

@@ -342,9 +342,7 @@ class NativeDesktop:
                 receipt, _ = await future
                 self.ensure_current()
                 if receipt.result == "User active":
-                    raise Rejected(
-                        "Finish using the other app, then ask me to bring the task window forward."
-                    )
+                    raise MissingTarget("The foreground is in use.")
                 if receipt.result != "ok":
                     raise MissingTarget("Cannot access that window. Please check the target.")
                 while True:
@@ -624,7 +622,7 @@ class NativeDesktop:
                     if not destinations and (
                         self._surface_seq > timing.sent_seq or not before.same_surface(current)
                     ):
-                        raise Rejected("Window changed. Control released.")
+                        raise UnverifiedReaction("Window changed. Control released.")
                     # Focus can change without changing any pixels. Only an explicit
                     # native readback on a left click permits this path. Require
                     # another live frame and retain the ordinary ownership fence.
@@ -974,7 +972,14 @@ class NativeDesktop:
                 )
                 self.metric("receipt_failed", 1)
                 raise Rejected(_RECEIPT_ERRORS[receipt.result])
-            if receipt.result == "Text effect unconfirmed":
+            if receipt.result in {
+                "Text effect unconfirmed",
+                "Control activation unconfirmed",
+                "Window changed",
+                "View changed",
+                "View changed before dispatch",
+                "Typing interrupted",
+            }:
                 self.metric("receipt_failed", 1)
                 raise UnverifiedReaction(_RECEIPT_ERRORS[receipt.result])
             if receipt.result == "Editor focus changed before the shortcut":
@@ -1014,6 +1019,8 @@ class NativeDesktop:
                     # Only this fixed native result establishes that every chunk
                     # was posted with focus maintained. Never treat it as success.
                     raise UnconfirmedInsertion(current.seq, receipt_seq)
+                if name == "field_readback_failed":
+                    raise UnverifiedReaction("Field readback was inconclusive.")
             if receipt.result == "Declined or expired":
                 self.metric("receipt_declined", 1)
             elif any(word in receipt.result.lower() for word in ("stale", "changed", "expired")):

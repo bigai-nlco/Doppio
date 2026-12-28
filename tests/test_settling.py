@@ -527,7 +527,9 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         self.ack()
         await self.drain()
         self.assertEqual(self.policy.reason.await_count, 1)
-        self.assertIn("Window changed", self.output("error")[0]["message"])
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertTrue(self.output("reply"))
+        self.assertFalse(self.output("question") or self.output("error"))
 
     async def test_takeover_while_waiting_does_not_resume(self):
         await self.start()

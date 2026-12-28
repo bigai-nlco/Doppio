@@ -478,7 +478,10 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertEqual(len(self.emitted("action")), 1)
         self.assertFalse(self.emitted("target_window"))
-        self.assertEqual(self.models.reason.await_args.args[0]["verification"], "unconfirmed_input")
+        self.assertEqual(self.models.reason.await_count, 1)
+        self.assertTrue(self.session.state.spans[-1]["unconfirmed_operation"])
+        self.assertFalse(self.emitted("question") or self.emitted("error"))
+        self.assertEqual(len(self.emitted("reply")), 1)
 
     async def test_explicit_background_never_presents_after_lookup_failure(self):
         self.observe(2, False, COVERED)
@@ -493,7 +496,8 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertFalse(self.emitted("target_window"))
         self.assertEqual(len(self.emitted("action")), 1)
-        self.assertIn("background", self.emitted("error")[-1]["message"])
+        self.assertTrue(self.emitted("reply"))
+        self.assertFalse(self.emitted("question") or self.emitted("error"))
 
     async def test_preflight_precedes_transition_and_takeover_cancels_the_raise(self):
         self.models.ask.return_value.update(visibility="present")
@@ -527,7 +531,8 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.emitted("target_window")), 1)
         self.assertFalse(self.emitted("action"))
         self.models.reason.assert_not_called()
-        self.assertIn("other app", self.emitted("error")[-1]["message"])
+        self.assertTrue(self.emitted("reply"))
+        self.assertFalse(self.emitted("question") or self.emitted("error"))
 
     async def test_refused_write_does_not_consume_the_write_or_loop(self):
         self.models.reason.side_effect = [plan("type", text="x"), plan("type", text="x")]
@@ -547,7 +552,8 @@ class InputRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.emitted("action")), 2)
         self.assertFalse(self.session.history)
         self.assertEqual(self.models.reason.await_count, 2)
-        self.assertIn("changed again", self.emitted("error")[-1]["message"])
+        self.assertTrue(self.emitted("reply"))
+        self.assertFalse(self.emitted("question") or self.emitted("error"))
 
     async def test_outcome_repaint_rechecks_only_the_original_button_once(self):
         proposal = plan("press", id=BUTTON["id"])

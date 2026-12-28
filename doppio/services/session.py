@@ -13,9 +13,10 @@ from ..core.agent import execute
 from ..core.intent import interruption
 from ..core.ports import Policy, Voice
 from ..core.workflows.context import Work
+from ..core.workflows.feedback import status
 from ..domain import events
 from ..domain.actions import Overlay
-from ..domain.context import Conversation, Frame, Settings
+from ..domain.context import Conversation, Frame, Settings, WindowSubject
 from ..domain.decisions import LocalAudioError, Rejected, Uncertain
 from .intent import Candidate, IntentCache
 from .jobs import Jobs
@@ -114,6 +115,7 @@ class SessionController:
         self.last_activity = time.monotonic()
         self._session_deadline = 0.0
         self.first_output: float | None = None
+        self._undispatched: tuple[str, str] | None = None
 
     @property
     def active(self) -> bool:
@@ -132,6 +134,8 @@ class SessionController:
         return self.state.marks
 
     def emit(self, event: str, **fields) -> None:
+        if event in {"target_window", "action", "reply", "overlay", "question"}:
+            self._undispatched = None
         if event == "pcm" and self.confirmation:
             fields["confirmation"] = self.confirmation.id
         if event in {"listening", "question", "reply"}:
@@ -184,6 +188,7 @@ class SessionController:
                 return
             self.emit("error", message=f"{name} · {describe(error)}")
         if name == "work":
+            self._undispatched = None
             self._close_question()
             self.record("work_done", 1)
             self.first_output = None
@@ -195,6 +200,7 @@ class SessionController:
             raise asyncio.CancelledError
 
     def revoke(self, *, takeover: int = 0) -> None:
+        self._undispatched = None
         self.confirmation = None
         self._spoken_review = None
         if "work" in self.jobs and not self.jobs["work"].done():
@@ -457,6 +463,7 @@ class SessionController:
         # Launch and public search are impossible with an empty app registry.
         # Window selection, voice intent and input authority remain independent.
         self.intents.route_applications = self.settings.continuous and bool(self.settings.applications)
+        self.intents.continuous_windows = self.settings.continuous
         self.intents.applications = self.settings.applications
         self.takeover_serial = 0
         self.record("session_start", 1)
@@ -504,7 +511,34 @@ class SessionController:
                 self.state.insertion = None
                 self.record("view_change", 1)
                 self.intents.cancel()
-                if self._hold or "work" in self.jobs or self.desktop.awaiting_evidence:
+                # Only a wholly undispatched instruction may survive one geometry
+                # change. Revoke all prior pixels, controls and speculative votes.
+                pending = self._undispatched
+                origin = self.frame
+                entry = next(
+                    (
+                        e
+                        for e in self.desktop.windows
+                        if origin and e.key == origin.target and e.reference
+                    ),
+                    None,
+                )
+                if (
+                    pending
+                    and entry
+                    and "work" in self.jobs
+                    and not self._hold
+                    and not self.desktop.awaiting_evidence
+                    and not self.confirmation
+                ):
+                    self._undispatched = None
+                    self.scheduler.cancel("work")
+                    if self.state.spans and self.state.spans[-1]["turn"] == self.turn:
+                        self.state.spans.pop()
+                    self.scheduler.start(
+                        "work", self._resume_window(*pending, WindowSubject(entry, time.monotonic() + 1))
+                    )
+                elif self._hold or "work" in self.jobs or self.desktop.awaiting_evidence:
                     self.state.interrupt(self.turn, awaiting_evidence=self.desktop.awaiting_evidence)
                     self.revoke()
                     self.emit("idle")
@@ -592,16 +626,43 @@ class SessionController:
                 self.record("pending_answer", 1)
             # This event is private to the current client. Never write it to metrics.
             self.emit("utterance", text=text)
-        self.emit("status", message="Thinking…")
+        self.emit(
+            "status",
+            message="Thinking…",
+            progress_voice=self.settings.voice and not self.state.captions.text_only,
+        )
+        if self.settings.continuous and source in {"speech", "typed"}:
+            self._undispatched = (text, source)
         self.scheduler.start("work", self.run(text, source))
 
     def heard(self, event: str, text: str) -> None:
         if self.active:
             self.microphone.heard(event, text)
 
-    async def run(self, text: str, source: str) -> None:
+    async def _resume_window(self, text: str, source: str, previous: WindowSubject) -> None:
+        same = False
+        try:
+            async with asyncio.timeout_at(previous.expires):
+                current = await self.desktop.next_frame(-1)
+                if (
+                    current.image
+                    and current.target
+                    and current.foreground == previous.entry.front
+                    and previous.resolve(self.desktop.windows) == current.target
+                ):
+                    await self.desktop.visible_controls(budget=0.25)
+                    same = current.same_surface(self.frame) and self.frame.surface_seq <= current.seq
+        except TimeoutError:
+            pass
         self.check_current()
-        work = Work(
+        if same:
+            self.record("routing_refreshed", 1)
+            await self.run(text, source)
+        else:
+            status(self._work(), text)
+
+    def _work(self) -> Work:
+        return Work(
             models=self.models,
             desktop=self.desktop,
             ui=self,
@@ -612,6 +673,10 @@ class SessionController:
             max_steps=self.cfg.runtime.max_steps,
             submitted_at=self.first_output,
         )
+
+    async def run(self, text: str, source: str) -> None:
+        self.check_current()
+        work = self._work()
         started = time.monotonic()
         origin = self.frame
         awaiting_controls = not self.desktop.controls and not self.desktop.shortcut_scope
@@ -648,6 +713,8 @@ class SessionController:
                 "stop",
                 "content",
                 "command",
+                "read",
+                "chat",
                 "guide",
                 "launch",
                 "navigate",
@@ -670,9 +737,11 @@ class SessionController:
     def overlay(self, action: Overlay) -> None:
         self.emit("overlay", marks=self.state.update(action))
 
-    def reply(self, text: str, *, spoken: bool) -> None:
+    def reply(self, text: str, *, spoken: bool, read_window: str | None = None) -> None:
         spoken = spoken and not self._muted
-        self.emit("reply", text=text, spoken=spoken)
+        self.emit(
+            "reply", text=text, spoken=spoken, **({"read_window": read_window} if read_window else {})
+        )
         if spoken:
             self._speak(text)
 

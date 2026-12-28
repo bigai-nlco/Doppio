@@ -34,6 +34,7 @@ class Control(Message):
 
 class WindowEntry(Strict):
     key: WindowKey
+    reference: WindowKey | None = None
     name: str = Field(min_length=1, max_length=64)
     front: bool
 
@@ -76,6 +77,7 @@ class Observation(Message):
 
 
 class Element(Strict):
+    window_action: Literal["close", "minimize", "zoom"] | None = None
     tab_origin: bool | None = None
     modal: bool | None = None
     enabled: bool | None = None

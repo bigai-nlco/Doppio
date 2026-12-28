@@ -13,6 +13,7 @@ enum Input {
     "m": 46,
     "period": 47,
     "tab": 48, "space": 49, "backspace": 51, "escape": 53, "home": 115, "delete": 117, "end": 119,
+    "pageup": CGKeyCode(kVK_PageUp), "pagedown": CGKeyCode(kVK_PageDown),
     "left": 123, "right": 124, "down": 125, "up": 126,
   ]
 
@@ -33,7 +34,9 @@ enum Input {
   }
 
   static func key(_ name: String, _ mods: [String], _ target: Surface) throws -> UInt64 {
-    guard let code = keys[name] else { throw Failure("Unsupported key") }
+    guard let code = keys[name], mods.isEmpty || !["pageup", "pagedown"].contains(name) else {
+      throw Failure("Unsupported key")
+    }
     func send(down: Bool) throws -> UInt64 {
       let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
       event?.flags = flags(mods)

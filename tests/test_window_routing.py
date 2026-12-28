@@ -8,11 +8,12 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import ValidationError
 
 from doppio.adapters.desktop import NativeDesktop
-from doppio.core.workflows.windows import WindowRoute
-from doppio.domain.actions import Plan
-from doppio.domain.context import Frame
+from doppio.core.selection import select
+from doppio.core.workflows.windows import WindowRoute, supports_paging
+from doppio.domain.actions import Key, Plan
+from doppio.domain.context import Conversation, Frame, ScreenAnswer, WindowSubject
 from doppio.domain.decisions import MissingTarget, Rejected
-from doppio.domain.events import Observation, Receipt, WindowEntry
+from doppio.domain.events import Controls, Observation, Receipt, WindowEntry
 from doppio.runtime import Session
 from tests.test_backend import config, plan
 
@@ -38,6 +39,43 @@ def frame(seq=1, key=A, *, foreground=True, windows=WINDOWS):
 
 
 class WindowAdapter(unittest.IsolatedAsyncioTestCase):
+    def test_document_memory_ends_on_switch_replacement_expiry_or_suspend(self):
+        frame = Frame(3, "one", "editor", "image", 0, surface_seq=2)
+        answer = ScreenAnswer.remember(frame, "Aster")
+        self.assertEqual(answer.resolve(frame), "Aster")
+        self.assertIsNone(answer.resolve(Frame(4, "two", "editor", "image", 0, surface_seq=2)))
+        self.assertIsNone(answer.resolve(Frame(5, "one", "editor", "image", 0, surface_seq=5)))
+        self.assertIsNone(ScreenAnswer(answer.surface, answer.text, 0).resolve(frame))
+        self.assertIsNone(ScreenAnswer.remember(frame, "x" * 121))
+        state = Conversation(screen_answer=answer)
+        state.suspend()
+        self.assertIsNone(state.screen_answer)
+
+    async def test_selection_reference_never_authorizes_a_style_or_a_substring(self):
+        state = dict(
+            current_request="Select that word",
+            available_ops=["select_text"],
+            source="typed",
+            screen_answer="Aster",
+        )
+        decider = Mock()
+        decider.ask = AsyncMock(return_value=dict(safe="allow", scope_a0="routine", matches="yes"))
+        request = plan("select_text", text="Aster")
+        self.assertEqual(await select(decider, request, state, "pixels"), request.alternatives[0])
+        for wrong in (
+            plan("select_text", text="Ast"),
+            plan("select_text", text="Aster", then=dict(op="style_text", style="bold", enabled=True)),
+        ):
+            with self.assertRaises(MissingTarget):
+                await select(decider, wrong, state, "pixels")
+        decider.ask.assert_awaited_once()
+
+    def test_page_navigation_is_not_a_shortcut(self):
+        for key in ("pageup", "pagedown"):
+            self.assertEqual(Key(op="key", key=key).modifiers, [])
+            with self.assertRaises(ValidationError):
+                Key(op="key", key=key, modifiers=["cmd"])
+
     def setUp(self):
         self.emitted = []
         self.desktop = NativeDesktop(
@@ -153,6 +191,41 @@ class WindowAdapter(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertFalse(route.choice)
                 self.assertFalse(route.visibility)
+
+    def test_reference_tracks_one_window_across_geometry_but_is_not_a_dispatch_key(self):
+        before = WINDOWS[0].model_copy(update={"reference": C})
+        moved = before.model_copy(update={"key": B, "front": False})
+        replacement = before.model_copy(update={"reference": B})
+        subject = WindowSubject(before, time.monotonic() + 90)
+        self.assertEqual(subject.resolve((replacement, moved)), B)
+        self.assertIsNone(subject.resolve((replacement,)))
+        self.assertIsNone(subject.resolve((before, moved)))
+        self.assertIsNone(subject.resolve((moved.model_copy(update={"name": "New"}),)))
+        route = WindowRoute.snapshot(self.desktop.frame, WINDOWS, None)
+        route.recall(WindowSubject(WINDOWS[0], time.monotonic() - 1))
+        self.assertNotIn("last_task_choice", route.routing_context())
+        route.recall(subject)
+        self.assertNotIn(C, str(route.routing_context()))
+        self.assertNotIn("last_task_choice", route.routing_context())
+
+    def test_only_an_unambiguous_enabled_native_button_is_eligible(self):
+        frame = self.desktop.frame
+        item = dict(id=A, role="AXButton", label="Close")
+        close = item | {"window_action": "close"}
+        for items in [
+            [item],
+            [close, close | {"id": B}],
+            [close | {"enabled": False}],
+            [close | {"modal": True}],
+            [close | {"role": "AXLink"}],
+        ]:
+            with self.subTest(items=items):
+                self.desktop.labels(
+                    Controls(event="controls", epoch=1, seq=frame.seq, window=frame.window, items=items)
+                )
+                route = WindowRoute.snapshot(self.desktop.frame, WINDOWS, None)
+                route.nominate(self.desktop.controls)
+                self.assertFalse(route.buttons)
 
     def test_keys_and_roles_are_bounded(self):
         for value in ["../path", "A" * 16, None, "x", "a" * 17]:
@@ -428,9 +501,351 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         )
         self.send("say", text="Read Preview")
         await self.drain()
-        self.assertTrue(self.emitted("question"))
-        self.assertFalse(self.emitted("target_window"))
-        self.assertEqual(self.models.reason.await_args.args[1], "")
+        self.assertFalse(self.emitted("question") or self.emitted("error"))
+        self.assertFalse(self.emitted("target_window") or self.emitted("action"))
+        self.assertEqual(len(self.emitted("reply")), 1)
+        self.assertIsNone(self.session.state.clarification)
+        self.models.reason.assert_not_awaited()
+
+    def front(self, seq, key=A, reference=C):
+        entries = (WindowEntry(key=key, name="TextEdit", reference=reference, front=True), WINDOWS[1])
+        self.session.accept(frame(seq, key, windows=entries))
+        self.send(
+            "controls",
+            seq=seq,
+            window="window-" + key,
+            items=[dict(id=A, role="AXButton", label="Close", window_action="close")],
+        )
+
+    def document(self, seq):
+        self.session.accept(frame(seq))
+        self.send(
+            "controls",
+            seq=seq,
+            window="window-" + A,
+            items=[dict(id=B, role="AXFocusedField", label="Editor")],
+        )
+
+    async def test_settled_navigation_repeats_and_reverses_without_replanning(self):
+        self.document(2)
+        for index, (request, choice, lines) in enumerate(
+            [
+                ("Scroll down six lines", "scroll_down", -6),
+                ("Again", "repeat_view", -6),
+                ("反过来", "reverse_view", 6),
+            ]
+        ):
+            self.models.ask.return_value.update(
+                window="w0", document=choice, lines="n6" if not index else "other"
+            )
+            self.send("say", text=request)
+            await self.drain()
+            self.assertEqual(len(self.emitted("action")), index + 1)
+            action = self.emitted("action")[-1]
+            self.assertEqual(action["action"]["lines"], lines)
+            self.send("receipt", id=action["id"], result="ok", info="scroll dispatched")
+            self.document(index + 3)
+            await self.drain()
+            self.assertEqual(self.session.state.viewport.lines, lines)
+        self.assertEqual(self.models.ask.await_count, 3)
+        self.models.reason.assert_not_called()
+        self.models.select.assert_not_called()
+        self.send("cancel")
+        self.assertIsNone(self.session.state.viewport)
+
+    async def test_navigation_needs_new_evidence_and_never_replays_after_a_refusal(self):
+        self.document(2)
+        self.models.ask.return_value.update(window="w0", document="pagedown", lines="other")
+        self.send("say", text="Show the next page")
+        await self.drain()
+        (action,) = self.emitted("action")
+        self.send("receipt", id=action["id"], result="Input refused", reason="held", delivery="none")
+        await self.drain()
+        self.assertIsNone(self.session.state.viewport)
+        self.assertEqual(len(self.emitted("action")), 1)
+        self.assertFalse(self.emitted("question"))
+
+    async def test_read_answer_becomes_only_a_selection_candidate_on_that_document(self):
+        self.document(2)
+        self.models.ask.return_value.update(window="w0", routing="read")
+        self.models.reason.return_value = Plan(alternatives=[{"op": "done"}], say="Vega")
+        self.send("say", text="Read the identifier")
+        await self.drain()
+        self.assertEqual(self.emitted("reply")[-1]["read_window"], "window-" + A)
+        self.models.ask.return_value.update(routing="general", document="select_read")
+        self.send("say", text="Select that word")
+        await self.drain()
+        (action,) = self.emitted("action")
+        self.assertEqual(action["action"], dict(op="select_text", text="Vega", then=None))
+        self.models.reason.assert_awaited_once()
+        self.assertEqual(self.models.select.await_count, 2)
+
+    async def test_dictation_payload_must_be_a_reviewed_slice_of_this_utterance(self):
+        self.document(2)
+
+        def decide(state, questions, *args):
+            choices = questions["document"]["criteria"]
+            literal = next(key for key, value in choices.items() if value == "À demain")
+            return dict(
+                intent="command", routing="general", window="w0", visibility="inspect", document=literal
+            )
+
+        self.models.ask.side_effect = decide
+        self.send("say", text="Insère : À demain")
+        await self.drain()
+        (action,) = self.emitted("action")
+        self.assertEqual(action["action"], dict(op="type", text="À demain"))
+        self.models.reason.assert_not_called()
+        self.models.select.assert_awaited_once()
+
+    def listing(self, seq, label="Next", token=B):
+        self.session.accept(frame(seq).model_copy(update={"app": "com.google.Chrome"}))
+        self.send(
+            "controls",
+            seq=seq,
+            window="window-" + A,
+            service="other",
+            items=[dict(id=token, role="AXLink", label=label)],
+        )
+
+    async def test_viewport_key_and_result_navigation_are_distinct(self):
+        self.listing(2)
+        self.models.ask.return_value.update(window="w0", routing="pagedown")
+        self.send("say", text="Press Page Down")
+        await self.drain()
+        (key,) = self.emitted("action")
+        self.assertEqual(key["action"], dict(op="key", key="pagedown", modifiers=[]))
+        self.send("receipt", id=key["id"], result="ok")
+        self.listing(3)
+        await self.drain()
+        self.models.ask.side_effect = [
+            dict(intent="command", window="w0", routing="next_page", visibility="inspect"),
+            dict(target="c0", scope="yes"),
+        ]
+        self.send("say", text="下一页")
+        await self.drain()
+        self.assertEqual(self.emitted("action")[-1]["action"], dict(op="press", id=B))
+        self.assertEqual(self.models.ask.await_count, 3)
+        route_questions = self.models.ask.await_args_list[1].args[1]
+        self.assertNotIn("intent", route_questions)
+        self.assertNotIn("direct_target", route_questions)
+        self.models.reason.assert_not_awaited()
+        self.models.select.assert_not_awaited()
+
+    async def test_listing_does_not_confuse_an_incidental_search_box_with_an_editor(self):
+        self.session.accept(frame(2).model_copy(update={"app": "com.google.Chrome"}))
+        link = dict(id=B, role="AXLink", label="More results")
+        box = dict(id=C, role="AXInsertField", label="Search")
+        self.send("controls", seq=2, window="window-" + A, service="other", items=[link, box])
+        self.models.ask.side_effect = [
+            dict(intent="command", window="w0", routing="next_page", visibility="inspect"),
+            dict(target="c0", scope="yes"),
+        ]
+        self.send("say", text="Go to the next page of results")
+        await self.drain()
+        (press,) = self.emitted("action")
+        self.assertEqual(press["action"], dict(op="press", id=B))
+        self.models.reason.assert_not_awaited()
+        self.models.select.assert_not_awaited()
+        for items in (
+            [box],
+            [link, dict(box, role="AXFocusedField")],
+            [link, dict(box, tab_origin=True)],
+        ):
+            self.send("controls", seq=2, window="window-" + A, service="other", items=items)
+            self.assertFalse(supports_paging(self.session.desktop))
+
+    async def test_offscreen_page_lookup_uses_new_evidence_and_only_one_activation(self):
+        self.listing(2, label="Resource")
+        self.models.ask.side_effect = [
+            dict(intent="command", window="w0", routing="next_page", visibility="inspect"),
+            dict(target="reveal", scope="yes"),
+            dict(target="c0", scope="yes"),
+        ]
+        self.send("say", text="Next page of results")
+        await self.drain()
+        (first,) = self.emitted("action")
+        self.assertEqual(first["action"]["key"], "end")
+        self.send("receipt", id=first["id"], result="ok")
+        self.listing(3, token=C)
+        await self.drain()
+        _, second = self.emitted("action")
+        self.assertEqual(second["action"], dict(op="press", id=C))
+        self.send("receipt", id=second["id"], result="ok")
+        self.listing(4, token=A)
+        await self.drain()
+        self.assertEqual(len(self.emitted("action")), 2)
+        self.assertFalse(self.emitted("question"))
+
+    async def test_page_choice_loses_authority_on_repaint_or_scope_veto(self):
+        for seq in [2, 4]:
+            self.listing(seq)
+
+            def vote(state, questions, *args, seq=seq):
+                if "routing" in questions:
+                    return dict(
+                        intent="command", window="w0", routing="previous_page", visibility="inspect"
+                    )
+                if seq == 2:
+                    self.listing(3, token=C)
+                return dict(target="c0", scope="yes" if seq == 2 else "no")
+
+            self.models.ask.side_effect = vote
+            self.send("say", text="Previous results page")
+            await self.drain()
+            self.assertFalse(self.emitted("action") or self.emitted("question") or self.emitted("error"))
+
+    async def test_volunteered_ordinal_keeps_the_read_request_through_answer_review(self):
+        windows = (*WINDOWS, WindowEntry(key=C, name="Preview", front=False))
+        self.session.accept(frame(2, windows=windows))
+        self.models.ask.return_value.update(routing="read", window="ask", distinction="unclear")
+        self.send("say", text="Read the heading in Preview")
+        await self.drain()
+        self.assertFalse(self.emitted("question") or self.emitted("action"))
+        self.models.ask.return_value.update(window="app2_number2", distinction="position")
+        self.models.reason.return_value = Plan(alternatives=[{"op": "done"}], say="Report")
+        self.send("say", text="The second one")
+        await self.drain()
+        (switch,) = self.emitted("target_window")
+        self.assertEqual((switch["key"], switch["present"]), (C, False))
+        self.send("receipt", id=switch["id"], result="ok")
+        self.session.accept(frame(3, C, foreground=False, windows=windows))
+        await self.drain()
+        review = self.models.select.await_args.args[1]
+        self.assertEqual(review["current_request"], "Read the heading in Preview")
+        self.assertEqual(review["resolved_window_selection"], "The second one")
+        self.assertEqual(self.emitted("reply")[-1]["text"], "Report")
+        self.assertFalse(self.emitted("action") or self.emitted("question"))
+
+    async def test_read_takeover_resize_then_close_once_on_fresh_controls(self):
+        self.front(2)
+        self.models.ask.return_value.update(routing="read", window="w0")
+        self.models.reason.return_value = Plan(alternatives=[{"op": "done"}], say="Three")
+        self.send("say", text="How many items here?")
+        await self.drain()
+        self.assertEqual(self.emitted("reply")[-1]["text"], "Three")
+        self.send("takeover", serial=1)
+        self.assertIsNone(self.session.state.task_window)
+        self.front(3, key="e" * 16)
+        self.models.ask.return_value.update(routing="window", window_action="close")
+        self.session.submit("Close it", "speech")
+        await self.drain()
+        state = self.models.ask.await_args.args[0]
+        self.assertEqual(state["last_task_choice"], "w0")
+        self.assertNotIn(C, str(state))
+        (action,) = self.emitted("action")
+        self.assertEqual(action["seq"], 3)
+        self.assertEqual(action["action"], dict(op="press", id=A))
+        self.assertTrue(action["routine"])
+        self.send("receipt", id=action["id"], result="Control activation unconfirmed")
+        await self.drain()
+        self.assertEqual(len(self.emitted("action")), 1)
+        self.assertFalse(self.emitted("question") or self.emitted("error"))
+        self.assertIn("without repeating", self.emitted("reply")[-1]["text"])
+        self.models.reason.assert_awaited_once()
+        self.models.select.assert_awaited_once()
+        self.send("cancel")
+        self.assertIsNone(self.session.state.subject)
+
+    async def test_replaced_subject_cannot_target_a_same_named_neighbor(self):
+        self.front(2)
+        self.session.state.subject = WindowSubject(
+            self.session.desktop.windows[0], time.monotonic() + 90
+        )
+        self.front(3, reference="f" * 16)
+        self.models.ask.return_value.update(
+            routing="window", window_action="close", window="w0", reference="missing"
+        )
+        for _ in range(2):
+            self.send("say", text="Close it")
+            await self.drain()
+        self.assertEqual(len(self.emitted("reply")), 2)
+        self.assertFalse(self.emitted("action") or self.emitted("target_window"))
+        self.assertFalse(self.emitted("question") or self.emitted("error"))
+        self.models.reason.assert_not_awaited()
+
+    async def test_reacquire_an_unissued_request_only_on_the_same_window(self):
+        self.front(2)
+        blocked = asyncio.Event()
+
+        async def vote(*_):
+            if self.models.ask.await_count == 1:
+                blocked.set()
+                await asyncio.Event().wait()
+            return dict(routing="window", window_action="close", window="w0", visibility="present")
+
+        self.models.ask.side_effect = vote
+        self.send("say", text="Close this window")
+        await asyncio.wait_for(blocked.wait(), 1)
+        self.send("view_changed")
+        self.front(3, key="d" * 16)
+        await self.drain()
+        (dispatched,) = self.emitted("action")
+        self.assertEqual(dispatched["seq"], 3)
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.send("view_changed")
+        self.front(4)
+        await self.drain()
+        self.assertEqual(len(self.emitted("action")), 1)
+        self.assertEqual(self.models.ask.await_count, 2)
+
+    async def test_reacquisition_never_changes_the_target(self):
+        self.front(2)
+        self.send("say", text="Minimize this window")
+        self.send("view_changed")
+        self.front(3, reference="d" * 16)
+        await self.drain()
+        self.assertTrue(self.emitted("reply"))
+        self.assertFalse(self.emitted("question") or self.emitted("error") or self.emitted("action"))
+        self.models.ask.assert_not_awaited()
+
+    async def test_chat_never_sends_pixels_and_can_refer_to_its_answer(self):
+        self.models.ask.return_value.update(routing="chat", window="none")
+        self.models.reason.return_value = Plan(alternatives=[{"op": "done"}], say="Lisbon")
+        self.front(2)
+        self.send("say", text="Capital of Portugal?")
+        await self.drain()
+        self.send("say", text="What is its climate?")
+        await self.drain()
+        state, image = self.models.reason.await_args.args
+        self.assertEqual(image, "")
+        self.assertEqual(state["recent_user_spans"][-2]["reply"], "Lisbon")
+        self.assertEqual(len(self.emitted("reply")), 2)
+        self.assertFalse(self.emitted("action"))
+        self.models.select.assert_not_awaited()
+
+    async def test_reader_and_review_share_visible_button_labels_without_ids_or_fields(self):
+        self.front(2)
+        self.send(
+            "controls",
+            seq=2,
+            window="window-" + A,
+            items=[
+                dict(id=B, role="AXButton", label="Library"),
+                dict(id=C, role="AXEmptyField", label="Recipient"),
+                dict(id=A, role="AXButton", label="Close", window_action="close"),
+            ],
+        )
+        self.models.ask.return_value.update(routing="read", window="w0")
+        self.models.reason.return_value = Plan(alternatives=[{"op": "done"}], say="Library")
+        self.send("say", text="Read the button name")
+        await self.drain()
+        evidence = self.models.reason.await_args.args[0]
+        self.assertEqual(evidence["visible_button_labels"], ["Library"])
+        self.assertNotIn("Recipient", str(evidence))
+        self.assertNotIn(B, str(evidence))
+        self.assertEqual(self.models.select.await_args.args[1], evidence)
+        self.assertFalse(self.emitted("action") or self.emitted("question"))
+
+    async def test_screen_answer_has_no_authority_to_act(self):
+        self.front(2)
+        self.models.ask.return_value.update(routing="read", window="w0")
+        self.models.reason.return_value = plan("press", id=A)
+        self.send("say", text="What title is visible?")
+        await self.drain()
+        self.assertFalse(self.emitted("action") or self.emitted("question") or self.emitted("error"))
+        self.assertTrue(self.emitted("reply"))
+        self.models.select.assert_not_awaited()
 
     async def test_cancelled_speech_never_changes_window(self):
         self.models.ask.return_value.update(intent="cancel", visibility="present")

@@ -22,7 +22,7 @@ from doppio.domain.events import WindowEntry
 from doppio.providers.choices import Abstained, Choices
 from doppio.providers.desktop import DesktopModels
 from doppio.providers.http import check_model_response
-from doppio.providers.responses import Responses
+from doppio.providers.responses import Responses, plan_schema
 from tests.test_backend import config, plan
 
 
@@ -35,6 +35,22 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             "pick": question("Which?", {"a0": "Visible button", "none": "No target"}),
             "check_a0": question("Safe?", {"allow": "Safe", "deny": "Unsafe"}),
         }
+
+    def test_openrouter_default_and_action_schema_are_scoped_to_this_turn(self):
+        reasoner = config().reasoning
+        self.assertTrue(reasoner.openrouter)
+        self.assertEqual(reasoner.model, "deepseek/deepseek-v4.1-flash-1214")
+        self.assertEqual(reasoner.key_env, "OPENROUTER_API_KEY")
+        self.assertEqual(reasoner.effort, "none")
+        schema = plan_schema(("press", "done"))
+        self.assertEqual(set(schema["$defs"]), {"Press", "Finish"})
+        self.assertEqual(schema["$defs"]["Finish"]["properties"]["op"]["enum"], ["done"])
+        refs = schema["properties"]["alternatives"]["items"]["anyOf"]
+        self.assertEqual({entry["$ref"] for entry in refs}, {"#/$defs/Press", "#/$defs/Finish"})
+        read_only = plan_schema(("ask", "done"))
+        self.assertEqual(set(read_only["$defs"]), {"Finish"})
+        self.assertEqual(read_only["$defs"]["Finish"]["properties"]["op"]["enum"], ["ask", "done"])
+        self.assertEqual(schema["$defs"]["Finish"]["properties"]["op"]["enum"], ["done"])
 
     async def test_interruption_abstention_requires_valid_review(self):
         menu = {

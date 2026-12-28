@@ -24,6 +24,7 @@ DECISION_SIGNALS = {
         for role in ("decision", "reasoning")
         for stage in ("started", "cancelled", "submitted", "failed", "abstained")
     ),
+    "window_operation",
     "prediction_discarded",
     "prediction_claimed",
     "prediction_started",
@@ -295,6 +296,8 @@ NAMES = frozenset(
         "intent_stop",
         "intent_content",
         "intent_command",
+        "intent_read",
+        "intent_chat",
         "intent_guide",
         "intent_launch",
         "intent_navigate",

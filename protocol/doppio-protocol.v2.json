@@ -607,6 +607,23 @@
           ],
           "default": null,
           "title": "Tab Origin"
+        },
+        "window_action": {
+          "anyOf": [
+            {
+              "enum": [
+                "close",
+                "minimize",
+                "zoom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Action"
         }
       },
       "required": [
@@ -827,7 +844,7 @@
       "additionalProperties": false,
       "properties": {
         "key": {
-          "pattern": "^([a-z0-9]|left|right|up|down|tab|enter|escape|space|backspace|delete|home|end|minus|plus|comma|period|slash|backslash)$",
+          "pattern": "^([a-z0-9]|left|right|up|down|tab|enter|escape|space|backspace|delete|home|end|pageup|pagedown|minus|plus|comma|period|slash|backslash)$",
           "title": "Key",
           "type": "string"
         },
@@ -1174,6 +1191,18 @@
         "message": {
           "title": "Message",
           "type": "string"
+        },
+        "progress_voice": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Progress Voice"
         },
         "turn": {
           "maximum": 9223372036854775807,
@@ -1953,6 +1982,18 @@
           "const": "reply",
           "title": "Event",
           "type": "string"
+        },
+        "read_window": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Read Window"
         },
         "spoken": {
           "title": "Spoken",
@@ -2749,6 +2790,19 @@
           "minLength": 1,
           "title": "Name",
           "type": "string"
+        },
+        "reference": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference"
         }
       },
       "required": [

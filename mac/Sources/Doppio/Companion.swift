@@ -11,7 +11,11 @@ import SwiftUI
   private var request: (epoch: Int, turn: Int, text: String)?
   @Published var draft = "" {
     didSet {
-      if draft != oldValue && waitingForStart { startupInput = nil }
+      if draft != oldValue {
+        if waitingForStart { startupInput = nil }
+        refreshDraft?.cancel()
+        refreshDraft = nil
+      }
       if draft.isEmpty {
         draftingFor = nil
       } else if oldValue.isEmpty {
@@ -39,6 +43,8 @@ import SwiftUI
   private var takeoverSerial = 0
   private var awaitingTakeover: Int?
   private var committedAt: TimeInterval?
+  private let feedback = TurnFeedback()
+  private var submittedAt: TimeInterval?
   private var reviewAt: TimeInterval?
   private var draftingFor: UUID?
   @Published private var answeringByVoice: String?
@@ -115,7 +121,13 @@ import SwiftUI
   private var frameReady = false
   private var annotationWindow: String?
   private var displayedCaptions: [Message] = []
-  private var queuedDraft: String?
+  private var refreshDraft: Task<Void, Never>?
+  private var queuedDraft: String? {
+    didSet {
+      refreshDraft?.cancel()
+      refreshDraft = nil
+    }
+  }
 
   init(
     defaults: UserDefaults = .standard,
@@ -186,8 +198,10 @@ import SwiftUI
       if let start = self.approvedAt { self.timing("approved_ms", since: start) }
       self.approvedAt = nil
       self.bridge.send(receipt.message(epoch: self.epoch))
-      if receipt.result != "ok" && receipt.refusal == nil { self.status = receipt.result }
-      if receipt.info.contains("delivery unknown") { self.reply = receipt.info }
+      if receipt.result == "ok" {
+        self.feedback.cancel()
+        if receipt.info != "Exact selection verified." { self.gate.readback = nil }
+      }
     }
     gate.fail = { [weak self] why in self?.pause(why) }
     capture.lost = { [weak self] why in self?.pause(why) }
@@ -208,7 +222,7 @@ import SwiftUI
       self.display(self.displayedCaptions, target.cocoa)
       self.scope = ""
       self.frameReady = false
-      self.queuedDraft = nil
+      if self.queuedDraft != nil { self.queuedDraft = nil }
       self.bridge.send(ClientMessage.viewChanged(epoch: self.epoch))
     }
     capture.publish = { [weak self] snap, data in
@@ -432,6 +446,7 @@ import SwiftUI
   /// Only the acknowledgement for this barrier may re-enable a later task.
   func takeControl() {
     guard active, awaitingTakeover == nil else { return }
+    feedback.cancel()
     cancelTargeting()
     clearWindowMarks()
     gate.revoke()
@@ -483,6 +498,7 @@ import SwiftUI
       }
     }
     mic = microphone
+    if voice { TurnFeedback.prepare() }
     if mic && !audio.hasMicrophone {
       mic = false
       status = "No microphone available. Connect one or use the keyboard."
@@ -633,16 +649,38 @@ import SwiftUI
       status = "Waiting for first frame…"
       return
     }
-    if share {
-      guard capture.canSubmit() else {
-        status = "Window changed. Send again when the new view is ready."
-        return
+    if share && !capture.canSubmit() {
+      guard let original = capture.current?.surface, refreshDraft == nil else { return }
+      let reference = WindowDirectory.reference(original)
+      let start = uptime
+      refreshDraft = Task { [weak self] in
+        while let self, self.active, !Task.isCancelled {
+          if self.capture.ready, let fresh = self.capture.current?.surface, self.capture.canSubmit()
+          {
+            guard reference == WindowDirectory.reference(fresh) else { break }
+            self.refreshDraft = nil
+            self.submittedAt = start
+            self.submit()
+            return
+          }
+          if self.uptime - start >= 0.8 { break }
+          do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+        }
+        guard let self, self.active, !Task.isCancelled else { return }
+        self.refreshDraft = nil
+        self.reply =
+          Confirmation.chinese(self.draft)
+          ? "原窗口已切换，我保留了指令，没有在其他窗口操作。"
+          : "The original window changed. I kept the draft and left other windows untouched."
       }
+      return
     }
     gate.revoke(keepLease: true)
     audio.silence()
     hold = true
     chinese = Confirmation.chinese(draft)
+    feedback.cancel()
+    submittedAt = submittedAt ?? uptime
     request = (epoch, turn + 1, draft)
     bridge.send(ClientMessage.say(epoch: epoch, text: draft))
     draft = ""
@@ -675,6 +713,7 @@ import SwiftUI
   }
 
   func cancelTask() {
+    feedback.cancel()
     if automaticStartPending {
       pause()
       return
@@ -699,6 +738,7 @@ import SwiftUI
   }
 
   func presentConfirmation(_ proposal: Review?) {
+    if proposal != nil { feedback.cancel() }
     if let proposal, review?.token == proposal.token { return }
     if let review {
       audio.silence()
@@ -788,6 +828,8 @@ import SwiftUI
   }
 
   func pause(_ message: String = "Paused", stop: Bool = false) {
+    feedback.cancel()
+    submittedAt = nil
     // Revoke locally first. No IPC or model acknowledgement on this path.
     automaticStartPending = false
     startupInput = nil
@@ -966,7 +1008,11 @@ import SwiftUI
         awaitingTakeover = nil
       }
       turn = version
-      if request?.turn != turn { request = nil }
+      feedback.cancel()
+      if request?.turn != turn {
+        request = nil
+        submittedAt = nil
+      }
       cancelTargeting()
       approvedAt = nil
       committedAt = nil
@@ -990,6 +1036,7 @@ import SwiftUI
     guard version == turn, !hold, awaitingTakeover == nil else { return }
     switch event {
     case .release:
+      feedback.cancel()
       cancelTargeting()
       gate.revoke()
       performing = false
@@ -1003,17 +1050,34 @@ import SwiftUI
     case .status:
       status = msg["message"] as? String ?? ""
       busy = true
+      if let spoken = msg["progress_voice"] as? Bool, request?.turn == turn {
+        // Leave room for speech boundary detection and final transcription.
+        let elapsed =
+          uptime - (submittedAt ?? committedAt ?? uptime) + (submittedAt == nil ? 0.5 : 0)
+        submittedAt = nil
+        feedback.arm(chinese: chinese, spoken: voice && spoken, elapsed: elapsed) {
+          [weak self] notice, samples in
+          guard let self, self.active, self.turn == version, self.review == nil,
+            !self.hold, self.awaitingTakeover == nil
+          else { return }
+          if self.reply.isEmpty { self.status = notice }
+          if self.voice { for block in samples { self.play(block) } }
+        }
+      } else if status == "Listening…" {
+        feedback.cancel()
+      }
     case .confirmationOnset:
       guard mic && listening, let review, review.id == msg["id"] as? String else { return }
       answeringByVoice = review.id
       audio.silence()
     case .idle:
+      if !feedback.awaitingVoice { feedback.cancel() }
       cancelTargeting()
       request = nil
       answeringByVoice = nil
       busy = false
       performing = false
-      if status == "Thinking…" || status == "Listening…" {
+      if status == "Thinking…" || status == "Listening…" || TurnFeedback.isNotice(status) {
         status = listening ? "Listening" : "Ready"
       }
     case .partial:
@@ -1034,11 +1098,20 @@ import SwiftUI
         return
       }
       _ = answer(text, id: id, spoken: true)
-    case .reply: reply = msg["text"] as? String ?? ""
+    case .reply:
+      feedback.reply(spoken: voice && msg["spoken"] as? Bool == true)
+      reply = msg["text"] as? String ?? ""
+      gate.readback = nil
+      if let window = msg["read_window"] as? String, let frame = capture.current,
+        frame.foreground, frame.surface.identity == window, reply.unicodeScalars.count <= 120
+      {
+        gate.readback = ExactText.Readback(window: window, text: reply, expires: uptime + 60)
+      }
     case .question:
       compact = false
       status = "Waiting for your answer"
     case .error:
+      feedback.cancel()
       compact = false
       performing = false
       status = msg["message"] as? String ?? "Error"
@@ -1050,9 +1123,12 @@ import SwiftUI
     case .pcm:
       guard msg["confirmation"] as? String == review?.id, answeringByVoice == nil else { return }
       if voice, let raw = msg["pcm"] as? String, let data = Data(base64Encoded: raw) {
+        feedback.cancel()
         play(data)
       }
-    case .overlay: presentOverlay(msg)
+    case .overlay:
+      if !(msg["marks"] as? [Message] ?? []).isEmpty { feedback.cancel() }
+      presentOverlay(msg)
     case .targetWindow: targetWindow(msg)
     case .action:
       compact = false

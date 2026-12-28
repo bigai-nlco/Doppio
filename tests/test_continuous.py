@@ -334,8 +334,8 @@ class ContinuousSession(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.output("action"))
         self.assertFalse(self.session.pending)
 
-    async def unverified_click(self, followup):
-        self.models.reason.side_effect = [plan("click", x=0.1, y=0.2), followup]
+    async def test_missing_reaction_returns_status_without_question_or_replay(self):
+        self.models.reason.side_effect = [plan("click", x=0.1, y=0.2)]
         self.session.desktop.settle = AsyncMock(side_effect=UnverifiedReaction())
         self.send("say", text="Open a new document")
         await self.settle()
@@ -343,25 +343,12 @@ class ContinuousSession(unittest.IsolatedAsyncioTestCase):
         self.send("receipt", id=action["id"], result="ok", posted_at_ns=12)
         await self.settle()
         self.assertEqual(len(self.output("action")), 1)
-        state, pixels = self.models.reason.await_args.args
-        self.assertEqual(state["available_ops"], ["ask"])
-        self.assertEqual(state["verification"], "unconfirmed_input")
-        self.assertEqual(state["attempted_step"], "click")
-        self.assertFalse(pixels)
-        self.assertNotIn("controls", state)
+        self.assertEqual(self.models.reason.await_count, 1)
         self.assertTrue(self.session.state.spans[-1]["unconfirmed_operation"])
-
-    async def test_missing_reaction_asks_once_without_replaying(self):
-        question = Plan.model_validate({"alternatives": [{"op": "ask"}], "say": "Did the editor open?"})
-        await self.unverified_click(question)
-        self.assertEqual(len(self.output("question")), 1)
-        self.assertEqual(self.session.state.clarification["question"], question.say)
-        self.assertFalse(self.output("error"))
-
-    async def test_missing_reaction_cannot_grant_a_second_click(self):
-        await self.unverified_click(plan("click", x=0.1, y=0.2))
-        self.assertFalse(self.output("question"))
-        self.assertTrue(self.output("error"))
+        self.assertIsNone(self.session.state.clarification)
+        self.assertFalse(self.output("question") or self.output("error"))
+        (notice,) = self.output("reply")
+        self.assertIn("without repeating", notice["text"])
 
     async def test_type_does_not_resume_after_takeover_during_caret_wait(self):
         self.changing_editor()
@@ -385,7 +372,8 @@ class ContinuousSession(unittest.IsolatedAsyncioTestCase):
             self.changing_editor()
             await self.settle()
         self.assertFalse(self.output("action"))
-        self.assertIn("No text was dispatched", self.output("error")[-1]["message"])
+        self.assertTrue(self.output("reply"))
+        self.assertFalse(self.output("question") or self.output("error"))
 
     async def test_leaving_and_returning_before_the_typing_wait_resumes_revokes_the_edit(self):
         self.changing_editor()
@@ -397,18 +385,18 @@ class ContinuousSession(unittest.IsolatedAsyncioTestCase):
         self.assertIn("target changed", self.output("error")[-1]["message"])
 
     async def test_receipt_errors_are_specific_and_do_not_reflect_private_strings(self):
-        for result, detail in [
-            ("View changed before dispatch", "view changed"),
-            ("Typing interrupted", "partial text"),
-            ("private value", "Inspect before retrying"),
-        ]:
+        for result in ["View changed before dispatch", "Typing interrupted", "private value"]:
             self.send("say", text="Next field")
             await self.settle()
             self.send("receipt", id=self.output("action")[-1]["id"], result=result)
             await self.settle()
-            message = self.output("error")[-1]["message"]
-            self.assertIn(detail, message)
-            self.assertNotIn("private value", message)
+            if result == "private value":
+                message = self.output("error")[-1]["message"]
+                self.assertIn("Inspect before retrying", message)
+                self.assertNotIn("private value", message)
+            else:
+                self.assertTrue(self.output("reply"))
+                self.assertFalse(self.output("question") or self.output("error"))
         self.assertFalse(self.session.history)
         self.assertEqual(len(self.output("action")), 3)
 

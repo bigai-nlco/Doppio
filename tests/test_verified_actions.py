@@ -199,22 +199,14 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.desktop.metric.assert_any_call("goal_done", 1)
         self.work.ui.reply.assert_not_called()
 
-    async def test_clarification_distinguishes_edit_goal_and_target_without_retry(self):
-        question = Finish(op="ask")
-        self.models.reason.return_value = Plan(alternatives=[question], say="Can you clarify?")
-        self.models.select.side_effect = None
-        self.models.select.return_value = question
-        for problem, reason in [
-            (UnclearTextEdit, "unclear_text_edit"),
-            (UnclearGoal, "unclear_goal"),
-            (MissingTarget, "missing_target"),
-        ]:
-            with self.subTest(reason=reason), patch("doppio.core.agent._execute", side_effect=problem):
+    async def test_review_uncertainty_never_delegates_verification_to_the_user(self):
+        for problem in (UnclearTextEdit, UnclearGoal, MissingTarget):
+            with self.subTest(problem=problem), patch("doppio.core.agent._execute", side_effect=problem):
+                self.work.ui.reply.reset_mock()
                 await execute(self.work, "Update the note", "typed", "command")
-                state, image = self.models.reason.await_args.args
-                self.assertEqual(state["verification"], reason)
-                self.assertEqual(state["available_ops"], ["ask"])
-                self.assertEqual(image, "")
+                self.work.ui.reply.assert_called_once()
+                self.assertIsNone(self.work.state.clarification)
+        self.models.reason.assert_not_awaited()
         self.desktop.dispatch.assert_not_awaited()
 
     async def test_2048_direct_result_continues_past_terminal_hint_and_verifies_board(self):

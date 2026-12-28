@@ -94,6 +94,7 @@ class Signal(Envelope):
 class Notice(Envelope):
     event: Literal["status", "pause", "mic_error", "error"]
     message: str
+    progress_voice: bool | None = None
 
 
 class Text(Envelope):
@@ -103,6 +104,7 @@ class Text(Envelope):
 
 class Reply(Envelope):
     event: Literal["reply"]
+    read_window: str | None = None
     text: str
     spoken: bool
 

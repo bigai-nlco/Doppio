@@ -12,6 +12,7 @@ struct Control {
   var dialog: CFHashCode? = nil
   var enabled: Bool? = nil
   var panelField = false
+  var windowAction: String?
 
   /// AX messaging timeouts belong to the element reference. A short scan
   /// budget must not turn a posted action into an apparent read timeout.
@@ -27,6 +28,7 @@ struct Control {
     var data: Message = ["id": id, "role": role, "label": title]
     if dialog != nil && !panelField { data["modal"] = true }
     if let enabled { data["enabled"] = enabled }
+    if let windowAction { data["window_action"] = windowAction }
     return data
   }
 }
@@ -172,7 +174,7 @@ enum Accessibility {
     _ target: Surface, documentRoot: AXUIElement? = nil, discovery: Discovery = .all,
     fieldPoint: CGPoint? = nil
   ) -> AXScan {
-    guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else {
+    guard DesktopAccess.canControl(target.app), !IsSecureEventInputEnabled() else {
       return .incomplete(.unavailable)
     }
     let start = ProcessInfo.processInfo.systemUptime
@@ -217,12 +219,35 @@ enum Accessibility {
       target, root: root, reader: reader, seeds: seeds,
       discovery: discovery, pageURL: pageURL)
     guard result.failure == nil else { return result }
-    guard !Task.isCancelled, !IsSecureEventInputEnabled(), AXIsProcessTrusted(),
+    guard !Task.isCancelled, !IsSecureEventInputEnabled(), DesktopAccess.canControl(target.app),
       let current = try? reader.attributes(app, [kAXFocusedWindowAttribute])[
         kAXFocusedWindowAttribute],
       CFEqual(current, window)
     else { return .incomplete(.unavailable) }
     return ProcessInfo.processInfo.systemUptime < reader.deadline ? result : .incomplete(.deadline)
+  }
+
+  static func ownsWindowButton(_ control: Control, on target: Surface, attribute key: String)
+    -> Bool
+  {
+    let app = AXUIElementCreateApplication(target.pid)
+    AXUIElementSetMessagingTimeout(app, 0.05)
+    guard let raw = attribute(app, kAXFocusedWindowAttribute),
+      CFGetTypeID(raw) == AXUIElementGetTypeID()
+    else { return false }
+    let window = raw as! AXUIElement
+    AXUIElementSetMessagingTimeout(window, 0.05)
+    guard let button = attribute(window, key) else { return false }
+    return CFEqual(button, control.element)
+  }
+
+  static func windowOperation(_ subrole: String?) -> String? {
+    switch subrole {
+    case kAXCloseButtonSubrole: return "close"
+    case kAXMinimizeButtonSubrole: return "minimize"
+    case kAXZoomButtonSubrole: return "zoom"
+    default: return nil
+    }
   }
 
   static func scanTree(
@@ -239,7 +264,7 @@ enum Accessibility {
     let roots = discovery == .all ? [root] : seeds
     let webDocument = target.app == Chrome.bundle && discovery == .all
     return reader.walk(roots, in: target, limit: webDocument ? 128 : 48, webDocument: webDocument) {
-      item, role, owner in
+      item, role, subrole, owner in
       let field = ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
       guard field || roles.contains(role) else {
         return discovery == .all && role != "AXStaticText" ? .descend : .skip
@@ -251,7 +276,14 @@ enum Accessibility {
       let names = labelKeys.compactMap { attrs[$0] as? String }
         .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
       let enabled = attrs[kAXEnabledAttribute] as? Bool
-      guard let title = names.first, title.count <= 320, enabled != false else { return .skip }
+      // A native title-bar button may have no localized title. Its subrole,
+      // never a document label, determines the capability bound into its ID.
+      let windowAction =
+        role == "AXButton" && !webDocument && owner == nil
+        ? windowOperation(subrole) : nil
+      guard let title = names.first ?? windowAction, title.count <= 320, enabled != false else {
+        return .skip
+      }
       let rect = try AXReader.bounds(attrs)
       let center = CGPoint(x: rect.midX, y: rect.midY)
       guard rect.size.width > 0, rect.size.height > 0, target.bounds.contains(center) else {
@@ -261,7 +293,8 @@ enum Accessibility {
       let scoped = field && discovery != .all && target.app == Chrome.bundle
       let container = scoped ? try reader.fieldPanel(item, root: root) : owner
       let id = controlID(
-        target, role: role, title: title, center: center, url: url, pageURL: pageURL,
+        target, role: windowAction.map { "window." + $0 } ?? role, title: title, center: center,
+        url: url, pageURL: pageURL,
         root: CFHash(root), element: CFHash(item),
         dialog: role == "AXButton" || field ? container : nil)
       guard seen.insert(id).inserted else { return .skip }
@@ -297,7 +330,8 @@ enum Accessibility {
       return .control(
         Control(
           id: id, role: kind, title: label, point: center, element: item,
-          dialog: container, enabled: enabled, panelField: scoped && container != nil))
+          dialog: container, enabled: enabled, panelField: scoped && container != nil,
+          windowAction: windowAction))
     }
   }
 

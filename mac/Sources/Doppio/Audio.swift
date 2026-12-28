@@ -152,16 +152,22 @@ enum AudioGraph: String {
 
 /// The tap's actual format can settle after a Bluetooth profile switch.
 /// Keep the converter on the serial tap callback and bind it to that format.
-final class MicrophoneConverter {
-  private let capture = AVAudioFormat(
-    commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!
+typealias MicrophoneConverter = PCMConverter
+
+final class PCMConverter {
+  private let capture: AVAudioFormat
+
+  init(rate: Double = 16000) {
+    capture = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false)!
+  }
   private var converter: AVAudioConverter?
 
   func samples(_ input: AVAudioPCMBuffer) -> (Data, Double)? {
     let format = input.format
     guard format.sampleRate > 0, format.channelCount > 0 else { return nil }
     if converter?.inputFormat != format { converter = AVAudioConverter(from: format, to: capture) }
-    let capacity = Double(input.frameLength) * 16000 / format.sampleRate + 64
+    let capacity = Double(input.frameLength) * capture.sampleRate / format.sampleRate + 64
     guard let converter, capacity <= 65536,
       let out = AVAudioPCMBuffer(pcmFormat: capture, frameCapacity: UInt32(capacity))
     else { return nil }

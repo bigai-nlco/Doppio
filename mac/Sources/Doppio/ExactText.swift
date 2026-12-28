@@ -156,13 +156,27 @@ struct ExactText {
     }
   }
 
-  static func literal(_ data: Message, request: String) throws -> String {
+  /// A referenced readback only authorizes naming a selection. It never
+  /// supplies instructions, formatting, or a replacement.
+  struct Readback {
+    let window: String
+    let text: String
+    let expires: TimeInterval
+
+    func resolve(window: String, now: TimeInterval) -> String? {
+      self.window == window && now < expires ? text : nil
+    }
+  }
+
+  static func literal(_ data: Message, request: String, readback: String? = nil) throws -> String {
     guard data.count == 3, data["op"] as? String == "select_text",
       data["then"] is NSNull || data["then"] is Message,
       let text = data["text"] as? String, (1...120).contains(text.unicodeScalars.count),
       text.trimmingCharacters(in: .whitespacesAndNewlines) == text,
       text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+      !request.isEmpty,
       request.range(of: text, options: .literal) != nil
+        || (data["then"] is NSNull && readback?.utf8.elementsEqual(text.utf8) == true)
     else { throw Failure("Text request unavailable") }
     return text
   }
@@ -216,17 +230,26 @@ struct ExactText {
   var styling = false
   var initialStyle: Bool?
 
-  static func bind(_ data: Message, request: String, on surface: Surface, image: Data?) async throws
+  static func canRetarget(_ data: Message, request: String, literal: String) -> Bool {
+    data["then"] is NSNull && request.range(of: literal, options: .literal) != nil
+  }
+
+  static func bind(
+    _ data: Message, request: String, on surface: Surface, image: Data?, readback: String? = nil
+  ) async throws
     -> Self
   {
-    let literal = try literal(data, request: request)
+    let literal = try literal(data, request: request, readback: readback)
     let intended = try (data["then"] as? Message).map(Style.init)
     let editor = try await FocusedEditor.bind(surface)
     guard let selection = editor.selection else { throw Failure("Text selection unavailable") }
     let range: NSRange
-    if selection.length > 0 {
-      // A user-selected occurrence can disambiguate repeated words. Never
-      // replace or extend a different selection, even if the literal is nearby.
+    // Preserve an exact current occurrence. Only a newly named, selection-only
+    // request may move away from an existing selection. A style must stay bound.
+    let newSelection = selection.length > 0 && canRetarget(data, request: request, literal: literal)
+    if selection.length > 0
+      && (!newSelection || editor.matchesSelection(selection, literal: literal))
+    {
       guard selection.length == literal.utf16.count else {
         throw Failure("Text selection unavailable")
       }
@@ -528,6 +551,13 @@ struct FocusedEditor: RangeEditor {
           as? NSAttributedString
       },
       value: { Accessibility.attribute(node, kAXValueAttribute) as? String })
+  }
+
+  func matchesSelection(_ range: NSRange, literal: String) -> Bool {
+    guard focused, range.length == literal.utf16.count, selection == range else { return false }
+    let total = count
+    return text(range, total: total, visible: visibleRange(total: total))?.utf8.elementsEqual(
+      literal.utf8) == true
   }
 
   func locate(_ literal: String, image: Data?) async throws -> NSRange {

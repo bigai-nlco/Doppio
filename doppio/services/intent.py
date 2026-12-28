@@ -10,11 +10,11 @@ from dataclasses import dataclass, field
 from ..core.candidates import OperationTable
 from ..core.intent import interpret
 from ..core.ports import Decisions, Desktop, Metric
-from ..core.scope import names_button
+from ..core.scope import QUOTED, names_button
 from ..core.shortcuts import DirectChoices
 from ..core.tracing import identifier, prediction, speculative, wait_for_commit
 from ..core.workflows.direct_edits import literals
-from ..core.workflows.windows import WindowRoute
+from ..core.workflows.windows import WindowRoute, supports_paging
 from ..domain.context import Conversation, Frame
 from ..domain.decisions import Rejected
 from .jobs import Jobs
@@ -55,6 +55,7 @@ class IntentCache:
         self.metric = metric
         self.delay = 0 if batch else 0.085
         self.route_applications = False
+        self.continuous_windows = False
         self.applications: frozenset[str] = frozenset()
         self._current: Candidate | None = None
         self.prepare_review: Callable[[str], Coroutine[None, None, AbstractContextManager]] | None = None
@@ -104,6 +105,27 @@ class IntentCache:
             route = WindowRoute.snapshot(
                 self.desktop.frame, self.desktop.windows, self.state.task_window
             )
+            if route:
+                route.recall(self.state.subject)
+                if last := self.state.unresolved_read:
+                    if route.entries == last[1] and time.monotonic() < last[2]:
+                        route.previous_read = last[0]
+                if (
+                    (self.route_applications or self.continuous_windows)
+                    and not self.state.clarification
+                    and not self.state.delegation
+                ):
+                    route.nominate(self.desktop.controls)
+                    route.web_navigation = supports_paging(self.desktop)
+                    if route.focused_document:
+                        if not self.state.clarification and not self.state.insertion:
+                            route.offer_literals(text)
+                        route.read_available = bool(
+                            self.state.screen_answer and self.state.screen_answer.resolve(route.frame)
+                        )
+                        move = self.state.viewport
+                        if move and move.current(route.frame):
+                            route.prior_move = move
             if self.route_applications and not self.state.delegation and not self.state.visible():
                 direct = DirectChoices.snapshot(
                     text,
@@ -115,6 +137,38 @@ class IntentCache:
                     editor=self.desktop.editor,
                     edits=self.state.insertion is None,
                 )
+                if (
+                    route
+                    and route.web_navigation
+                    and route.linked_content
+                    and direct
+                    and not (direct.table or direct.menu or direct.button or direct.editor_destination)
+                ):
+                    # Active web links have their own navigation route. A
+                    # separate application menu adds no evidence for this view.
+                    direct = None
+                if route and route.focused_document and direct:
+                    table = direct.table
+                    named = (
+                        direct.button
+                        or direct.editor_destination
+                        or direct.menu
+                        or table
+                        and (
+                            table.fields
+                            or table.scope
+                            or table.tab_origin
+                            or table.passages
+                            and (QUOTED.search(text) or table.coordinated)
+                        )
+                    )
+                    if named:
+                        # One eligible named edit already has its own choice set.
+                        route.focused_document = False
+                    else:
+                        # An unquoted token is not evidence that this is an
+                        # edit. Do not also vote on unbound Tab or launch menus.
+                        direct = None
                 if self.state.clarification and direct:
                     # Only optimize a complete new edit with its own live review.
                     if not direct.table or not direct.table.passages:
@@ -147,7 +201,8 @@ class IntentCache:
                 self.state,
                 text,
                 source,
-                continuous=self.route_applications,
+                continuous=self.route_applications
+                or bool(route and self.continuous_windows and not self.applications),
                 windows=route,
                 direct=direct,
                 non_editing_page=(
@@ -220,6 +275,10 @@ class IntentCache:
         return (
             state.memory,
             state.task_window,
+            state.subject,
+            state.unresolved_read,
+            state.viewport,
+            state.screen_answer,
             state.delegation,
             state.play_until,
             state.visible(),

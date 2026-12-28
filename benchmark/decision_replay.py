@@ -166,7 +166,7 @@ class FixedDecisions:
             table_style="underline_on",
             table_extent="one",
             matches="yes",
-            clarify="yes",
+            blocked="yes",
             safe="allow",
             pick="a0",
             goal=goal,
@@ -330,6 +330,8 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
         async with asyncio.timeout(20):
             while True:
                 event = await queue.get()
+                if event["event"] == "reply":
+                    counts["reply"] += 1
                 if event["event"] in {"error", "question"}:
                     question = event["event"] == "question"
                     failed = not question
@@ -383,8 +385,8 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
             opening.cancel()
         elapsed = round((time.monotonic() - start) * 1000, 2)
         await session.close()
-    clarify = scenario in {"resized", "reencoded", "repaint"}
-    comparisons = int(not clarify and case not in {"range", "gesture"})
+    blocked = scenario in {"resized", "reencoded", "repaint"}
+    comparisons = int(not blocked and case not in {"range", "gesture"})
     if transition == "superseded":
         comparisons += 1
     if scenario in {"wizard", "repaint"} and not dialog.modal:
@@ -397,10 +399,12 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
         and actions == expected
         and correct
         and not counts["job_error"]
-        and question == clarify
-        and counts["gesture_done" if case == "gesture" else "goal_done"] == int(not clarify)
+        and not question
+        and counts["reply"] == int(blocked)
+        and counts["gesture_done" if case == "gesture" else "goal_done"] == int(not blocked)
         and counts["goal_compare"] == comparisons
-        and (fixed.counts["clarify"] == 1 if clarify else counts["work_done"] == 1)
+        and fixed.counts["clarify"] == 0
+        and counts["work_done"] == 1
     )
     if transition == "uncertain":
         passed = bool(
@@ -408,7 +412,10 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
             and not actions
             and not dialog.changes
             and not counts["goal_done"]
-            and counts["job_error"] == 1
+            and not counts["job_error"]
+            and counts["reply"] == 1
+            and not question
+            and counts["work_done"] == 1
         )
     return dict(
         case=case,

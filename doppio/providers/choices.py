@@ -19,6 +19,7 @@ def routing_options(criteria) -> bool:
     return set(criteria) in (
         {"launch", "navigate", "general"},
         {"launch", "navigate", "general", "guide"},
+        {"launch", "navigate", "general", "guide", "chat", "read"},
     )
 
 

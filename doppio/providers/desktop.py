@@ -76,6 +76,7 @@ def _foreground_choice(state: dict, questions: dict) -> dict:
     front = state.get("front_choice")
     if (
         not front
+        or "document" in questions
         or (front in state.get("unique_choices", ()) and not state.get("foreground_form"))
         or state.get("pending_question")
         or not any(
@@ -281,6 +282,59 @@ class DesktopModels(Models):
                 self.metric("foreground_resolved", 1)
             else:
                 self.metric("foreground_deferred", 1)
+        if accepted.get("routing") in {"next_page", "previous_page", "pageup", "pagedown"}:
+            if accepted.get("window") == state.get("front_choice"):
+                accepted["visibility"] = "inspect"
+            questions = {
+                k: q
+                for k, q in questions.items()
+                if k in {"intent", "window", "routing", "reference", "visibility", "distinction"}
+            }
+        if "document" in questions:
+            # A focused document has a finite menu. Never spend a second
+            # decision on unrelated field, game, launch, or distance choices.
+            direction = accepted.get("document")
+            route = accepted.get("routing")
+            if route and route != "general":
+                questions = {k: q for k, q in questions.items() if k not in {"lines", "document"}}
+            elif direction:
+                if direction not in {"scroll_up", "scroll_down"}:
+                    questions = {k: q for k, q in questions.items() if k != "lines"}
+                if direction != "plan" and accepted.get("window") == state.get("front_choice"):
+                    accepted["visibility"] = "inspect"
+                    accepted.setdefault("routing", "general")
+        if "window_action" in questions:
+            if accepted.get("routing") == "window":
+                # A system button is offered only for this exact foreground
+                # window. A different target always needs fresh planning.
+                if accepted.get("window") == state.get("front_choice"):
+                    accepted["visibility"] = "inspect"
+                questions = {
+                    k: q
+                    for k, q in questions.items()
+                    if k
+                    in {
+                        "intent",
+                        "window",
+                        "visibility",
+                        "routing",
+                        "reference",
+                        "distinction",
+                        "window_action",
+                    }
+                }
+            elif "routing" in accepted:
+                questions = {k: q for k, q in questions.items() if k != "window_action"}
+        # A read-only answer has no launch, gesture or editing scope. No need to
+        # resolve optional action heads, or select a window for ordinary chat.
+        if accepted.get("routing") in {"read", "chat"} and "routing" in questions:
+            allowed = {"intent", "routing"}
+            if accepted["routing"] == "read":
+                allowed.update({"window", "visibility", "distinction", "reference"})
+                accepted["visibility"] = "inspect"
+            elif "window" in questions:
+                accepted.update(window="none", visibility="inspect")
+            questions = {k: q for k, q in questions.items() if k in allowed}
         # These terminal choices leave no route or target to resolve. A
         # direction still goes through the dedicated live board check.
         intent = accepted.get("intent")
