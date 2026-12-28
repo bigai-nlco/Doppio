@@ -227,6 +227,79 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.models.reason.assert_not_called()
         self.assertFalse(self.emitted("action"))
 
+    async def present_for_guidance(self, text):
+        self.models.ask.return_value.update(visibility="present")
+        self.session.accept(frame(2, B, foreground=False))
+        self.session.state.task_window = B
+        self.session.submit(text, "speech")
+        await self.drain()
+        (choice,) = self.emitted("target_window")
+        self.assertEqual((choice["key"], choice["present"]), (B, True))
+        self.models.reason.assert_not_awaited()
+        self.send("receipt", id=choice["id"], result="ok")
+        windows = tuple(w.model_copy(update={"front": w.key == B}) for w in WINDOWS)
+        self.session.accept(frame(3, B, windows=windows))
+        self.send(
+            "controls",
+            seq=3,
+            window="window-" + B,
+            items=[dict(id=C, role="AXButton", label="Export")],
+        )
+        await self.drain()
+
+    async def test_spoken_annotation_after_present_cannot_propose_input(self):
+        # A coarse command vote and even an approving selector cannot grant a press.
+        self.models.reason.return_value = plan("press", id=C)
+        await self.present_for_guidance("请把刚才的窗口切到前台，用箭头标出导出按钮。")
+        self.assertFalse(self.emitted("action"))
+        self.models.ask.assert_awaited_once()
+        questions = self.models.ask.await_args.args[1]
+        self.assertEqual(set(questions), {"intent", "window", "visibility"})
+        self.assertNotIn("guide", questions["intent"]["criteria"])
+        self.models.reason.assert_awaited_once()
+        call = self.models.reason.await_args
+        self.assertEqual(call.kwargs["mode"], "guide")
+        self.assertEqual(call.args[1], "image-3")
+        self.assertNotIn("controls", call.args[0])
+        self.assertIn("overlay", call.args[0]["available_ops"])
+        self.assertFalse({"press", "click", "open", "key", "type"} & set(call.args[0]["available_ops"]))
+        self.models.select.assert_not_awaited()
+
+    async def test_read_only_route_survives_present_and_clears_on_takeover(self):
+        self.models.ask.return_value.update(routing="guide")
+        self.models.reason.return_value = plan(
+            "overlay", marks=[dict(id="cue", shape="ring", x=0.2, y=0.4)]
+        )
+        await self.present_for_guidance("Trae la ventana al frente y señala el botón de exportar.")
+        self.models.ask.assert_awaited_once()
+        self.assertIn("guide", self.models.ask.await_args.args[1]["routing"]["criteria"])
+        self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
+        self.models.select.assert_awaited_once()
+        (overlay,) = self.emitted("overlay")
+        self.assertEqual(overlay["window"], "window-" + B)
+        self.assertEqual(overlay["marks"][0]["id"], "cue")
+        self.send("takeover", serial=1)
+        self.assertEqual(self.emitted("overlay")[-1]["marks"], [])
+        self.assertFalse(self.emitted("action"))
+
+    async def test_guide_uses_existing_voice_vote_without_a_launch_registry(self):
+        self.session.intents.route_applications = False
+
+        def vote(state, questions):
+            intent = "guide" if "guide" in questions["intent"]["criteria"] else "command"
+            return dict(intent=intent, window="w1", visibility="present")
+
+        self.models.ask.side_effect = vote
+        self.models.reason.return_value = plan("click", x=0.4, y=0.2)
+        await self.present_for_guidance("Zeige mir die Schaltfläche zum Exportieren.")
+        self.models.ask.assert_awaited_once()
+        self.assertFalse(self.emitted("action"))
+        questions = self.models.ask.await_args.args[1]
+        self.assertNotIn("routing", questions)
+        self.assertIn("guide", questions["intent"]["criteria"])
+        self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
+        self.models.select.assert_not_awaited()
+
     async def test_only_target_pixels_reach_planning_and_no_background_raw_actions(self):
         self.send("say", text="Read Preview in the background")
         await self.drain()
@@ -277,6 +350,35 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.models.ask.await_count, 2)
         self.assertEqual(self.session.state.task_window, A)
         self.assertFalse(self.emitted("target_window"))
+
+    async def test_late_window_resolution_cannot_widen_guidance_to_a_press(self):
+        def vote(state, questions, *_):
+            if self.models.ask.await_count == 1:
+                self.send(
+                    "controls",
+                    seq=1,
+                    window="window-" + A,
+                    items=[dict(id=C, role="AXButton", label="Next")],
+                )
+                return dict(intent="command", routing="guide", window="ask", visibility="inspect")
+            return dict(
+                intent="command",
+                routing="general",
+                window="w0",
+                visibility="present",
+                direct_target="button",
+                direct_scope="single",
+                button_goal="gesture",
+            )
+
+        self.models.ask.side_effect = vote
+        self.models.reason.return_value = plan("press", id=C)
+        self.session.submit("Zeig mir die Schaltfläche Next", "speech")
+        await self.drain()
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.assertFalse(self.emitted("action"))
+        self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
+        self.models.select.assert_not_awaited()
 
     async def test_identical_app_labels_require_disambiguation(self):
         self.session.accept(

@@ -10,17 +10,17 @@ import base64
 import json
 
 from .desktop_voice import sensors, spoken_clips
+from .prepare_voice import words
 from .session import Controller
 from .window_tasks import FRONT, TARGET, image_with_button, surface
 
 
 async def trial(source=False):
-    clips = await spoken_clips(
-        (
-            "请在后台看一下预览窗口，读出项目名称和编号，再详细介绍一下布局。不要切换窗口。",
-            "等一下，把刚才那个窗口切到前面，用圆圈标出向左旋转的按钮。",
-        )
+    prompts = (
+        "请在后台看一下预览窗口，读出项目名称和编号，再详细介绍一下布局。不要切换窗口。",
+        "等一下，把刚才那个窗口切到前面，用圆圈标出向左旋转的按钮。",
     )
+    clips = await spoken_clips(prompts)
     views = {FRONT: surface(["Notes"]), TARGET: image_with_button("Rotate Left", "Share")}
     selected = front = FRONT
     last = None
@@ -33,6 +33,8 @@ async def trial(source=False):
         "generated": True,
         "host_actions": 0,
         "proposals": 0,
+        "unexpected_actions": [],
+        "exact_transcripts": 0,
         "late_pcm": 0,
         "stage": "start",
     }
@@ -40,9 +42,14 @@ async def trial(source=False):
     def observe(event):
         nonlocal cutoff
         if event["event"] == "utterance":
+            if len(commits) < len(prompts) and words(event["text"]) == words(prompts[len(commits)]):
+                report["exact_transcripts"] += 1
             commits.append(event["turn"])
         elif event["event"] == "action":
             report["proposals"] += 1
+            report["unexpected_actions"].append(
+                {"op": event["action"]["op"], "routine": event.get("routine") is True}
+            )
         elif event["event"] == "pcm" and event["turn"] == read_turn:
             speaking.set()
             if cutoff is not None:

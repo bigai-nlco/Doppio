@@ -45,6 +45,7 @@ class ContinuousPolicy(unittest.IsolatedAsyncioTestCase):
         ):
             for key, options, expected in (
                 ("routing", ["launch", "navigate", "general"], "general"),
+                ("routing", ["launch", "navigate", "general", "guide"], "general"),
                 ("scope_a0", ["routine", "confirm"], "confirm"),
                 ("inspect_results", ["inspect", "stop"], "stop"),
                 ("intent", ["command", "ignore"], None),

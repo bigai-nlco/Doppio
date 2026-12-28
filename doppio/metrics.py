@@ -295,6 +295,7 @@ NAMES = frozenset(
         "intent_stop",
         "intent_content",
         "intent_command",
+        "intent_guide",
         "intent_launch",
         "intent_navigate",
         "intent_clarify",

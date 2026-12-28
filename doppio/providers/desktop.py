@@ -9,7 +9,7 @@ import aiohttp
 from ..core.tracing import decision_group, speculative, wait_for_commit
 from ..domain.actions import Click, Plan
 from ..domain.decisions import Rejected, Uncertain, question
-from .choices import Abstained
+from .choices import Abstained, routing_options
 from .gateway import Models
 from .vision import TextDetail, target_detail
 
@@ -254,7 +254,7 @@ class DesktopModels(Models):
                 and accepted.get("direct_target") == "button"
                 and accepted.get("button_goal") == "outcome"
                 and accepted.get("direct_scope") == "outcome"
-                and set(questions["routing"]["criteria"]) == {"launch", "navigate", "general"}
+                and routing_options(questions["routing"]["criteria"])
             )
             accepted.pop("surface", None)
             if (
@@ -514,6 +514,7 @@ class DesktopModels(Models):
         }.get(nomination or accepted.get("direct_target"), set())
         if (
             accepted.get("direct_scope") == "other"
+            or accepted.get("routing") == "guide"
             or accepted.get("intent", "command") != "command"
             or accepted.get("table_extent") == "multiple"
             or (accepted.get("table_tool") == "none" and accepted.get("direct_target") == "tool")
@@ -568,7 +569,7 @@ class DesktopModels(Models):
         if (
             not conflict
             and pending.keys() == {"routing"}
-            and set(pending["routing"]["criteria"]) == {"launch", "navigate", "general"}
+            and routing_options(pending["routing"]["criteria"])
             and ("intent" in accepted or state.get("source") == "typed")
         ):
             # Routing is only an optimization. For an admitted command,

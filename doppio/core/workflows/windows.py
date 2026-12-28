@@ -121,8 +121,10 @@ class WindowRoute:
         return context
 
     async def bind(self, work: Work, intent: str) -> str:
-        if not self.choice or intent not in {"command", "launch", "navigate"}:
+        if not self.choice or intent not in {"command", "launch", "navigate", "guide"}:
             return intent
+        # Resolving or presenting a window cannot grant input to a guidance turn.
+        grounded = "guide" if intent == "guide" else "command"
         work.ui.check_current()
         current = work.desktop.frame
         by_name = {f"w{i}": e for i, e in enumerate(self.entries)}
@@ -144,7 +146,7 @@ class WindowRoute:
             ):
                 raise MissingTarget("The task window changed.")
             work.state.task_window = current.target
-            return "command"
+            return grounded
         if current.surface_seq > self.frame.seq:
             raise MissingTarget("The task window changed.")
         if self.choice == "none":
@@ -188,7 +190,7 @@ class WindowRoute:
             # A request about an existing app should reach the grounded planner,
             # not the separate, screen-independent launch shortcut.
             if not current.foreground or show:
-                return "command"
+                return grounded
         return intent
 
 

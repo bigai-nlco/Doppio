@@ -417,6 +417,43 @@ class BatchedIntent(unittest.IsolatedAsyncioTestCase):
         self.models.reason.assert_not_awaited()
         self.assertNotIn(BUTTON["id"], str(self.models.ask.await_args))
 
+    async def test_guide_route_overrules_a_conflicting_button_shortcut(self):
+        self.models.ask.return_value = dict(
+            intent="command",
+            routing="guide",
+            direct_target="button",
+            direct_scope="single",
+            button_goal="gesture",
+        )
+        self.models.reason.return_value = plan("click", x=0.5, y=0.5)
+        self.session.submit("Montre-moi le bouton Next", "speech")
+        self.assertFalse(await self.output())
+        self.models.ask.assert_awaited_once()
+        self.assertIn("direct_target", self.models.ask.await_args.args[1])
+        self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
+        self.models.select.assert_not_awaited()
+
+    async def test_annotation_excludes_shortcuts_without_revoking_the_next_command(self):
+        self.models.ask.return_value = dict(
+            routing="general", direct_target="button", direct_scope="single", button_goal="gesture"
+        )
+        self.models.reason.return_value = plan(
+            "overlay", marks=[dict(id="cue", shape="ring", x=0.3, y=0.4)]
+        )
+        self.send("say", text="Circle the Next button")
+        self.assertFalse(await self.output())
+        self.models.ask.assert_not_awaited()
+        self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
+        self.assertTrue(any(e["event"] == "overlay" for e in self.events))
+        self.send("takeover", serial=1)
+        self.send("frame", app="example", window="w", seq=2, image="new pixels")
+        self.send("controls", window="w", seq=2, items=[BUTTON])
+        self.send("say", text="Press Next")
+        (event,) = await self.output()
+        self.assertEqual(event["action"], {"op": "press", "id": BUTTON["id"]})
+        self.models.ask.assert_awaited_once()
+        self.models.reason.assert_awaited_once()
+
     async def test_spoken_preview_only_dispatches_once_after_matching_commit(self):
         self.models.ask.return_value = dict(
             intent="command",

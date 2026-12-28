@@ -18,6 +18,7 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 | `.venv/bin/python -m benchmark.decision_recovery` | Escalation to the reasoning service when confidence is insufficient |
 | `.venv/bin/python -m benchmark.parallel_intent` | Typed decision reuse on synthetic controls |
 | `.venv/bin/python -m benchmark.window_tasks --source` | Background inspection and foreground routing in an isolated session |
+| `.venv/bin/python -m benchmark.window_voice --source` | Interrupt a generated spoken read, present the same window and mark a control. Any desktop proposal fails the trial. The report records the operation type, routine flag and normalized transcript match count without recording speech or text |
 | `.venv/bin/python -m benchmark.voice_monitor var/metrics/desktop.jsonl` | Local summary of numeric telemetry |
 
 The [hardware guide](../docs/hardware.md) covers physical devices, explicit consent and interruption. Keep physical checks separate from CI and generated inputs. [Release checks](../docs/acceptance.md) describe the evidence required to claim an actual application result.

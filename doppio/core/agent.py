@@ -51,7 +51,7 @@ from ..domain.decisions import (
 )
 from .candidates import OperationTable, range_editor
 from .intent import control_candidate, edit_mark
-from .scope import asks_for_instructions, may_have_more_steps, names_button
+from .scope import asks_for_guidance, asks_for_instructions, may_have_more_steps, names_button
 from .shortcuts import DirectChoices
 from .workflows.captions import acknowledge_edit, apply_change
 from .workflows.context import Work
@@ -404,7 +404,11 @@ async def _execute(
         return
     if source != "proactive":
         work.state.spans.append({"source": source, "text": text, "turn": work.ui.turn})
-    if source in {"speech", "typed"} and intent != "content" and asks_for_instructions(text):
+    if (
+        source in {"speech", "typed"}
+        and intent != "content"
+        and (intent == "guide" or asks_for_guidance(text))
+    ):
         work.state.delegation = ""
         await plan_steps(work, text, source, guide=True)
         return
@@ -927,6 +931,10 @@ async def plan_steps(
                 work.ui.check_current()
                 if not frame.same_view(work.desktop.frame):
                     raise Rejected("The view changed before the corrected step was ready.") from None
+        # A guide turn cannot enter action selection, including a mixed plan
+        # containing a valid overlay alongside an unavailable desktop action.
+        if guide and any(option.op not in allowed for option in plan.alternatives):
+            raise Rejected("Operation unavailable for this view or mode")
         if needs_review_frame:
             # Planning can span several paints. Retain only a scoped verb or
             # literal, never a vote or a point, and review the current view once.

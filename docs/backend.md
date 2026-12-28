@@ -132,6 +132,10 @@ When no table was available for a single ordinary edit, [direct editing](../dopp
 
 The [scope checks](../doppio/core/scope.py) can restrict a clear how-to question to guidance. If visual inspection cannot locate a proposed pointer, Terra can offer a reviewed explanation or ask one question without displaying the mark. A safety refusal cannot trigger that recovery.
 
+For explicit pointing and annotation requests outside quoted text, local scope checks skip application and action shortcuts. Speech admission and window selection still apply. For other phrasing the existing routing vote can classify a spoken or typed request as `guide`. Without application routing, the speech intent vote offers the same choice.
+
+Presenting the chosen window obtains a fresh image and preserves the restriction. The planner receives guidance operations only. A plan containing any unavailable operation is rejected before selection, including a click offered alongside a valid overlay. The next committed request has its own scope.
+
 ### Verifying a named insertion
 
 The command panel can retain keyboard focus while another app owns the foreground window. For a process-directed edit, the Mac can accept its own panel as the temporary focus holder only when Chrome still identifies the same focused field and current document. A competing application or different field fails the check.
