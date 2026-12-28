@@ -736,16 +736,30 @@ class SessionController:
             # A cold scan finished during routing. Reconsider an unresolved
             # window once with the new evidence. Never redirect a bound turn.
             self.record("routing_refreshed", 1)
+            guidance = intent == "guide"
             with self.task_manager.resolving(work, request, origin):
                 intent, route, direct = await self.intents.resolve_turn(text, source)
             self.check_current()
             if not origin.same_surface(self.frame):
                 raise Rejected("Window changed while identifying the task.")
+            # The scan may resolve the window, never grant input for the same request.
+            if guidance and intent in {"command", "launch", "navigate"}:
+                intent, direct = "guide", None
         self.record("intent_ms", (time.monotonic() - started) * 1000)
         self.record(
             "intent_" + intent
             if intent
-            in {"ignore", "stop", "content", "command", "launch", "navigate", "clarify", "cancel"}
+            in {
+                "ignore",
+                "stop",
+                "content",
+                "command",
+                "guide",
+                "launch",
+                "navigate",
+                "clarify",
+                "cancel",
+            }
             else "intent_other",
             1,
         )

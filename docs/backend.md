@@ -177,7 +177,7 @@ A user span is admitted only after intent routing. Direct control selection requ
 
 ### Recovering before input
 
-[Window routing](../doppio/core/workflows/windows.py) asks about visibility in the existing intent request. `inspect` preserves focus, `prefer` tries a named button while covered and `present` allows showing the target for a gesture, edit or guidance. Only committed tasks with desktop control can present a window.
+[Window routing](../doppio/core/workflows/windows.py) asks about visibility in the existing intent request. When the last task window is still listed but covered, the model can use its opaque choice for an explicit request to bring it back. `inspect` preserves focus, `prefer` tries a named button while covered and `present` allows showing the target for a gesture, edit or guidance. Only committed tasks with desktop control can present a window.
 
 The desktop adapter accepts a new scan of the same unique, enabled, nonmodal control on the uninterrupted surface. An incomplete scan retires the earlier review even if the same control returns. The Mac independently rechecks the live element. For a visibility change the controller discards the old plan and control IDs. It waits for the new image and controls and recomputes available operations. A foreground switch additionally needs its matching receipt. One new review is allowed per unissued step within the earlier of the observation and goal deadlines. History, consumed effects and the goal deadline survive the change. The next comparison starts on the new surface.
 
@@ -202,6 +202,10 @@ A new item with a single supplied value may start from a registered parent servi
 When no table was available for a single ordinary edit, [direct editing](../doppio/core/workflows/direct_edits.py) offers Jev a bounded choice of visible field labels and verbatim excerpts from the committed request. The first vote has a 700 ms budget and requires at least 0.90 confidence or the configured threshold, whichever is higher. A separate review checks the field, exact words, scope and safety. An accepted insertion needs no generated reply. Ambiguity or a missed deadline returns the request to Terra for planning. An explicit safety refusal stops the edit.
 
 The [scope checks](../doppio/core/scope.py) can restrict a clear how-to question to guidance. If visual inspection cannot locate a proposed pointer, Terra can offer a reviewed explanation or ask one question without displaying the mark. A safety refusal cannot trigger that recovery.
+
+For explicit pointing and annotation requests outside quoted text, local scope checks skip application and action shortcuts. Speech admission and window selection still apply. For other phrasing the existing routing vote can classify a spoken or typed request as `guide`. Without application routing, the speech intent vote offers the same choice.
+
+Presenting the chosen window obtains a fresh image and preserves the restriction. The planner receives guidance operations only. A plan containing any unavailable operation is rejected before selection, including a click offered alongside a valid overlay. Queued annotation requests, revisions and answers to resumed questions retain the same guidance restriction. An independent request has its own scope.
 
 ### Verifying a named insertion
 

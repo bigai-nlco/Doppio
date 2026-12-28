@@ -160,6 +160,38 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((current["id"], current["status"]), (row["id"], "running"))
         self.assertEqual(self.models.reason.await_args.args[0]["resumed_task"]["goal"], original)
 
+    async def test_queued_annotation_cannot_dispatch_a_click(self):
+        self.send("say", text="/queue Circle the Export button")
+        await self.settle()
+        self.send("say", text="/next")
+        await self.settle()
+        self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
+        self.models.select.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+
+    async def test_annotation_revision_remains_read_only_with_control_enabled(self):
+        item = self.paused("Export the document")
+        self.models.ask.return_value = {"constraint_check": "within"}
+        self.send("say", text="/revise 用箭头标出导出按钮")
+        await self.settle()
+        self.assertTrue(item.guidance_only)
+        self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
+        self.models.select.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+
+    async def test_guide_vote_survives_answering_a_resumed_question(self):
+        item = self.paused("Find the export option")
+        self.session.state.ask(item.goal, "Which option?", None)
+        item.checkpoint(self.session.state)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual(item.status, "waiting")
+        await self.speak("Zeige mir die Schaltfläche", {"intent": "guide"})
+        self.assertTrue(item.guidance_only)
+        self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
+        self.models.select.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+
     async def test_first_manual_arrow_finishes_only_after_both_receipts(self):
         self.session.settings = replace(self.session.settings, continuous=True)
         self.models.ask.side_effect = [{"intent": "right"}, {"board": "ready"}]

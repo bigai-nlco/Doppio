@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ...core.scope import asks_for_instructions
+from ...core.scope import asks_for_guidance
 from ...domain.context import Conversation, Frame
 from ...domain.decisions import Rejected
 from ...domain.tasks import TASK_INTENTS, TERMINAL, Task, TaskBook, surface
@@ -32,6 +32,7 @@ class Resume:
     automatic: bool = False
     amended: str = ""
     answer: str = ""
+    guidance_only: bool = False
 
 
 def amend_task(
@@ -67,7 +68,7 @@ def amend_task(
     if explicit and intent == "revise_task":
         item.revision_pending = False
     # An amendment can outlive this control setting while waiting for handback.
-    item.guidance_only |= not control or asks_for_instructions(text)
+    item.guidance_only |= not control or asks_for_guidance(text)
     if grouped or item.handoff or not (explicit or ongoing):
         return f"Updated #{item.id}. Use /resume {item.id} when ready."
     return Resume(item, amended=text)
@@ -139,7 +140,7 @@ def admit(
         and (current.resumed or current.checklist or current.plan or current.needs_review)
     ):
         # A restored question cannot confer authority to take a desktop shortcut.
-        return Resume(current, answer=text)
+        return Resume(current, answer=text, guidance_only=intent == "guide")
     held = book.interrupted
     if held and held.handoff:
         if held.question:
@@ -147,6 +148,6 @@ def admit(
                 return f"#{held.id} needs review. Inspect the result before giving a new instruction."
             if intent == "clarify":
                 return f"You have control. Use /resume {held.id} to return to the question."
-            return Resume(held, answer=text)
+            return Resume(held, answer=text, guidance_only=intent == "guide")
         book.detach(state)
     return Start(intent, book.begin(text, frame))

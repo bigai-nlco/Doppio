@@ -14,6 +14,14 @@ from .http import JsonProvider, read_json
 from .vision import decision_image
 
 
+def routing_options(criteria) -> bool:
+    """Only the optional desktop routing hint may fall back to general planning."""
+    return set(criteria) in (
+        {"launch", "navigate", "general"},
+        {"launch", "navigate", "general", "guide"},
+    )
+
+
 @dataclass(slots=True, repr=False)
 class _ReviewImage:
     source: str
@@ -115,7 +123,7 @@ class Choices(JsonProvider[Decider]):
                     key in {"routing", "inspect_results"} or key.startswith("scope_a")
                 ):
                     continue
-                if key == "routing" and criteria == {"launch", "navigate", "general"}:
+                if key == "routing" and routing_options(criteria):
                     selected[key] = "general"
                 elif key == "inspect_results" and criteria == {"inspect", "stop"}:
                     selected[key] = "stop"
