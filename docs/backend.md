@@ -106,7 +106,7 @@ A user span is admitted only after intent routing. Direct control selection requ
 
 ### Recovering before input
 
-[Window routing](../doppio/core/workflows/windows.py) asks about visibility in the existing intent request. `inspect` preserves focus, `prefer` tries a named button while covered and `present` allows showing the target for a gesture, edit or guidance. Only committed tasks with desktop control can present a window.
+[Window routing](../doppio/core/workflows/windows.py) asks about visibility in the existing intent request. When the last task window is still listed but covered, the model can use its opaque choice for an explicit request to bring it back. `inspect` preserves focus, `prefer` tries a named button while covered and `present` allows showing the target for a gesture, edit or guidance. Only committed tasks with desktop control can present a window.
 
 The desktop adapter accepts a new scan of the same unique, enabled, nonmodal control on the uninterrupted surface. An incomplete scan retires the earlier review even if the same control returns. The Mac independently rechecks the live element. For a visibility change the controller discards the old plan and control IDs. It waits for the new image and controls and recomputes available operations. A foreground switch additionally needs its matching receipt. One new review is allowed per unissued step within the earlier of the observation and goal deadlines. History, consumed effects and the goal deadline survive the change. The next comparison starts on the new surface.
 

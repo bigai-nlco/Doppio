@@ -140,6 +140,20 @@ class WindowAdapter(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(C, str(route.routing_context()))
         self.assertNotIn("w0", route.routing_context()["unique_choices"])
 
+    def test_present_hint_requires_a_listed_background_task(self):
+        for previous, choice in ((None, None), (C, None), (A, "w0"), (B, "w1")):
+            with self.subTest(previous=previous):
+                route = WindowRoute.snapshot(self.desktop.frame, WINDOWS, previous)
+                questions = {}
+                route.include(questions)
+                self.assertEqual(route.routing_context().get("last_task_choice"), choice)
+                self.assertEqual(
+                    "present the previous task window" in questions["window"]["instructions"],
+                    previous == B,
+                )
+                self.assertFalse(route.choice)
+                self.assertFalse(route.visibility)
+
     def test_keys_and_roles_are_bounded(self):
         for value in ["../path", "A" * 16, None, "x", "a" * 17]:
             with self.assertRaises(ValidationError):
@@ -246,6 +260,19 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
             items=[dict(id=C, role="AXButton", label="Export")],
         )
         await self.drain()
+
+    async def test_background_history_does_not_override_an_explicit_foreground_target(self):
+        self.session.accept(frame(2, B, foreground=False))
+        self.session.state.task_window = B
+        self.models.ask.return_value.update(window="w0", visibility="present")
+        self.session.submit("Point to the toolbar in the front window.", "speech")
+        await self.drain()
+        self.models.ask.assert_awaited_once()
+        self.assertEqual(self.models.ask.await_args.args[0]["last_task_choice"], "w1")
+        (choice,) = self.emitted("target_window")
+        self.assertEqual((choice["key"], choice["present"]), (A, False))
+        self.models.reason.assert_not_awaited()
+        self.assertFalse(self.emitted("action"))
 
     async def test_spoken_annotation_after_present_cannot_propose_input(self):
         # A coarse command vote and even an approving selector cannot grant a press.
