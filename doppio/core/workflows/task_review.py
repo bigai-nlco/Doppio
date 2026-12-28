@@ -40,8 +40,8 @@ async def reconcile(work: Work, item: Task, *, epoch: int, automatic: bool) -> s
         raise Rejected("Resume requires a verified foreground window.")
     if item.target is not None and item.target != surface(frame):
         raise Rejected("Return to the original foreground window before resuming.")
-    if automatic and (item.handoff or item.bookmark):
-        raise Rejected("Please explicitly resume this task.")
+    if automatic and (item.handoff or item.bookmark or (item.plan and item.plan.ordered and item.fence)):
+        raise Rejected(f"Check the original window and explicitly resume with /resume {item.id}.")
     if not (
         item.handoff or item.progress or (item.checklist or item.plan or automatic) and not item.question
     ):
@@ -56,8 +56,31 @@ async def reconcile(work: Work, item: Task, *, epoch: int, automatic: bool) -> s
     if not work.visual_decisions:
         raise Rejected("Visual review is unavailable. Inspect and give a fresh instruction.")
     if item.checklist or item.plan:
-        result = await (review_checklist(work, item) if item.checklist else review_phases(work, item))
+        restart = bool(
+            not automatic
+            and item.plan
+            and item.plan.ordered
+            and item.fence
+            and item.fence[0] == epoch
+            and item.reviewed_prefix(frame)
+        )
+        if restart and work.desktop.image_seq <= item.fence[1]:
+            raise Rejected("Wait for a new image after the pause and resume again.")
+        review = review_checklist if item.checklist else review_phases
+        result = await review(work, item, restart=restart)
         if result == "unknown":
+            if item.plan and item.plan.needs_history:
+                if restart:
+                    raise Rejected(
+                        f"#{item.id} is paused. Show the earlier results and the next step "
+                        f"together in the original window, then use /resume {item.id}. "
+                        "If they cannot be shown together, inspect them and use /new for the remaining work."
+                    )
+                raise Rejected(
+                    f"#{item.id} is paused. The original sequence or preserved values cannot "
+                    "be verified after interruption. Check the earlier panels and use /new "
+                    "with the remaining steps and restrictions."
+                )
             raise Rejected("Progress needs review. Inspect the result before continuing.")
         return result
     revision = (work.desktop.image_revision, work.desktop.control_revision)

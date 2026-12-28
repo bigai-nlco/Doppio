@@ -12,10 +12,17 @@ from PIL import Image
 
 from doppio.core.ports import Desktop, Policy, Presenter
 from doppio.core.selection import review_reply
-from doppio.core.workflows.checklist import StaleChecklist, check_plan, record_review, review_checklist
+from doppio.core.workflows.checklist import (
+    StaleChecklist,
+    check_plan,
+    record_review,
+    review_checklist,
+    reviewed_remainder,
+)
 from doppio.core.workflows.context import Work
 from doppio.core.workflows.observation import Observation
 from doppio.core.workflows.stages import review_phases
+from doppio.core.workflows.task_review import reconcile
 from doppio.domain.actions import OutcomeOutline, Plan
 from doppio.domain.context import Conversation, Frame, Settings
 from doppio.domain.decisions import Rejected
@@ -601,6 +608,251 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         }
         review = review_checklist if task.checklist else review_phases
         return await review(work, task)
+
+    async def ordered_pause(self, phases):
+        task = (await self.admit("Enable labels then show legend")).task
+        task.install_plan(["Enable labels", "show legend"], phases=phases, ordered=True)
+        work = replace(self.work, task=task)
+        work.history.start(task, work.ui.turn, self.show_view(1))
+        task.choose_focus(None)
+        first, second = ("p1", "p2") if phases else ("g1", "g2")
+        votes = {"progress": "remaining", first: "visible", second: "remaining"}
+        self.assertEqual(await self.compare_step(work, 2, votes), "remaining")
+        self.manager.interrupt(work.state, 1, work.desktop.frame, manual=False)
+        await self.admit("/pause")
+        self.show_view(3)
+        work.desktop.image_seq = 3
+        work.ui.turn += 1
+        work.models.ask.return_value = votes | {"sequence": "valid"}
+        return work, first, second
+
+    async def test_explicit_resume_rebuilds_order_from_current_image_only(self):
+        for phases in (False, True):
+            with self.subTest(phases=phases):
+                self.setUp()
+                work, first, second = await self.ordered_pause(phases)
+                resumed = await self.admit("/resume 1")
+                self.assertIsInstance(resumed, Continuation)
+                self.assertEqual(resumed.history.frames, [work.desktop.frame])
+                self.assertEqual(resumed.history.verified, {first})
+                self.assertEqual(
+                    work.models.ask.await_args.args[0]["reviewed_input_order"],
+                    [{"step": 1, "operation": "click", "verified_result": first}],
+                )
+                self.assertEqual(work.models.ask.await_args.args[2], work.desktop.frame.image)
+                work.task.choose_focus(None)
+                self.assertEqual(work.task.focus, (2,))
+                with self.assertRaises(Rejected):
+                    self.manager.check_action({"op": "click", "x": 2}, work.desktop.frame)
+                result = await self.compare_step(
+                    replace(work, history=resumed.history),
+                    4,
+                    {"progress": "done", first: "retained", second: "visible"},
+                )
+                self.assertEqual(result, "done")
+                self.assertEqual(work.models.ask.await_args.args[0]["chronology"]["current_view"], 2)
+                work.desktop.dispatch.assert_not_awaited()
+
+    async def test_ordered_pause_requires_live_evidence_and_explicit_resume(self):
+        for phases in (False, True):
+            for case in (
+                "hidden",
+                "done",
+                "sequence",
+                "constraint",
+                "unlinked",
+                "protected",
+                "heartbeat",
+                "capture",
+                "surface",
+                "epoch",
+                "automatic",
+                "stale",
+                "uncertain",
+            ):
+                with self.subTest(phases=phases, case=case):
+                    self.setUp()
+                    work, first, second = await self.ordered_pause(phases)
+                    votes = work.models.ask.return_value
+                    if case == "hidden":
+                        votes[first] = "retained"
+                    elif case == "done":
+                        votes.update({"progress": "done", second: "visible"})
+                    elif case == "sequence":
+                        votes["sequence"] = "unknown"
+                    elif case == "constraint":
+                        work.task.plan.constraints = ("Keep theme",)
+                    elif case == "unlinked":
+                        work.task.evidence.clear()
+                    elif case == "protected":
+                        work.task.progress[0].protected = True
+                    elif case == "heartbeat":
+                        work.desktop.image_seq = 2
+                    elif case == "capture":
+                        work.task.fence = (1, 2, 100)
+                        work.desktop.frame = replace(work.desktop.frame, captured_at_ns=100)
+                    elif case == "surface":
+                        self.show_view(3, surface_seq=3)
+                    elif case == "uncertain":
+                        work.task.progress[0].outcome = "unconfirmed"
+                    elif case == "stale":
+
+                        async def change(*args, votes=votes):
+                            self.show_view(4)
+                            return votes
+
+                        work.models.ask.side_effect = change
+                    with self.assertRaises(Rejected):
+                        await reconcile(
+                            work,
+                            work.task,
+                            epoch=2 if case == "epoch" else 1,
+                            automatic=case == "automatic",
+                        )
+                    self.assertIsNone(work.task.completion)
+                    self.assertFalse(work.task.resumed)
+                    work.desktop.dispatch.assert_not_awaited()
+
+    async def test_missing_results_can_be_shown_on_later_explicit_resume(self):
+        work, first, _ = await self.ordered_pause(False)
+        work.models.ask.return_value[first] = "unknown"
+        self.assertIsNone(await self.admit("/resume 1"))
+        self.assertIn("/resume 1", work.ui.reply.call_args.args[0])
+        self.show_view(4)
+        work.desktop.image_seq = 4
+        work.ui.turn += 1
+        work.models.ask.return_value[first] = "visible"
+        self.assertIsInstance(await self.admit("/resume 1"), Continuation)
+        work.desktop.dispatch.assert_not_awaited()
+
+    async def phase_takeover(self):
+        task = (await self.admit("Enable labels then show legend")).task
+        task.install_plan(["Enable labels", "show legend"], phases=True, ordered=True)
+        work = replace(self.work, task=task)
+        work.history.start(task, work.ui.turn, self.show_view(1))
+        task.choose_focus(None)
+        await self.compare_step(work, 2, dict(progress="remaining", p1="visible", p2="remaining"))
+        self.manager.interrupt(work.state, 1, work.desktop.frame, manual=True)
+        self.show_view(3)
+        work.desktop.image_seq = 3
+        work.ui.turn += 1
+        work.models.ask.return_value = dict(
+            progress="remaining", sequence="valid", p1="visible", p2="remaining"
+        )
+        return work
+
+    async def test_handback_restarts_comparison_from_fresh_visible_prefix_only(self):
+        work = await self.phase_takeover()
+        resumed = await self.admit("/resume 1")
+        self.assertIsInstance(resumed, Continuation)
+        self.assertEqual(resumed.history.frames, [work.desktop.frame])
+        self.assertEqual(resumed.history.verified, {"p1"})
+        work = replace(work, history=resumed.history)
+        work.task.choose_focus(None)
+        self.assertEqual(work.task.focus, (2,))
+        verdict = await self.compare_step(work, 4, dict(progress="done", p1="retained", p2="visible"))
+        self.assertEqual(verdict, "done")
+        chronology = work.models.ask.await_args.args[0]["chronology"]
+        self.assertEqual(chronology["steps"], [{"after_view": 1, "operation": "click"}])
+        self.assertEqual(chronology["current_view"], 2)
+        work.desktop.dispatch.assert_not_awaited()
+
+    async def test_handback_can_finish_a_visible_manual_last_phase_without_input(self):
+        work = await self.phase_takeover()
+        work.models.ask.return_value.update(progress="done", p2="visible")
+        self.assertIsNone(await self.admit("/resume 1"))
+        self.assertEqual(work.task.completion, "visual")
+        self.assertEqual(work.task.plan.last, ("visible", "visible"))
+        work.desktop.dispatch.assert_not_awaited()
+
+    async def test_handback_hidden_or_unsupported_prefix_requests_evidence_without_dispatch(self):
+        for case in ("hidden", "unknown", "unlinked", "protected", "surface", "constraint"):
+            with self.subTest(case=case):
+                self.setUp()
+                work = await self.phase_takeover()
+                if case == "hidden":
+                    work.models.ask.return_value["p1"] = "retained"
+                elif case == "unknown":
+                    work.models.ask.return_value["sequence"] = "unknown"
+                elif case == "unlinked":
+                    work.task.evidence.clear()
+                elif case == "protected":
+                    work.task.progress[0].protected = True
+                elif case == "surface":
+                    self.show_view(3, surface_seq=3)
+                else:
+                    work.task.plan.constraints = ("Preserve the theme",)
+                self.assertIsNone(await self.admit("/resume 1"))
+                self.assertTrue(work.task.handoff)
+                self.assertIsNone(work.task.completion)
+                self.assertIn("/new", work.ui.reply.call_args.args[0])
+                work.desktop.dispatch.assert_not_awaited()
+
+    async def test_cross_view_review_keeps_the_next_target_after_a_panel_switch(self):
+        work = await self.begin_comparison(phases=True)
+        for seq, first in [(2, "visible"), (3, "retained")]:
+            result = await self.compare_step(
+                work, seq, dict(progress="remaining", p1=first, p2="remaining")
+            )
+            self.assertEqual(result, "remaining")
+        self.assertEqual(work.task.plan.context()["next"], 2)
+        self.assertEqual(work.task.plan.last, ("retained", "remaining"))
+        self.assertIsNone(work.task.completion)
+
+    async def test_panel_switch_preserves_only_outstanding_results_for_planning(self):
+        work = await self.begin_comparison(phases=True)
+        for seq, first in [(2, "visible"), (3, "retained")]:
+            work.task.choose_focus(None)
+            await self.compare_step(work, seq, dict(progress="remaining", p1=first, p2="remaining"))
+        view = Observation.capture(work.desktop, work.desktop.frame)
+        self.assertEqual(
+            reviewed_remainder(work, view),
+            {
+                "pending": [{"index": 2, "result": "show legend"}],
+                "last_input_for": [2],
+                "observed_inputs": 2,
+            },
+        )
+        self.show_view(4)
+        self.assertIsNone(reviewed_remainder(work, view))
+        self.assertIsNone(
+            reviewed_remainder(work, Observation.capture(work.desktop, work.desktop.frame))
+        )
+
+    async def test_remainder_excludes_uncertain_protected_or_unreviewed_inputs(self):
+        work = await self.begin_comparison(phases=False)
+        await self.compare_step(work, 2, dict(progress="remaining", g1="visible", g2="remaining"))
+        view = Observation.capture(work.desktop, work.desktop.frame)
+        self.assertEqual(
+            reviewed_remainder(work, view)["pending"], [{"index": 2, "result": "show legend"}]
+        )
+        task = work.task
+        for changes in (
+            dict(resumed=True),
+            dict(handoff=True),
+            dict(last_reviewed=0),
+            dict(external=True),
+            dict(revision_pending=True),
+            dict(status="paused"),
+        ):
+            with self.subTest(changes):
+                self.assertIsNone(reviewed_remainder(replace(work, task=replace(task, **changes)), view))
+        for changes in (
+            dict(protected=True),
+            dict(operation="send"),
+            dict(outcome="acknowledged"),
+            dict(version=0),
+            dict(outcome="unconfirmed"),
+        ):
+            with self.subTest(changes):
+                item = replace(task, progress=[replace(task.progress[0], **changes)])
+                self.assertIsNone(reviewed_remainder(replace(work, task=item), view))
+
+    async def test_ambiguous_phase_evidence_is_not_a_correction_opportunity(self):
+        work = await self.begin_comparison(phases=True)
+        await self.compare_step(work, 2, dict(progress="remaining", p1="unknown", p2="remaining"))
+        view = Observation.capture(work.desktop, work.desktop.frame)
+        self.assertIsNone(reviewed_remainder(work, view))
 
     async def test_retained_phase_needs_independent_prior_and_current_evidence(self):
         work = await self.begin_comparison(phases=True)

@@ -703,7 +703,7 @@ class SessionController:
         # answers and supplemental details that are not themselves the target.
         self._publish_tasks(resumed=None if plan.task.bookmark else plan.task.id)
         await plan_steps(
-            replace(self._work(), task=plan.task),
+            replace(self._work(), task=plan.task, history=plan.history),
             plan.text,
             source,
             guide=plan.task.guidance_only,
