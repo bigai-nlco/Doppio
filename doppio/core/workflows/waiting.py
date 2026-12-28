@@ -16,6 +16,7 @@ class ConditionMonitor:
     sample: tuple[tuple[int, int], bytes] | None = None
     last_image: str = ""
     moved: float | None = None
+    movement_seq: int = -1
 
     async def ready(
         self, before: Frame, frame: Frame, controls: list[dict], modal: bool, complete: bool
@@ -65,11 +66,19 @@ class ConditionMonitor:
             # sample so small incremental changes can accumulate.
             previous, current = self.sample[1], latest[1]
             changed = sum(abs(a - b) >= 16 for a, b in zip(previous, current, strict=True))
-            if changed >= len(current) * 0.02:
+            # Once movement is established, even a smaller progress increment
+            # postpones the next inspection. Keep isolated pixel noise out.
+            threshold = 0.02 if self.moved is None else 0.002
+            if changed >= len(current) * threshold:
                 if condition.kind == "region_changed":
                     return True
                 self.moved = time.monotonic()
+                self.movement_seq = frame.seq
                 self.sample = latest
             self.last_image = frame.image
         # Require a later observation after movement, even for a constant crop.
-        return self.moved is not None and time.monotonic() - self.moved >= 0.1
+        return (
+            self.moved is not None
+            and frame.seq > self.movement_seq
+            and time.monotonic() - self.moved >= 0.1
+        )

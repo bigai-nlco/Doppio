@@ -20,7 +20,7 @@ from doppio.runtime import Session
 
 from .decision_replay import PARENT, SCREENS, TEMPLATE
 
-OBSERVATIONS = ("clock", "control", "region", "timeout", "fixed", "vision", "narrow")
+OBSERVATIONS = ("clock", "control", "region", "progress", "timeout", "fixed", "vision", "narrow")
 
 
 @lru_cache(maxsize=2)
@@ -77,12 +77,13 @@ class ObservationSteps:
         self.last = state
         if self.plans > 1:
             return Plan(alternatives=[{"op": "done"}])
-        op = {"op": "wait", "ms": 150}
+        op = {"op": "wait", "ms": 400 if self.name == "progress" else 150}
         if self.name == "clock":
             op = dict(op="click", x=0.2, y=0.3)
         elif "until" in Wait.model_fields and self.name != "fixed":
-            if self.name == "region":
-                op["until"] = dict(kind="region_changed", x=0.1, y=0.1, width=0.6, height=0.7)
+            if self.name in ("region", "progress"):
+                kind = "region_stable" if self.name == "progress" else "region_changed"
+                op["until"] = dict(kind=kind, x=0.1, y=0.1, width=0.6, height=0.7)
             else:
                 op["until"] = dict(kind="control_available", role="AXButton", label=PARENT["label"])
         return Plan(alternatives=[op], more=True)
@@ -113,14 +114,17 @@ async def observe(name, decision_ms):
         session.accept(dict(event=event, epoch=1, **values))
 
     def view(seq):
-        image = generated(210 if name == "narrow" else 864) if visual else SCREENS[seq - 1]
+        if visual:
+            image = generated(210 if name == "narrow" else 864)
+        else:
+            image = SCREENS[seq - 1] if seq <= len(SCREENS) else ""
         send(
             "frame",
             app="example.document",
             window="w",
             seq=seq,
             image=image,
-            captured_at_ns=seq * 100_000_000,
+            captured_at_ns=seq * 100_000_000 if image else None,
         )
         buttons = [PARENT] if visual or (name == "control" and seq > 1) else []
         send("controls", seq=seq, window="w", items=buttons)
@@ -136,14 +140,16 @@ async def observe(name, decision_ms):
     view(1)
     while not queue.empty():
         queue.get_nowait()
-    handle = None
+    handles = []
     posted = False
     passed = False
     try:
         start = time.monotonic()
         send("say", text="Convert this document" if visual else "Inspect the view")
         if not visual and name != "clock":
-            handle = asyncio.get_running_loop().call_later(0.03, view, 2)
+            arrivals = (0.03, 0.11, 0.27) if name == "progress" else (0.03,)
+            for seq, delay in enumerate(arrivals, start=2):
+                handles.append(asyncio.get_running_loop().call_later(delay, view, seq))
         async with asyncio.timeout(3):
             while True:
                 event = await queue.get()
@@ -167,8 +173,18 @@ async def observe(name, decision_ms):
                     view(2)
                 if event["event"] in ("error", "idle", "question"):
                     if event["event"] == "idle" and not visual and models.plans == 2:
-                        expected = {"control": "observed", "region": "observed", "timeout": "timeout"}
+                        expected = {
+                            "control": "observed",
+                            "region": "observed",
+                            "progress": "observed",
+                            "timeout": "timeout",
+                        }
                         passed = (name == "clock") == posted
+                        if name == "progress":
+                            passed &= (
+                                session.desktop.frame.seq == 4
+                                and session.desktop.frame.image == SCREENS[2]
+                            )
                         if "until" in Wait.model_fields:
                             passed &= models.last.get("wait_result") == expected.get(name)
                             passed &= models.last.get("capture_after_input_ms") == (
@@ -179,7 +195,7 @@ async def observe(name, decision_ms):
         passed = False
     finally:
         elapsed = (time.monotonic() - start) * 1000
-        if handle:
+        for handle in handles:
             handle.cancel()
         await session.close()
     return dict(

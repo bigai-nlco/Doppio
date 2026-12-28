@@ -4,7 +4,7 @@ import asyncio
 import time
 import unittest
 from dataclasses import replace
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from pydantic import ValidationError
 
@@ -21,6 +21,7 @@ from doppio.domain.decisions import PolicyDenied, Rejected
 from doppio.domain.events import Controls, Observation
 from doppio.providers.choices import prepare_review
 from doppio.providers.desktop import DesktopModels
+from doppio.providers.prompts import instructions
 from doppio.runtime import Session
 from tests.test_backend import config
 
@@ -152,7 +153,25 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await monitor.ready(self.origin, changed, [], False, True))
         self.assertIsNotNone(monitor.moved)
         monitor.moved -= 1
+        self.assertFalse(await monitor.ready(self.origin, changed, [], False, True))
         self.assertTrue(await monitor.ready(self.origin, replace(changed, seq=3), [], False, True))
+
+    async def test_small_progress_increments_restart_the_quiet_interval(self):
+        monitor = ConditionMonitor(Wait(op="wait", until=REGION | dict(kind="region_stable")).until)
+        changed = replace(self.origin, seq=2, image=SCREENS[1])
+        latest = replace(self.origin, seq=3, image=SCREENS[2])
+        size = (480, 320)
+        samples = [
+            (size, bytes(2304)),
+            (size, bytes([50]) * 2304),
+            (size, bytes([50]) * 2284 + bytes(20)),
+        ]
+        with patch("doppio.core.workflows.waiting.region_sample", side_effect=samples):
+            self.assertFalse(await monitor.ready(self.origin, changed, [], False, True))
+            monitor.moved -= 1
+            self.assertFalse(await monitor.ready(self.origin, latest, [], False, True))
+            monitor.moved -= 1
+            self.assertTrue(await monitor.ready(self.origin, replace(latest, seq=4), [], False, True))
 
     async def test_late_image_worker_cannot_wake_after_surface_rebound(self):
         task = await self.wait(REGION)
@@ -176,6 +195,16 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RegressionGates(unittest.IsolatedAsyncioTestCase):
+    async def test_pending_work_uses_stability_before_the_second_plan(self):
+        state = {"available_ops": ["wait", "done"]}
+        self.assertNotIn("region_stable", instructions("mac", state))
+        pending = state | {"recent_operations": [{"action": {"op": "press"}}]}
+        self.assertIn('"kind":"region_stable"', instructions("mac", pending))
+        self.assertNotIn("region_stable", instructions("mac", pending | {"background": True}))
+        result = await measure("progress", 0, 0)
+        self.assertTrue(result["passed"], result)
+        self.assertEqual((result["plans"], result["decisions"], result["resolutions"]), (2, 0, 0))
+
     def test_request_categories_cannot_hide_each_other(self):
         row = dict(
             passed=True, elapsed_ms=10, decisions=2, plans=1, resolutions=0, clarifications=0, images=1

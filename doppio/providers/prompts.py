@@ -426,10 +426,12 @@ Do not repeat the operation or add new tasks."""
             )
         ):
             parts.append(
-                "For pending work always include until in wait, with more=true. Example "
-                '{"op":"wait","ms":3000,"until":{"kind":"region_changed","x":0.1,"y":0.2,'
-                '"width":0.8,"height":0.4}}. Use the actual changing status area. '
-                "Use region_stable for animation after movement, control_available or control_gone "
+                "For pending work include until in wait, with more=true. For progress, loading "
+                "or animation use region_stable on the actual status area to avoid checking "
+                "intermediate updates. Example "
+                '{"op":"wait","ms":5000,"until":{"kind":"region_stable","x":0.1,"y":0.2,'
+                '"width":0.8,"height":0.4}}. Use region_changed only for a discrete change, '
+                "control_available or control_gone "
                 "with exact role and label for an eligible control, or modal_changed or focus_changed. "
                 "ms is a deadline. Omit until only for a fixed delay. Reinspect after either wait_result "
                 "(observed or timeout). Neither proves success or permits retry."
