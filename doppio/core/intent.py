@@ -286,17 +286,16 @@ async def classify(
                 return "queue_many" if shape in {"compound", "queue_many"} else "queue_only"
             if shape == "compound":
                 return "compound"
+            if result["intent"] == "update_constraint":
+                # A numbered reference cannot turn a restriction into a control.
+                return "update_constraint"
             if shape == "by_number" and "by_number" in questions["composition"]["criteria"]:
                 if result["intent"] in {"cancel", "pause_task", "resume_task"}:
                     return "number_" + result["intent"]
                 return "semantic"
-            if shape == "reference" and result["intent"] not in {
-                "update_constraint",
-                "reply_only",
-                "screen_reply",
-            }:
+            if shape == "reference" and result["intent"] not in {"reply_only", "screen_reply"}:
                 return "semantic"
-            if result["intent"] in MODE_ROUTES or result["intent"] == "update_constraint":
+            if result["intent"] in MODE_ROUTES:
                 return result["intent"]
         # Outside an active game lease, a brief command shares the usual
         # intent batch. Directions are local to the current surface and

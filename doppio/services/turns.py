@@ -190,15 +190,15 @@ class Turns:
                 raise
             async with asyncio.timeout(4):
                 parsed = await interpret(evidence | {"correct_intent_format": True})
-        if any(i.kind == "stop_session" and re.search(r"#[0-9]+", i.text) for i in parsed.intents):
-            return Turn(stamp, (), "needs_clarification")
-        if route == "update_constraint" and not any(
-            op.kind == "update_constraint" for op in parsed.intents
+        if route == "update_constraint" and (
+            len(parsed.intents) != 1 or parsed.intents[0].kind != "update_constraint"
         ):
-            # A second classifier may not silently turn a prohibition into a
-            # pause, a read or a resume. Only the original local ID can inhibit work.
+            # Explicit compound requests have their own route. A restriction alone
+            # cannot grant a second operation, even if the first clause is valid.
             s.task_manager.hold_revision(s.frame, request.text)
             raise Rejected("The restriction was not confirmed. Restate the full change.")
+        if any(i.kind == "stop_session" and re.search(r"#[0-9]+", i.text) for i in parsed.intents):
+            return Turn(stamp, (), "needs_clarification")
         if multiple and len(parsed.intents) < 2:
             if any(op.kind in UPDATE for op in parsed.intents):
                 s.task_manager.hold_revision(s.frame, request.text)
@@ -300,7 +300,8 @@ class Turns:
         s.check_current()
         stamp = self.capture()
         memory = s.state.memory
-        if route == "reply_only" and self.supported and stamp.entries and not self.pending:
+        pending = self.pending
+        if route == "reply_only" and self.supported and (stamp.entries or pending):
             # A task describes the requested state, never the current UI. Resolve
             # the evidence source without exposing task contents or pixels.
             frame = s.frame
@@ -320,7 +321,11 @@ class Turns:
                 },
             )
             s.check_current()
-            if not stamp.compatible(self.capture()) or memory != s.state.memory:
+            if (
+                self.pending is not pending
+                or not stamp.compatible(self.capture())
+                or memory != s.state.memory
+            ):
                 raise Rejected("The question changed. Please ask again.")
             if choice.get("evidence_source") == "unclear":
                 raise Rejected("Clarify whether you mean the current view or an earlier request.")
@@ -396,6 +401,8 @@ class Turns:
             self._hold_bound_revisions(turn)
             s._publish_tasks()
             raise
+        if batch.reserved:
+            s._publish_tasks()
         if not self.pending:
             self.reference = None
         # A request to suppress this turn also covers replies before a trailing mute clause.

@@ -641,6 +641,54 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(state["available_ops"]), {"done", "fail"})
         self.assertEqual((task.status, other.status), ("paused", "paused"))
 
+    async def test_pending_order_survives_visible_and_text_questions(self):
+        self.paused("Review the title")
+        await self.say(dict(kind="create_task", text="Review the footer too"))
+        draft = self.s.turns.pending
+        self.assertIsNotNone(draft)
+        self.policy.ask.side_effect = [{"evidence_source": "visible"}, {"evidence_source": "text"}]
+        await self.say(dict(kind="reply", text="Which style is selected?"))
+        state, image = self.policy.reason.await_args.args[:2]
+        self.assertEqual(image, "image")
+        self.assertEqual(set(state["available_ops"]), {"done", "fail"})
+        self.assertEqual(set(self.policy.ask.await_args.args[0]), {"current_request"})
+        self.assertIs(self.s.turns.pending, draft)
+        await self.say(dict(kind="reply", text="What did I ask you to review?"))
+        self.assertFalse(self.policy.reason.await_args.args[1])
+        self.assertIs(self.s.turns.pending, draft)
+        self.send("say", text="#2")
+        await self.settle()
+        self.assertTrue(self.s.tasks.records[2].queued)
+        self.assertIsNone(self.s.turns.pending)
+
+    async def test_pending_order_without_live_tasks_still_requires_current_evidence(self):
+        await self.say(dict(kind="create_task", text="Prepare an outline"))
+        draft = self.s.turns.pending
+        self.assertIsNotNone(draft)
+        self.policy.ask.return_value = {"evidence_source": "unclear"}
+        await self.say(dict(kind="reply", text="Which one is selected?"), error=True)
+        self.policy.reason.assert_not_awaited()
+        self.assertIs(self.s.turns.pending, draft)
+
+    async def test_pending_reference_survives_a_stale_screen_answer(self):
+        first = self.paused("First report")
+        other = self.paused("Second report")
+        await self.say(
+            dict(kind="pause_task", text="Pause the report", reference="name", mention="report")
+        )
+        draft = self.s.turns.pending
+        self.assertIsNotNone(draft)
+
+        async def repaint(state, questions):
+            self.send("frame", app="editor", window="one", image="changed", seq=2)
+            return {"evidence_source": "visible"}
+
+        self.policy.ask.side_effect = repaint
+        await self.say(dict(kind="reply", text="Which title is highlighted?"), error=True)
+        self.assertIs(self.s.turns.pending, draft)
+        self.assertEqual((first.status, other.status), ("paused", "paused"))
+        self.policy.reason.assert_not_awaited()
+
     async def test_earlier_requirement_does_not_request_pixels(self):
         self.paused("Choose a font")
         self.policy.ask.side_effect = [{"intent": "semantic"}, {"evidence_source": "text"}]
@@ -679,6 +727,43 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertFalse(one.snapshot()["resumable"])
         self.policy.reason.assert_not_awaited()
+
+    async def test_restriction_only_vote_cannot_gain_a_resume(self):
+        for shape in ("reference", "by_number"):
+            with self.subTest(shape=shape):
+                item = self.paused("Format the title")
+                number = f"#{item.id}"
+                self.policy.ask.return_value = {"intent": "update_constraint", "composition": shape}
+                await self.say(
+                    dict(
+                        kind="update_constraint",
+                        text=f"Preserve the text in {number}, ",
+                        reference="number",
+                        mention=number,
+                    ),
+                    dict(kind="resume_task", text="keep it paused.", reference="previous"),
+                    error=True,
+                )
+                self.assertTrue(item.revision_pending)
+                self.assertFalse(item.changes)
+                self.assertEqual(item.status, "paused")
+                self.policy.reason.assert_not_awaited()
+
+    async def test_compound_vote_can_apply_a_restriction_then_resume(self):
+        item = self.paused("Review the title")
+        self.policy.ask.return_value = {"intent": "update_constraint", "composition": "compound"}
+        await self.say(
+            dict(
+                kind="update_constraint",
+                text="Preserve the text in #1, ",
+                reference="number",
+                mention="#1",
+            ),
+            dict(kind="resume_task", text="then continue.", reference="previous"),
+        )
+        self.assertFalse(item.revision_pending)
+        self.assertEqual(item.changes, [("constraint", "Preserve the text in #1, ")])
+        self.policy.reason.assert_awaited_once()
 
     async def test_malformed_change_uses_local_id_for_hold_only(self):
         first = self.paused("Task one")
@@ -1120,6 +1205,75 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy.ask.await_count, 1)
         self.assertFalse(any(e["event"] == "action" for e in self.events))
         self.assertTrue(any(e["event"] == "error" for e in self.events))
+
+    async def test_failed_read_holds_only_unapplied_changes(self):
+        done = self.paused("Review the title")
+        pending = self.paused("Format the report")
+        self.policy.reason.return_value = Plan.model_validate(
+            {"alternatives": [{"op": "fail"}], "say": "Cannot read the header"}
+        )
+        await self.say(
+            dict(kind="revise_task", text="Use the subtitle for #1. ", reference="number", mention="#1"),
+            dict(kind="ask_screen", scope="visible", text="Read the header. "),
+            dict(kind="update_constraint", text="Do not format #2.", reference="number", mention="#2"),
+        )
+        self.assertTrue(done.revision)
+        self.assertFalse(done.revision_pending)
+        self.assertTrue(pending.revision_pending)
+        self.assertFalse(pending.changes or pending.snapshot()["resumable"])
+        self.send("say", text="/resume 2")
+        await self.settle()
+        self.assertIn("/revise", self.replies()[-1])
+        self.policy.reason.assert_awaited_once()
+
+    async def test_superseded_read_cannot_release_a_later_revision(self):
+        item = self.paused("Choose East")
+        started = asyncio.Event()
+
+        async def wait_for_cancel(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.policy.reason.side_effect = wait_for_cancel
+        await self.say(
+            dict(kind="ask_screen", scope="visible", text="Read the heading. "),
+            dict(kind="revise_task", text="Use West for #1.", reference="number", mention="#1"),
+        )
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.revision)
+        self.policy.reason.assert_awaited_once()
+
+    async def test_group_cannot_release_a_hold_owned_by_an_earlier_request(self):
+        item = self.paused("Review the title")
+        item.revision_pending = True
+        await self.say(
+            dict(kind="ask_screen", scope="visible", text="Read the header. "),
+            dict(kind="update_constraint", text="Do not edit #1.", reference="number", mention="#1"),
+            error=True,
+        )
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.changes)
+        self.policy.reason.assert_not_awaited()
+
+    async def test_repeated_changes_stay_held_until_the_last_change(self):
+        item = self.paused("Review the chart")
+        self.policy.reason.side_effect = TimeoutError()
+        await self.say(
+            dict(
+                kind="supplement_task", text="For #1 use the legend. ", reference="number", mention="#1"
+            ),
+            dict(kind="revise_task", text="Use the table instead. ", reference="previous"),
+            dict(kind="ask_screen", scope="visible", text="What is selected? "),
+            dict(kind="update_constraint", text="Do not edit #1.", reference="number", mention="#1"),
+            error=True,
+        )
+        self.assertEqual(len(item.changes), 2)
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.snapshot()["resumable"])
+        self.policy.reason.assert_awaited_once()
 
     async def test_failed_reply_blocks_later_cancellation(self):
         a = self.paused("budget")

@@ -1,11 +1,11 @@
 """Local task admission for an ordered turn. Never call a model or touch the desktop here."""
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ...domain.context import Conversation, Frame
 from ...domain.decisions import Rejected
-from ...domain.intents import READ, Bound, Turn
+from ...domain.intents import READ, UPDATE, Bound, Turn
 from ...domain.tasks import TERMINAL, TaskBook, surface
 from .admission import Resume, Start, amend_task
 from .commands import manage
@@ -33,6 +33,7 @@ class Admission:
     control: bool
     grouped: bool = False
     held_revisions: frozenset[int] = frozenset()
+    reserved: dict[int, Bound] = field(default_factory=dict)
     watch: int | None = None
     previous: int | None = None
     paused_parent: int | None = None
@@ -56,7 +57,7 @@ class Admission:
                 and len(turn.intents) > 1
             ):
                 raise Rejected("Change the interaction mode separately.")
-            result = preview.apply(entry)
+            result = preview._apply(entry)
             if isinstance(result, (Start, Resume)) and i + 1 < len(turn.intents):
                 # The actual executor checks completion before releasing any successor.
                 item = result.task
@@ -64,7 +65,31 @@ class Admission:
                     item.status = "finished"
                     preview.book.current = preview.book.interrupted = None
 
+        # Reserve each verified target before the first await. A failed or
+        # superseded group cannot safely install a hold during cleanup.
+        if self.grouped:
+            for entry in turn.intents:
+                if entry.target and entry.intent.kind in {"revise_task", "update_constraint"}:
+                    self.reserved[entry.target] = entry
+                    self.book.records[entry.target].revision_pending = True
+
     def apply(self, entry: Bound) -> Start | Resume | str | None:
+        last = self.reserved.get(entry.target)
+        if last is None or entry.intent.kind not in UPDATE:
+            return self._apply(entry)
+        # Only a synchronous, preflighted amendment can use this reservation.
+        # Supplements cannot release it. Keep it on error or until the last edit.
+        item = self.book.records[entry.target]
+        item.revision_pending = False
+        try:
+            result = self._apply(entry)
+            if entry is last:
+                del self.reserved[item.id]
+            return result
+        finally:
+            item.revision_pending = item.id in self.reserved
+
+    def _apply(self, entry: Bound) -> Start | Resume | str | None:
         op = entry.intent
         k = op.kind
         book = self.book
