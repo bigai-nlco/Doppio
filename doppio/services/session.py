@@ -997,13 +997,7 @@ class SessionController:
             await self._continue(decision, source)
         elif isinstance(decision, Start):
             if decision.intent in {"reply_only", "screen_reply"}:
-                # An aside must not answer a pending question or inherit a desktop shortcut.
-                state = replace(self.state, clarification=None)
-                await plan_steps(
-                    replace(work, state=state), text, source, guide=True, intent=decision.intent
-                )
-                if not self.tasks.current and not self.tasks.interrupted:
-                    self.state.memory = state.memory
+                await self.turns.read(work, text, source, decision.intent)
                 return
             if decision.intent != intent:
                 # A reclassified request must not inherit a shortcut from another goal.

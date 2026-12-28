@@ -6,9 +6,10 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from ..core.agent import plan_steps
+from ..core.evidence import Observation, reviewable
 from ..core.ports import SemanticModel
-from ..core.semantics import MODE_ROUTES, NUMBER_ROUTES, Clarify, normalize
-from ..domain.decisions import Rejected
+from ..core.semantics import MODE_ROUTES, NUMBER_ROUTES, Clarify, explicit_number, normalize
+from ..domain.decisions import Rejected, question
 from ..domain.intents import READ, UPDATE, Interpretation, InvalidIntentFormat, Snapshot, Turn
 from ..domain.tasks import TASK_INTENTS, surface
 from .tasks import Request, Start, lifecycle
@@ -101,7 +102,7 @@ class Turns:
         )
         if route == "stop" and re.search(r"#[0-9]+", request.text):
             rich = True
-        if route == "update_constraint" and stamp.focus is None:
+        if route == "update_constraint" and (stamp.focus is None or "#" in request.text):
             rich = True
         if not self.supported or not rich:
             single = normalize(route, request.text, stamp)
@@ -178,7 +179,7 @@ class Turns:
                 if not (pending or self.dictating or queued) and (
                     route in UPDATE or Interpretation.mentions_amendment(raw)
                 ):
-                    s.task_manager.hold_revision(s.frame)
+                    s.task_manager.hold_revision(s.frame, request.text)
                 raise
 
         try:
@@ -191,7 +192,16 @@ class Turns:
                 parsed = await interpret(evidence | {"correct_intent_format": True})
         if any(i.kind == "stop_session" and re.search(r"#[0-9]+", i.text) for i in parsed.intents):
             return Turn(stamp, (), "needs_clarification")
+        if route == "update_constraint" and not any(
+            op.kind == "update_constraint" for op in parsed.intents
+        ):
+            # A second classifier may not silently turn a prohibition into a
+            # pause, a read or a resume. Only the original local ID can inhibit work.
+            s.task_manager.hold_revision(s.frame, request.text)
+            raise Rejected("The restriction was not confirmed. Restate the full change.")
         if multiple and len(parsed.intents) < 2:
+            if any(op.kind in UPDATE for op in parsed.intents):
+                s.task_manager.hold_revision(s.frame, request.text)
             self.pending = None
             return Turn(stamp, (), "needs_clarification")
         if queued and any(i.kind != "create_task" or i.schedule != "queue" for i in parsed.intents):
@@ -210,7 +220,22 @@ class Turns:
             )
         ):
             raise Rejected("End dictation before issuing another command.")
-        result = Turn.bind(parsed, stamp)
+        try:
+            result = Turn.bind(parsed, stamp)
+        except Rejected:
+            if any(op.kind in UPDATE for op in parsed.intents):
+                s.task_manager.hold_revision(s.frame, request.text)
+            raise
+        if any(
+            entry.intent.kind in {"revise_task", "update_constraint"}
+            and entry.target is None
+            and explicit_number(entry.intent.text)
+            for entry in result.intents
+        ):
+            # Never offer an unrelated row when a failed edit names one local ID.
+            self.pending = None
+            s.task_manager.hold_revision(s.frame, request.text)
+            raise Rejected("Restate the change with a valid task number.")
         if parsed.resolution == "resolved" and any(i.kind == "stop_session" for i in parsed.intents):
             self.pending = None
             return Turn(
@@ -268,6 +293,54 @@ class Turns:
                 self.transcript = ""
                 return
         s.reply(f"Mode: {value}", spoken=False)
+
+    async def read(self, work, text, source, route, form=None):
+        """Resolve the evidence source without granting desktop input."""
+        s = self.owner
+        s.check_current()
+        stamp = self.capture()
+        memory = s.state.memory
+        if route == "reply_only" and self.supported and stamp.entries and not self.pending:
+            # A task describes the requested state, never the current UI. Resolve
+            # the evidence source without exposing task contents or pixels.
+            frame = s.frame
+            seen = Observation.capture(s.desktop, frame) if frame else None
+            choice = await s.models.ask(
+                {"current_request": text},
+                {
+                    "evidence_source": question(
+                        "Which evidence does the question require? A no-input instruction does "
+                        "not make a question about the current application answerable from memory.",
+                        {
+                            "visible": "Present selection, value, state or content of the shared foreground UI.",
+                            "text": "Conversation, prior request, general knowledge or task requirements.",
+                            "unclear": "The source is ambiguous or the user forbids viewing the screen.",
+                        },
+                    )
+                },
+            )
+            s.check_current()
+            if not stamp.compatible(self.capture()) or memory != s.state.memory:
+                raise Rejected("The question changed. Please ask again.")
+            if choice.get("evidence_source") == "unclear":
+                raise Rejected("Clarify whether you mean the current view or an earlier request.")
+            if choice.get("evidence_source") == "visible":
+                if not seen or not seen.current(s.desktop):
+                    raise Rejected("The current view changed. Please ask again.")
+                route = "screen_reply"
+        if route == "screen_reply" and not reviewable(s.desktop, s.frame):
+            raise Rejected("A current foreground view is required to answer this question.")
+        state = replace(s.state, clarification=None)
+        success = await plan_steps(
+            replace(work, state=state), text, source, guide=True, intent=route, guide_form=form
+        )
+        if (
+            success
+            and route == "reply_only"
+            and not (s.tasks.current or s.tasks.interrupted or s.state.clarification or self.pending)
+        ):
+            s.state.memory = state.memory
+        return success
 
     def _hold_bound_revisions(self, turn: Turn) -> None:
         """An unresolved sibling clause cannot make an old goal safe to resume."""
@@ -404,15 +477,7 @@ class Turns:
                 self.mode(op.mode)
             elif k in READ:
                 route = {"reply": "reply_only", "ask_screen": "screen_reply", "guide": "guide"}[k]
-                state = replace(s.state, clarification=None)
-                success = await plan_steps(
-                    replace(s._work(), state=state),
-                    op.text,
-                    request.source,
-                    guide=True,
-                    intent=route,
-                    guide_form=op.form,
-                )
+                success = await self.read(s._work(), op.text, request.source, route, op.form)
                 if not success:
                     if n + 1 < len(turn.intents):
                         s.reply(

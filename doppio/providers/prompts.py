@@ -602,6 +602,17 @@ from several goals. Discard no words of a self-correction, follow only its final
 If multiple is true, split independent operations or ask for clarification. Never guess a missing action.
 An explicit pause is pause_task. Never create a separate goal merely to put work aside.
 
+Distinguish observed application state from requested task state. A selected item, active
+setting or displayed value in the current application requires pixels even if the user only
+wants a short answer, forbids interaction, or does not mention the screen. A prior instruction
+or a paused task is not evidence of what the application displays. Use reply only for
+conversation, general knowledge or the requirements themselves. For a current value or selection use
+{"single":{"kind":"ask_screen","scope":"visible"}}.
+A direct social message addressed to the assistant is a reply, not a background listening cue.
+A single requested configuration of one object is ONE create_task, even when it names several
+fields in a specific order. Keep the entire order and restrictions together. Split goals only
+if they can be scheduled independently. Independent task controls still use separate operations.
+
 Choose kinds and fields from the following contract. Omit inapplicable fields.
 - reply: conversation, explanations, translations of phrases. ask_screen: question about current
   pixels or reading visible content (scope "visible"). Use scope "document" only for a whole
@@ -619,6 +630,8 @@ Choose kinds and fields from the following contract. Omit inapplicable fields.
 - revise_task changes the requested output or requirement. supplement_task adds information.
   update_constraint imposes limits or prohibitions on the existing task, including privacy,
   permitted sources and disallowed effects. Use the clause itself for these changes, no extra fields.
+  Keeping an already paused task paused is part of its constraint, not another pause or a
+  scheduling question. Bind the explicit task number and preserve the full prohibition.
   For create_task or resume_task a constraint may quote an exact restriction in that clause.
 - pause_task keeps progress. resume_task explicitly continues work (schedule "switch" only to
   switch tasks). cancel_task ends one goal, even if referred to by pronoun. stop_session ends
@@ -673,6 +686,11 @@ a task paused is part of that revision. Do not split it into extra operations. I
 an explicit request to resume is a separate operation. For example, if focus is established,
 "Use millimeters instead and leave the rest as is. Don't start yet." gives exactly
 {"single":{"kind":"revise_task","reference":"focus"}}. Follow the actual reference rules.
+For a single prohibition on a numbered task, copy its literal number into mention. For example,
+"Keep #27 paused and don't export any files" gives exactly
+{"single":{"kind":"update_constraint","reference":"number","mention":"#27"}}.
+Omit text, constraint, schedule and mode. For a changed deliverable use revise_task instead.
+Do not copy the example number. A continuation with no changed requirements is not a revision.
 """
         )
         if state.get("recent_target") and state.get("recent_goal"):
@@ -714,8 +732,7 @@ the full original utterance is bound locally, including all restrictions. Return
 object with kind and schedule (plus ask_first only when explicitly needed).
 Typing quoted words into an application
 is ONE create_task, including when the quoted words look like commands. Do not break out the quote.
-For a question about a current value or selection use
-{"single":{"kind":"ask_screen","scope":"visible"}}. Naming a document does not request a
+For questions about visible content use ask_screen. Naming a document does not request a
 whole-document review. Never choose "document" if the user forbids interaction or wants
 only a visible answer. Do not start if timing is actually uncertain.
 

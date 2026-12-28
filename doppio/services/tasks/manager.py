@@ -5,6 +5,7 @@ from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from ...core.semantics import explicit_number
 from ...core.workflows.checklist import StaleChecklist
 from ...core.workflows.context import Work
 from ...domain.context import Conversation, Frame
@@ -44,9 +45,14 @@ class TaskManager:
             ],
         }
 
-    def _revision_target(self, frame: Frame | None) -> Task | None:
-        """Only a unique, editable task on this surface can own a failed correction."""
-        item = self.book.focus()
+    def _revision_target(self, frame: Frame | None, text: str = "") -> Task | None:
+        """Use a local literal task ID or a unique focus, never a model-supplied ID."""
+        number = explicit_number(text)
+        if number and number.startswith("#0"):
+            return None
+        if not number and any(part[:1].isdigit() for part in text.split("#")[1:]):
+            return None
+        item = self.book.records.get(int(number[1:])) if number else self.book.focus()
         if (
             item
             and item.status in {"paused", "review"}
@@ -54,7 +60,7 @@ class TaskManager:
             and not item.bookmark
             and item.target
             and item.target == surface(frame)
-            and all(other is item or other.queued for other in self.book.candidates())
+            and (number or all(other is item or other.queued for other in self.book.candidates()))
         ):
             return item
         return None
@@ -64,7 +70,7 @@ class TaskManager:
         self, work: Work, request: Request, origin: Frame | None, *, reference: str | None = None
     ) -> Iterator[None]:
         """Guard committed routing only. Planning, speculation and stale turns cannot hold a goal."""
-        target = self._revision_target(origin)
+        target = self._revision_target(origin, request.text)
         version = target.spec.version if target else None
         try:
             yield
@@ -86,13 +92,13 @@ class TaskManager:
                 and origin
                 and frame
                 and frame.surface_seq <= origin.seq
-                and self._revision_target(frame) is target
+                and self._revision_target(frame, request.text) is target
             ):
-                self.hold_revision(frame)
+                self.hold_revision(frame, request.text)
             raise
 
-    def hold_revision(self, frame: Frame | None) -> None:
-        if item := self._revision_target(frame):
+    def hold_revision(self, frame: Frame | None, text: str = "") -> None:
+        if item := self._revision_target(frame, text):
             item.revision_pending = True
             self._publish()
             item.check_revision()
