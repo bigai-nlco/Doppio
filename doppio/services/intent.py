@@ -104,7 +104,8 @@ class IntentCache:
                 and origin.target
                 and origin.foreground
                 and not origin.desktop
-                and not origin.controls_incomplete
+                and not origin.document_focus
+                and (not origin.controls_incomplete or origin.app != "com.google.Chrome")
                 and not self.state.delegation
                 and not self.state.visible()
                 and not self.desktop.controls
@@ -142,6 +143,10 @@ class IntentCache:
                     route.nominate(self.desktop.controls)
                     route.web_navigation = supports_paging(self.desktop)
                     if route.focused_document:
+                        selection = self.state.selection
+                        if selection and selection.current(route.frame):
+                            route.selection = selection
+                            self.metric("selection_offered", 1)
                         if not self.state.clarification and not self.state.insertion:
                             route.offer_literals(text)
                         route.read_available = bool(
@@ -173,11 +178,15 @@ class IntentCache:
                     direct = None
                 if route and route.focused_document and direct:
                     table = direct.table
+                    # A confirmed native document already supplies a more
+                    # specific edit menu. Keep genuine named controls separate.
+                    scoped_editor = route.frame.document_focus and (route.passage or route.selection)
                     named = (
                         direct.button
                         or direct.editor_destination
                         or direct.menu
                         or table
+                        and not scoped_editor
                         and (
                             table.fields
                             or table.scope
@@ -302,6 +311,7 @@ class IntentCache:
             state.subject,
             state.unresolved_read,
             state.viewport,
+            state.selection,
             state.screen_answer,
             state.delegation,
             state.play_until,
@@ -339,12 +349,31 @@ class IntentCache:
         if frame is None:
             return self.desktop.frame is None
         # A game direction carries no predicted point. Its own live board check
-        # is still required. All editor/field candidates expire with the image.
+        # is still required. Only a resolved, non-coordinate document choice
+        # can survive a new paint under the same native focus generation.
         current = self.desktop.frame
         if not frame.same_surface(current) or current.surface_seq > frame.seq:
             return False
         if self.state.delegation == "play":
             return True
+        task = candidate.prediction
+        if (
+            frame.same_document(current)
+            and task.done()
+            and not task.cancelled()
+            and task.exception() is None
+        ):
+            intent, route, direct = task.result()
+            if (
+                intent == "command"
+                and not direct
+                and route
+                and route.document_intent
+                and route.document_intent != "select_read"
+                and route.entries == self.desktop.windows
+                and route.frame.same_document(current)
+            ):
+                return True
         return frame.same_view(current) and candidate.evidence == self._evidence()
 
     def prepare(self, text: str) -> None:

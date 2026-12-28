@@ -39,6 +39,7 @@ DECISION_SIGNALS = {
     "field_repaint_ms",
     "form_scan_incomplete",
     "document_focused",
+    "selection_offered",
     "form_init",
     "form_verified",
     "navigation_candidate",

@@ -70,6 +70,10 @@ final class ProtocolFixtureTests: XCTestCase {
         epoch: 1, window: "A", seq: 6, items: [], incomplete: true,
         documentFocus: "0123456789abcdef"),
       ClientMessage.controls(
+        epoch: 1, window: "A", seq: 6,
+        items: [["id": "aaaaaaaaaaaaaaaa", "role": "AXFocusedField", "label": "Body"]],
+        documentFocus: "0123456789abcdef"),
+      ClientMessage.controls(
         epoch: 1, window: "A", seq: 7,
         items: [
           ["id": "0123456789abcdef", "role": "AXEmptyField", "label": "City", "tab_origin": true]

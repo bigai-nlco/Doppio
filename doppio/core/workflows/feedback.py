@@ -75,10 +75,16 @@ async def answer(work: Work, text: str, source: str, *, screen: bool, previous_r
         work.ui.emit("question")
 
 
-def status(work: Work, text: str, *, ambiguous=False, uncertain=False) -> None:
+def status(work: Work, text: str, *, ambiguous=False, uncertain=False, formatting=False) -> None:
     """State the observable boundary once. Do not open a question or delegate diagnosis."""
     chinese = any("\u4e00" <= c <= "\u9fff" for c in text)
-    if uncertain:
+    if formatting:
+        line = (
+            "当前编辑器里没有可验证的对应格式控件，原文和格式都保留了。"
+            if chinese
+            else "I couldn't verify a control for that style, so I left the text and formatting unchanged."
+        )
+    elif uncertain:
         line = (
             "画面还没有显示预期变化，我已停下，没有重复操作。"
             if chinese

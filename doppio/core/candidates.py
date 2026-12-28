@@ -109,11 +109,13 @@ RANGE_CHOICES = {"select": "Selection only"} | {
 }
 
 
+def style_action(setting: str) -> StyleText:
+    style, enabled = _STYLES[setting]
+    return StyleText(op="style_text", style=style, enabled=enabled)
+
+
 def range_action(literal: str, setting: str) -> SelectText:
-    then = None
-    if setting != "select":
-        style, enabled = _STYLES[setting]
-        then = StyleText(op="style_text", style=style, enabled=enabled)
+    then = None if setting == "select" else style_action(setting)
     return SelectText(op="select_text", text=literal, then=then)
 
 

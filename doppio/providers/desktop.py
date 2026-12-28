@@ -105,11 +105,14 @@ def _foreground_choice(state: dict, questions: dict) -> dict:
     local = {k: v for k, v in questions.items() if k not in {"window", "visibility", "distinction"}}
     if document:
         local["surface"] = question(
-            "Which view is addressed? A viewport gesture, operation at the caret or edit of "
-            "text in the active document concerns this view. A line count is a distance, not "
-            "a window ordinal. Resolve app names alone, other documents, window numbers, "
-            "ambiguous references or any change of focus separately.",
-            {"here": "This focused document", "resolve": "Other or uncertain destination"},
+            "Is this an in-place operation in the active text editor? The current caret, "
+            "existing selection, document text, scrolling and page keys all belong to this "
+            "editor unless the user specifies a different destination. Line and page counts "
+            "describe distance. Prior tasks in other applications cannot redirect these commands.",
+            {
+                "here": "Operate in this active editor, with no change of window",
+                "resolve": "Another destination, window number, app name alone, switch or unclear target",
+            },
         )
         return local
     return local | {
@@ -249,7 +252,17 @@ class DesktopModels(Models):
                 accepted = {}
             else:
                 async with asyncio.timeout(2.5 if image else 1.4):
-                    accepted = await super().ask(state, batch, image, fmt)
+                    # The editor vote only concerns the current instruction and
+                    # its scoped referents. A past planner summary can contain an
+                    # obsolete target. Keep it for full resolution on abstention.
+                    vote_state = state
+                    if "surface" in batch and "document" in batch:
+                        vote_state = {
+                            k: v
+                            for k, v in state.items()
+                            if k not in {"context", "last_discussed_window", "unique_choices"}
+                        }
+                    accepted = await super().ask(vote_state, batch, image, fmt)
         except Abstained as uncertainty:
             accepted = uncertainty.decided
         except Uncertain:
@@ -329,6 +342,23 @@ class DesktopModels(Models):
             # decision on unrelated field, game, launch, or distance choices.
             direction = accepted.get("document")
             route = accepted.get("routing")
+            if (
+                direction
+                in {
+                    "plan",
+                    "other_style",
+                    "scroll_up",
+                    "scroll_down",
+                    "pageup",
+                    "pagedown",
+                    "repeat_view",
+                    "reverse_view",
+                    "select_read",
+                }
+                or route
+                and route != "general"
+            ):
+                questions = {k: q for k, q in questions.items() if k != "document_scope"}
             if route and route != "general":
                 questions = {k: q for k, q in questions.items() if k not in {"lines", "document"}}
             elif direction:

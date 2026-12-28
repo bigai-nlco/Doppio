@@ -112,6 +112,16 @@ class Frame:
     def scope(self):
         return self.app, self.window, self.target, self.surface_seq
 
+    def same_document(self, other: "Frame | None") -> bool:
+        """A second, positive focus probe in the same uninterrupted native editor."""
+        return bool(
+            self.foreground
+            and self.document_focus
+            and self.same_surface(other)
+            and self.scope() == other.scope()
+            and self.document_focus == other.document_focus
+        )
+
     def same_surface(self, other: "Frame | None") -> bool:
         return other is not None and (
             self.app,
@@ -281,6 +291,24 @@ class ScreenAnswer:
             return self.text
 
 
+@dataclass(frozen=True, slots=True)
+class SelectionRef:
+    """A nomination for the next turn only. The Mac retains the range and exact bytes."""
+
+    surface: tuple[str, str, str | None, int]
+    editor: tuple[str, int]
+    turn: int
+    expires: float
+
+    def current(self, frame: Frame) -> bool:
+        return (
+            frame.foreground
+            and self.surface == frame.scope()
+            and self.editor == frame.document_focus
+            and time.monotonic() < self.expires
+        )
+
+
 @dataclass(slots=True, repr=False)
 class Conversation:
     memory: str = ""
@@ -288,6 +316,7 @@ class Conversation:
     task_window: str | None = None
     subject: WindowSubject | None = None
     viewport: ViewportMove | None = None
+    selection: SelectionRef | None = None
     screen_answer: ScreenAnswer | None = None
     unresolved_read: tuple[str, tuple[WindowEntry, ...], float] | None = None
     clarification: Clarification | None = None
@@ -335,6 +364,7 @@ class Conversation:
         return self.visible()
 
     def suspend(self) -> None:
+        self.selection = None
         self.insertion = None
         self.task_window = None
         self.subject = None

@@ -235,7 +235,8 @@ struct ExactText {
   }
 
   static func bind(
-    _ data: Message, request: String, on surface: Surface, image: Data?, readback: String? = nil
+    _ data: Message, request: String, on surface: Surface, image: Data?, readback: String? = nil,
+    uncover: @MainActor ([CGPoint]) -> Void = { _ in }
   ) async throws
     -> Self
   {
@@ -260,10 +261,42 @@ struct ExactText {
     guard let span = FieldRevision.Span(start: range.location, text: literal),
       editor.selection == selection
     else { throw Failure("Text selection unavailable") }
+    if let point = editor.glyphCenter(range) {
+      await uncover([point])
+    }
     try await editor.awaitLayout(span, selected: selection)
     return Self(
       span: span, intended: intended, initial: selection, editor: editor,
       expires: ProcessInfo.processInfo.systemUptime + 45)
+  }
+
+  struct FollowUp {
+    let selection: ExactText
+    let turn: Int
+    let focus: String
+
+    static func permits(
+      after prior: Int, turn: Int, expected: String, focus: String,
+      expires: TimeInterval, now: TimeInterval
+    ) -> Bool {
+      turn > 0 && turn - 1 == prior && focus == expected && now < expires
+    }
+
+    func bind(_ data: Message, on surface: Surface, turn: Int, focus: String, now: TimeInterval)
+      async throws -> ExactText
+    {
+      guard
+        Self.permits(
+          after: self.turn, turn: turn, expected: self.focus, focus: focus,
+          expires: selection.expires, now: now),
+        selection.intended == nil, !selection.styling
+      else { throw Failure("Exact text unavailable") }
+      let bound = ExactText(
+        span: selection.span, intended: try Style(data),
+        initial: selection.span.range, editor: selection.editor,
+        expires: selection.expires)
+      return try await bound.style(data, on: surface)
+    }
   }
 
   func style(_ data: Message, on surface: Surface) async throws -> Self {
@@ -515,18 +548,49 @@ struct FocusedEditor: RangeEditor {
 
   /// A focused text area is independent of sibling toolbar enumeration.
   /// This hint never identifies a fillable field or establishes uniqueness.
-  static func nativeFocus(on target: Surface) -> String? {
+  static func nativeFocus(on target: Surface, matching field: AXUIElement? = nil) -> String? {
     guard target.app != Chrome.bundle, !Task.isCancelled, DesktopAccess.canControl(target.app),
-      let editor = try? Self(target), (try? editor.checkFocus()) == .ready,
+      let editor = try? Self(target), field.map({ CFEqual($0, editor.node) }) ?? true,
+      (try? editor.checkFocus()) == .ready,
       Accessibility.attribute(editor.owner, kAXSubroleAttribute) as? String == "AXStandardWindow",
       Accessibility.attribute(editor.owner, kAXModalAttribute) as? Bool != true,
       editor.selection != nil, let bounds = BrowserFields.bounds(of: editor.node),
       bounds.intersects(target.bounds),
       !Task.isCancelled
     else { return nil }
-    return Accessibility.controlID(
-      target, role: "focused-document", title: "", center: .zero, url: nil, pageURL: nil,
-      root: CFHash(editor.owner), element: CFHash(editor.node))
+    return editor.identity
+  }
+
+  var identity: String {
+    Accessibility.controlID(
+      surface, role: "focused-document", title: document ?? "", center: .zero, url: nil,
+      pageURL: nil,
+      root: CFHash(owner), element: CFHash(node))
+  }
+
+  func ownsViewport(_ point: CGPoint) -> Bool {
+    guard let bounds = BrowserFields.bounds(of: node), bounds.contains(point),
+      let hit = try? DoubleClick.resolve(point, on: surface)
+    else { return false }
+    return hit.belongs(to: node)
+  }
+
+  @MainActor func insertLiteral(_ literal: String, valid: () -> Bool) async throws -> (
+    String, UInt64?
+  ) {
+    guard acceptsInsertion, let start = selection, start.length == 0,
+      let span = FieldRevision.Span(start: start.location, text: literal)
+    else { throw Failure("Field focus interrupted") }
+    let posted = try await Input.text(literal, surface) {
+      valid() && self.acceptsInsertion
+    }
+    let _: Void = try await EditorText.awaitEvidence("Text effect unconfirmed") {
+      guard valid(), self.acceptsInsertion else { throw Failure("Text effect unconfirmed") }
+      let total = self.count
+      let observed = self.text(span.range, total: total, visible: self.visibleRange(total: total))
+      return span.confirmed(caret: self.selection?.location, observed: observed) ? () : nil
+    }
+    return ("Insertion verified.", posted)
   }
 
   /// Process-directed typing can outlive a panel focus handoff. Require the
@@ -651,6 +715,11 @@ struct FocusedEditor: RangeEditor {
       CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .cgRect, &box)
     else { return nil }
     return box
+  }
+
+  func glyphCenter(_ range: NSRange) -> CGPoint? {
+    guard let box = bounds(range), !box.isEmpty, surface.bounds.contains(box) else { return nil }
+    return CGPoint(x: box.midX, y: box.midY)
   }
 
   private var writable: Bool? {

@@ -204,8 +204,15 @@ final class AXScanLiveTests: XCTestCase {
     _ bridge: Bridge, picture: Data, target: Surface,
     controls: [Control], expected: Control
   ) async throws -> (String, TimeInterval) {
+    // A generated follow-up traverses the real turn detector and ASR in the
+    // signed service. The test host never opens a hardware audio input.
+    let spoken = ProcessInfo.processInfo.environment["DOPPIO_AX_SPOKEN"]
+    var committed: TimeInterval?
     var inbox = [Message]()
     bridge.onMessage = { event in
+      if event["event"] as? String == "utterance" {
+        committed = ProcessInfo.processInfo.systemUptime
+      }
       if let name = event["event"] as? String,
         ["ready", "idle", "reply", "question", "error", "fatal", "action", "target_window"]
           .contains(name)
@@ -231,7 +238,7 @@ final class AXScanLiveTests: XCTestCase {
     _ = try await next("ready")
     bridge.send([
       "event": "control", "epoch": 1, "mode": "start", "control": true, "continuous": true,
-      "voice": false, "apps": ["notes"],
+      "voice": false, "mic": spoken != nil, "apps": ["notes"],
     ])
     _ = try await next("idle")
     let key = WindowDirectory.key(target)
@@ -257,8 +264,32 @@ final class AXScanLiveTests: XCTestCase {
     }
     _ = try await next("idle")
     observe(2)
-    let start = ProcessInfo.processInfo.systemUptime
-    bridge.send(ClientMessage.say(epoch: 1, text: "把刚才那个窗口关掉。"))
+    let start: TimeInterval
+    if let spoken {
+      let clip = try Data(contentsOf: URL(fileURLWithPath: spoken))
+      guard (640...160000).contains(clip.count), clip.count.isMultiple(of: 2) else {
+        throw Failure("Expected up to five seconds of synthetic mono PCM")
+      }
+      var samples = Data(count: 640 * 20) + clip
+      let clock = { ProcessInfo.processInfo.systemUptime }
+      let origin = clock()
+      var ended: TimeInterval?
+      for tick in 1...550 {
+        let n = min(samples.count, 640)
+        bridge.send(
+          ClientMessage.audio(epoch: 1, pcm: Data(samples.prefix(n)) + Data(count: 640 - n)))
+        samples.removeFirst(n)
+        try await Task.sleep(for: .seconds(max(0, origin + Double(tick) * 0.02 - clock())))
+        if n > 0 && samples.isEmpty { ended = clock() }
+        if committed != nil || !inbox.isEmpty { break }
+      }
+      guard let ended, let committed else { throw Failure("Spoken follow-up did not commit") }
+      start = ended
+      print("AX voice commit ms", Int((committed - start) * 1000))
+    } else {
+      start = ProcessInfo.processInfo.systemUptime
+      bridge.send(ClientMessage.say(epoch: 1, text: "把刚才那个窗口关掉。"))
+    }
     let action = try await next("action")
     guard let id = action["id"] as? String, action["seq"] as? Int == 2,
       action["window"] as? String == target.identity, action["routine"] as? Bool == true,

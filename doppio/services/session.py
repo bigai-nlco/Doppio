@@ -212,6 +212,8 @@ class SessionController:
         self.scheduler.cancel("interruption")
         self._release_hold()
         self.turn += 1
+        if takeover or self.state.selection and self.state.selection.turn + 1 != self.turn:
+            self.state.selection = None
         self.first_output = None
         self._muted = False
         self.desktop.revoke()
@@ -515,6 +517,7 @@ class SessionController:
                     self.overlay(Overlay(op="overlay", clear=True))
                 self.emit("idle")
             case events.ViewChanged():
+                self.state.selection = None
                 self.state.insertion = None
                 self.record("view_change", 1)
                 self.intents.cancel()
@@ -560,6 +563,7 @@ class SessionController:
                 if self._hold and self.desktop.windows != windows:
                     self._hold.workspace_changed = True
                 if prior and not prior.same_surface(self.frame):
+                    self.state.selection = None
                     self.state.insertion = None
                     self.state.delegation = ""
                 if prior and not prior.same_surface(self.frame) and self.state.marks:

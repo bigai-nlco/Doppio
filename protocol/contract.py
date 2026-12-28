@@ -163,9 +163,32 @@ class Proposal(BoundRequest):
     action: DesktopAction
     routine: bool = False
     approval: a.Approval | None = None
+    document_focus: WindowKey | None = None
 
     model_config = ConfigDict(
         json_schema_extra={
+            "allOf": [
+                {
+                    "if": {
+                        "required": ["document_focus"],
+                        "properties": {"document_focus": {"type": "string"}},
+                    },
+                    "then": {
+                        "required": ["routine"],
+                        "properties": {
+                            "routine": {"const": True},
+                            "action": {
+                                "properties": {
+                                    "op": {
+                                        "enum": ["scroll", "key", "type", "select_text", "style_text"]
+                                    },
+                                    "key": {"enum": ["pageup", "pagedown"]},
+                                }
+                            },
+                        },
+                    },
+                }
+            ],
             "if": {"required": ["approval"], "properties": {"approval": {"type": "string"}}},
             "then": {
                 "properties": {
@@ -178,6 +201,13 @@ class Proposal(BoundRequest):
 
     @model_validator(mode="after")
     def verified_scope(self):
+        if self.document_focus and (
+            not self.routine
+            or self.action.op not in {"scroll", "key", "type", "select_text", "style_text"}
+            or self.action.op == "key"
+            and self.action.key not in {"pageup", "pagedown"}
+        ):
+            raise ValueError("Invalid document focus")
         if self.approval and (self.routine or self.action.op not in a.APPROVAL_OPS):
             raise ValueError("Invalid approval scope")
         return self

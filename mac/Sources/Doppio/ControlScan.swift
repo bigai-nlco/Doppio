@@ -124,6 +124,12 @@ struct ControlScan {
         } else {
           result.drawing = EditorShortcut.workspace(target)
         }
+        let fields = controls.filter { $0.role.hasSuffix("Field") }
+        if !result.drawing, result.timeline == nil, fields.count == 1,
+          fields[0].role == "AXFocusedField", fields[0].enabled != false
+        {
+          result.documentFocus = FocusedEditor.nativeFocus(on: target, matching: fields[0].element)
+        }
       }
       return result
     }

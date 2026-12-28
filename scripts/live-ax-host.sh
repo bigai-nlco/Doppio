@@ -28,6 +28,9 @@ if [[ ${DOPPIO_AX_LIVE:-0} == 1 ]]; then
     if [[ -n ${DOPPIO_DUPLEX_CLIPS:-} ]]; then
         launch+=(--env "DOPPIO_DUPLEX_CLIPS=$DOPPIO_DUPLEX_CLIPS")
     fi
+    if [[ -n ${DOPPIO_AX_SPOKEN:-} ]]; then
+        launch+=(--env "DOPPIO_AX_SPOKEN=$DOPPIO_AX_SPOKEN")
+    fi
     if [[ -n ${DOPPIO_METRICS_PATH:-} ]]; then
         launch+=(--env "DOPPIO_METRICS_PATH=$DOPPIO_METRICS_PATH")
     fi

@@ -1642,6 +1642,49 @@
     },
     "Proposal": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "document_focus": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "document_focus"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "key": {
+                    "enum": [
+                      "pageup",
+                      "pagedown"
+                    ]
+                  },
+                  "op": {
+                    "enum": [
+                      "scroll",
+                      "key",
+                      "type",
+                      "select_text",
+                      "style_text"
+                    ]
+                  }
+                }
+              },
+              "routine": {
+                "const": true
+              }
+            },
+            "required": [
+              "routine"
+            ]
+          }
+        }
+      ],
       "if": {
         "properties": {
           "approval": {
@@ -1786,6 +1829,19 @@
           ],
           "default": null,
           "title": "Approval"
+        },
+        "document_focus": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Focus"
         },
         "epoch": {
           "maximum": 9223372036854775807,

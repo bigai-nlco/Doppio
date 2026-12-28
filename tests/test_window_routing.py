@@ -566,6 +566,187 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertEqual(len(self.emitted("action")), 1)
 
+    def probe(self, seq, token=B):
+        self.send(
+            "controls", window="window-" + A, seq=seq, items=[], incomplete=True, document_focus=token
+        )
+
+    async def test_document_repaint_waits_for_new_focus_without_planning_another_gesture(self):
+        self.probe(1)
+
+        def blink(*_):
+            self.session.accept(frame(2))
+            return dict(
+                intent="command",
+                routing="general",
+                window="w0",
+                visibility="inspect",
+                document="scroll_down",
+                lines="n5",
+            )
+
+        self.models.ask.side_effect = blink
+        self.send("say", text="Scroll down five lines")
+        await self.drain()
+        self.assertFalse(self.emitted("action"))
+        self.probe(2)
+        await self.drain()
+        (scroll,) = self.emitted("action")
+        self.assertEqual(
+            (scroll["document_focus"], scroll["seq"], scroll["action"]["lines"]), (B, 2, -5)
+        )
+        self.models.ask.assert_awaited_once()
+        self.models.reason.assert_not_called()
+        self.models.select.assert_not_called()
+
+    async def test_negative_probe_then_same_editor_cannot_restore_prior_vote(self):
+        self.probe(1)
+
+        def change(*_):
+            self.session.accept(frame(2))
+            self.probe(2, None)
+            self.session.accept(frame(3))
+            self.probe(3)
+            return dict(
+                intent="command", routing="general", window="w0", visibility="inspect", document="pageup"
+            )
+
+        self.models.ask.side_effect = change
+        self.send("say", text="Page up")
+        await self.drain()
+        self.assertFalse(self.emitted("action"))
+        self.models.reason.assert_not_called()
+
+    async def verified_selection(self):
+        self.probe(1)
+        self.models.ask.return_value.update(window="w0", document="select", document_scope="exact")
+        self.send("say", text='Select "Cedar"')
+        await self.drain()
+        (select,) = self.emitted("action")
+        self.assertEqual(select["action"], {"op": "select_text", "text": "Cedar", "then": None})
+        self.send("receipt", id=select["id"], result="ok", info="Exact selection verified.")
+        await self.drain()
+        self.assertIsNotNone(self.session.state.selection)
+
+    async def test_one_followup_uses_just_the_selection_verified_on_the_previous_turn(self):
+        await self.verified_selection()
+        self.session.accept(frame(2))
+        self.probe(2)
+        self.models.ask.return_value.update(document="bold_on")
+        self.send("say", text="给它加上粗体")
+        await self.drain()
+        self.assertIn("bold_on", self.models.ask.await_args.args[1]["document"]["criteria"])
+        _, style = self.emitted("action")
+        self.assertEqual(style["action"], dict(op="style_text", style="bold", enabled=True))
+        self.assertEqual(style["document_focus"], B)
+        self.send("receipt", id=style["id"], result="ok", info="Style verified.")
+        await self.drain()
+        self.assertIsNone(self.session.state.selection)
+        self.assertEqual(self.models.ask.await_count, 2)
+        self.models.reason.assert_not_called()
+        self.models.select.assert_not_called()
+
+    async def test_takeover_drops_selection_reference(self):
+        await self.verified_selection()
+        self.send("takeover", serial=1)
+        self.assertIsNone(self.session.state.selection)
+
+    async def test_editor_reference_bridges_recovered_inventory_without_granting_form_actions(self):
+        await self.verified_selection()
+        self.session.accept(frame(2))
+        self.send(
+            "controls",
+            window="window-" + A,
+            seq=2,
+            document_focus=B,
+            items=[dict(id=C, role="AXFocusedField", label="Document")],
+        )
+        self.models.ask.return_value.update(document="underline_on")
+        self.send("say", text="Add underline to it")
+        await self.drain()
+        self.assertIn("underline_on", self.models.ask.await_args.args[1]["document"]["criteria"])
+        self.assertEqual(
+            [e["action"]["op"] for e in self.emitted("action")], ["select_text", "style_text"]
+        )
+        self.models.select.assert_not_called()
+        self.models.reason.assert_not_called()
+
+    async def test_style_without_any_verified_effect_does_not_select_the_passage(self):
+        self.probe(1)
+        self.models.ask.return_value.update(window="w0", document="other_style")
+        self.send("say", text='Use small caps for "Ash"')
+        await self.drain()
+        self.assertTrue(self.emitted("reply"))
+        self.assertFalse(self.emitted("action") or self.emitted("question") or self.emitted("error"))
+        self.models.select.assert_not_called()
+        self.models.reason.assert_not_called()
+
+    def test_native_focus_cannot_attach_to_a_modal_competing_fields_or_browser(self):
+        field = dict(id=A, role="AXFocusedField", label="Body")
+        for extra in (
+            {"items": [field, dict(field, id=B)]},
+            {"items": [dict(field, modal=True)]},
+            {"items": [field], "service": "other"},
+            {"items": [dict(field, enabled=False)]},
+        ):
+            with self.assertRaises(ValidationError):
+                Controls(event="controls", epoch=1, window=A, document_focus=B, seq=2, **extra)
+
+    async def test_selection_without_readback_never_gets_a_style(self):
+        self.probe(1)
+        self.models.ask.return_value.update(window="w0", document="italic_on", document_scope="exact")
+        self.send("say", text='Italicize "Cedar"')
+        await self.drain()
+        (select,) = self.emitted("action")
+        self.send("receipt", id=select["id"], result="ok", info="input dispatched")
+        await self.drain()
+        self.assertEqual(len(self.emitted("action")), 1)
+        self.assertIsNone(self.session.state.selection)
+        self.models.reason.assert_not_called()
+
+    async def test_nested_style_survives_only_a_verified_editor_repaint(self):
+        self.probe(1)
+        self.models.ask.return_value.update(
+            window="w0", document="underline_off", document_scope="exact"
+        )
+        self.send("say", text='Remove underline from "Alder"')
+        await self.drain()
+        (select,) = self.emitted("action")
+        self.session.accept(frame(2))
+        self.probe(2)
+        self.send("receipt", id=select["id"], result="ok", info="Exact selection verified.")
+        await self.drain()
+        _, style = self.emitted("action")
+        self.assertEqual(style["action"], select["action"]["then"])
+        self.assertEqual(style["seq"], 2)
+        self.assertIsNone(self.session.state.selection)
+        self.models.ask.assert_awaited_once()
+        self.models.select.assert_not_called()
+        self.models.reason.assert_not_called()
+
+    async def test_ambiguous_document_scope_cannot_be_overruled(self):
+        self.probe(1)
+        self.models.ask.return_value.update(window="w0", document="literal0", document_scope="other")
+        self.send("say", text='Type "Alder"')
+        await self.drain()
+        self.assertFalse(self.emitted("action"))
+        self.models.reason.assert_not_called()
+        self.models.select.assert_not_called()
+
+    async def test_clipped_document_range_ends_with_feedback_and_no_retry(self):
+        self.probe(1)
+        self.models.ask.return_value.update(window="w0", document="select", document_scope="exact")
+        self.send("say", text='Select "Alder"')
+        await self.drain()
+        (select,) = self.emitted("action")
+        self.send("receipt", id=select["id"], result="Text bounds unavailable")
+        await self.drain()
+        self.assertTrue(self.emitted("reply"))
+        self.assertFalse(self.emitted("question") or self.emitted("error"))
+        self.assertEqual(len(self.emitted("action")), 1)
+        self.assertIsNone(self.session.state.selection)
+        self.models.reason.assert_not_called()
+
     async def test_focused_native_style_cannot_survive_a_change_of_editor(self):
         self.send("controls", window="window-" + A, seq=1, items=[], incomplete=True, document_focus=B)
 

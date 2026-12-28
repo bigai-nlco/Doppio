@@ -283,16 +283,33 @@ async def execute(
             and source in {"typed", "speech"}
             and not work.state.clarification
         ):
+            current = await route.document_frame(work)
+            if route.document_intent == "other_style" and current.controls_incomplete:
+                # A different style or a bare selection would be the wrong effect.
+                work.desktop.metric("goal_blocked", 1)
+                status(work, text, formatting=True)
+                return
             if proposal := route.document_action(work):
                 work.state.spans.append({"source": source, "text": text, "turn": work.ui.turn})
                 if isinstance(proposal, (Key, Scroll)) and route.frame.app != "com.google.Chrome":
                     await route.move(work, proposal)
+                    return
+                if (
+                    route.frame.document_focus
+                    and route.edit_scope
+                    and isinstance(proposal, (TypeText, SelectText, StyleText))
+                    and route.document_intent != "select_read"
+                ):
+                    await route.edit(work, proposal, text)
                     return
                 plan = Plan(alternatives=[proposal])
                 if not isinstance(proposal, SelectText) or not proposal.then:
                     plan._goal = "gesture"
                 await plan_steps(work, text, source, guide=False, initial=plan)
                 return
+            if route.frame.document_focus:
+                # Losing a resolved editor never authorizes a different gesture.
+                raise MissingTarget("The requested document operation is unavailable.")
         if route and route.operation and intent == "command" and source in {"typed", "speech"}:
             work.state.spans.append({"source": source, "text": text, "turn": work.ui.turn})
             await route.operate(work)

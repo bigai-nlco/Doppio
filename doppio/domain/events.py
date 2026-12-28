@@ -120,7 +120,18 @@ class Controls(Message):
         ):
             raise ValueError("Navigation requires one focused field in a current, non-modal scan")
         if self.document_focus and not self.incomplete:
-            raise ValueError("A focused document probe cannot accompany a control inventory")
+            fields = [item for item in self.items if item.role.endswith("Field")]
+            if (
+                self.seq is None
+                or self.service
+                or self.editor
+                or self.shortcut_scope
+                or any(item.modal for item in self.items)
+                or len(fields) != 1
+                or fields[0].role != "AXFocusedField"
+                or fields[0].enabled is False
+            ):
+                raise ValueError("A native focus probe requires a single focused document")
         if self.incomplete and (
             self.seq is None or self.items or self.service or self.editor or self.shortcut_scope
         ):

@@ -95,6 +95,18 @@ private final class LocalDocument: RangeEditor {
 }
 
 final class ExactTextTests: XCTestCase {
+  func testVerifiedSelectionExpiresAndCannotSkipATurnOrCrossEditors() {
+    func permits(_ turn: Int, _ id: String = "editor", _ now: TimeInterval = 14) -> Bool {
+      ExactText.FollowUp.permits(
+        after: 4, turn: turn, expected: "editor", focus: id, expires: 15, now: now)
+    }
+    XCTAssertTrue(permits(5))
+    XCTAssertFalse(permits(4))
+    XCTAssertFalse(permits(6))
+    XCTAssertFalse(permits(5, "other"))
+    XCTAssertFalse(permits(5, "editor", 15))
+  }
+
   func testShortReadbackOnlyNamesAnExactSelectionOnItsOriginalWindow() throws {
     let read = ExactText.Readback(window: "w1", text: "Orbit", expires: 12)
     var action: Message = ["op": "select_text", "text": "Orbit", "then": NSNull()]

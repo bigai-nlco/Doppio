@@ -72,6 +72,15 @@ enum ServiceEvent: String, CaseIterable {
       } else if let routine = record["routine"], !Self.flag(routine) {
         return nil
       }
+      if let raw = record["document_focus"], !(raw is NSNull) {
+        guard self == .action, let id = raw as? String, id.utf8.count == 16,
+          id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+          record["routine"] as? Bool == true, let action = record["action"] as? Message,
+          let op = action["op"] as? String,
+          ["scroll", "type", "select_text", "style_text"].contains(op)
+            || (op == "key" && ["pageup", "pagedown"].contains(action["key"] as? String ?? ""))
+        else { return nil }
+      }
       if let raw = record["approval"], !(raw is NSNull) {
         guard self == .action, let value = raw as? String, ActionApproval(rawValue: value) != nil,
           record["routine"] as? Bool != true,
@@ -115,10 +124,10 @@ enum ClientMessage {
     var data: Message = [
       "event": "controls", "epoch": epoch, "window": window, "seq": seq, "items": items,
     ]
+    if let documentFocus { data["document_focus"] = documentFocus }
     if incomplete {
       data["items"] = [Message]()
       data["incomplete"] = true
-      if let documentFocus { data["document_focus"] = documentFocus }
       return data
     }
     if let shortcutScope { data["shortcut_scope"] = shortcutScope }
