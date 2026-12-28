@@ -633,6 +633,17 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         await Responses.resolve(fake, {}, self.questions, "", "jpg")
         self.assertIn("JSON", fake._json.await_args.args[1])
 
+    async def test_task_veto_uses_visual_reasoner_with_text_only_decisions(self):
+        self.gateway.config.decision.images = False
+        state = dict(verify_outcome=True, proposal=dict(op="press", id="a" * 16))
+        questions = {"constraint_check": question("Allowed?", {"within": "Yes", "outside": "No"})}
+        self.gateway._reasoning.resolve.return_value = {"constraint_check": "outside"}
+        self.assertEqual(
+            await self.gateway.ask(state, questions, "frame"), {"constraint_check": "outside"}
+        )
+        self.gateway._decision.ask.assert_not_awaited()
+        self.gateway._reasoning.resolve.assert_awaited_once_with(state, questions, "frame", "jpg")
+
     async def test_watch_uses_visual_resolution_when_decision_service_is_text_only(self):
         self.gateway.config.decision.images = False
         self.gateway._reasoning.resolve.return_value = {"w0": "no"}

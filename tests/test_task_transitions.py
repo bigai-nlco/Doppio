@@ -11,7 +11,7 @@ from PIL import Image
 
 from doppio.core.workflows.task_constraints import check_constraint, verify_transition
 from doppio.domain.actions import Click, OutcomeOutline, Plan
-from doppio.domain.decisions import InvalidPlan, Rejected
+from doppio.domain.decisions import InvalidPlan, Rejected, UnverifiedReaction
 from doppio.runtime import Session
 from tests.test_backend import config
 
@@ -95,6 +95,18 @@ class TaskTransitions(unittest.IsolatedAsyncioTestCase):
 
         self.policy.ask.side_effect = repaint
         self.assertFalse(await verify_transition(work, before, after))
+
+    async def test_live_question_prevents_transition_credit(self):
+        work = self.resumed()
+        before = self.s.frame
+        work.task.propose(dict(op="click", x=0.3, y=0.5), False)
+        work.task.acknowledge(True)
+        self.send("frame", seq=2, app="editor", window="A", image=picture("blue"))
+        work.task.observed()
+        work.state.ask("Set the foreground color", "Which color?", None)
+        self.policy.ask.return_value = dict(final_results="visible", transition="valid")
+        self.assertFalse(await verify_transition(work, before, self.s.frame))
+        self.policy.ask.assert_not_awaited()
 
     async def test_silent_stop_needs_visible_result_transition_and_no_reply_due(self):
         work = self.resumed()
@@ -234,6 +246,134 @@ class TaskTransitions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item.proposals, 1)
         self.assertIsNone(item.completion)
         self.assertEqual(item.status, "review")
+
+    async def answer_color_question(self, *commands, images=True):
+        self.s.cfg.decision.images = images
+        self.send("frame", seq=1, app="editor", window="A", image=picture("white"))
+        click = Plan(alternatives=[dict(op="click", x=0.4, y=0.6)])
+        click._goal = "gesture"
+        self.policy.reason.side_effect = [Plan(alternatives=[dict(op="ask")], say="Which color?"), click]
+        self.policy.ask.return_value = dict(
+            intent="command", constraint_check="within", final_results="visible", transition="valid"
+        )
+
+        def output(event):
+            self.events.append(event)
+            if event["event"] == "action":
+                loop = asyncio.get_running_loop()
+                loop.call_soon(lambda: self.send("receipt", id=event["id"], result="ok"))
+                loop.call_soon(
+                    lambda: self.send("frame", seq=2, app="editor", window="A", image=picture("red"))
+                )
+
+        self.s.output = output
+        for text in ("Click a color", *commands):
+            self.send("say", text=text)
+            if "work" in self.s.jobs:
+                await asyncio.wait_for(self.s.jobs["work"], 3)
+            await asyncio.sleep(0)
+        task = self.s.tasks.records[1]
+        self.assertEqual(task.proposals, 1)
+        self.assertEqual(task.status, "finished")
+        self.assertTrue(any("constraint_check" in c.args[1] for c in self.policy.ask.await_args_list))
+        if task.resumed:
+            self.assertIn("transition", self.policy.ask.await_args.args[1])
+            self.assertEqual(task.completion, "visual")
+        return task
+
+    async def test_clarification_with_text_only_decisions(self):
+        task = await self.answer_color_question("Red", images=False)
+        self.assertFalse(task.resumed)
+
+    async def test_answer_after_resume_can_verify_terminal_click(self):
+        task = await self.answer_color_question("/pause", "/resume 1", "Red")
+        self.assertTrue(task.resumed)
+
+    async def test_detail_answer_with_text_only_decisions_can_verify_terminal_click(self):
+        task = await self.answer_color_question("/detail Red", images=False)
+        self.assertTrue(task.resumed)
+
+    async def retry_after_refusal(self, *, insert=False, uncertain=False):
+        self.s.settings = replace(self.s.settings, continuous=True)
+        node = dict(
+            id="e" * 16,
+            role="AXInsertField" if insert else "AXButton",
+            label="Summary" if insert else "Render",
+        )
+
+        def paint(seq, color):
+            self.send("frame", seq=seq, app="com.google.Chrome", window="A", image=picture(color))
+            self.send("controls", seq=seq, window="A", service="other", items=[node])
+
+        paint(1, "white")
+        item = self.s.tasks.create("Insert Red into Summary" if insert else "Render", self.s.frame)
+        item.status = "paused"
+        action = (
+            dict(op="insert", id=node["id"], text="Red") if insert else dict(op="press", id=node["id"])
+        )
+        plan = Plan(alternatives=[action])
+        plan._goal = "gesture" if insert else "outcome"
+        self.policy.reason.return_value = plan
+
+        def select(candidate, *_):
+            candidate._routine = candidate.alternatives[0]
+            return candidate._routine
+
+        self.policy.select.side_effect = select
+        checks = []
+
+        def decide(state, questions, image=""):
+            if "constraint_check" in questions:
+                checks.append((state["proposal"], image))
+                return {"constraint_check": "within" if len(checks) == 1 else "outside"}
+            return {"intent": "command", "progress": "remaining"}
+
+        self.policy.ask.side_effect = decide
+        sent = asyncio.Event()
+
+        def output(event):
+            self.events.append(event)
+            if event["event"] == "action":
+                self.assertFalse(sent.is_set(), "A vetoed or uncertain input was retried")
+                sent.set()
+
+        self.s.output = output
+        self.send("say", text="/detail Preserve the original")
+        async with asyncio.timeout(3):
+            await sent.wait()
+            token = next(e["id"] for e in self.events if e["event"] == "action")
+            if insert:
+                self.send("receipt", id=token, result="Field changed or unavailable")
+                # The named field recovery explicitly waits for a newer frame.
+                await asyncio.sleep(0)
+            else:
+                self.send(
+                    "receipt",
+                    id=token,
+                    result="Input refused",
+                    reason="repaint",
+                    delivery="unknown" if uncertain else "none",
+                )
+            paint(2, "blue")
+            if uncertain:
+                with self.assertRaises(UnverifiedReaction):
+                    await self.s.jobs["work"]
+                self.assertEqual(item.status, "review")
+            else:
+                with self.assertRaisesRegex(Rejected, "task restrictions"):
+                    await self.s.jobs["work"]
+        self.assertEqual([e["seq"] for e in self.events if e["event"] == "action"], [1])
+        colors = ["white"] if uncertain else ["white", "blue"]
+        self.assertEqual(checks, [(action, picture(color)) for color in colors])
+
+    async def test_button_retry_rechecks_restrictions_on_repaint(self):
+        await self.retry_after_refusal()
+
+    async def test_insertion_retry_rechecks_restrictions_on_fresh_field(self):
+        await self.retry_after_refusal(insert=True)
+
+    async def test_uncertain_button_delivery_never_retries(self):
+        await self.retry_after_refusal(uncertain=True)
 
     async def correction_after_review(
         self, replacement, *, repaint=False, failure=InvalidPlan, panels=False

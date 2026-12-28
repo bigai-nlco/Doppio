@@ -22,6 +22,7 @@ from ..scope import button_name, names_button
 from .context import Work
 from .observation import Observation
 from .outcomes import TurnGoal
+from .task_constraints import check_constraint
 
 
 async def landing_frame(work: Work, action: Open | Search, before: Frame, pace: float) -> Frame:
@@ -259,6 +260,8 @@ async def recheck_button(work: Work, binding: Observation, action: Press, state:
             or not binding.current(desktop, transition=True)
         ):
             raise MissingTarget("The new button review did not confirm the same effect.")
+        # Keep the fresh veto within the original button review deadline.
+        await check_constraint(work, current, action)
         return current
 
 

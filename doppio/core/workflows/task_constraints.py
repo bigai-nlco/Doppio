@@ -17,13 +17,7 @@ async def check_constraint(work: Work, frame: Frame | None, action: Action) -> N
     if not task or not task.needs_constraint_check:
         return
     desktop = work.desktop
-    if not (
-        frame
-        and work.visual_decisions
-        and task.target
-        and task.target == surface(frame)
-        and reviewable(desktop, frame)
-    ):
+    if not (frame and task.target and task.target == surface(frame) and reviewable(desktop, frame)):
         raise Rejected("A current shared view is required to check task restrictions.")
     task.check_revision()
     binding = Observation.capture(desktop, frame)
@@ -87,7 +81,6 @@ async def verify_transition(
     desktop = work.desktop
     if not (
         task
-        and work.visual_decisions
         and before
         and after
         and after.continues(before)
@@ -127,7 +120,8 @@ async def verify_transition(
                 or task.needs_review
                 or task.incomplete
                 or task.guidance_only
-                or task.question
+                # The checkpoint still holds the previous question until this turn ends.
+                or work.state.clarification
                 or task.plan
                 or task.checklist
             )

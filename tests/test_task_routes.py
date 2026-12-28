@@ -66,10 +66,12 @@ class TaskRoutes(unittest.IsolatedAsyncioTestCase):
         self.models.reason.assert_not_awaited()
         self.assertFalse(item.changes)
         self.assertFalse(item.resumed)
+        self.models.ask.return_value = {"constraint_check": "within"}
         self.send("say", text="/revise Select West")
         await self.settle()
         self.assertFalse(item.revision_pending)
         self.assertEqual(item.revision, "Select West")
+        self.assertEqual(len(self.output("action")), 1)
 
     async def test_disconnected_provider_cannot_restore_the_old_goal(self):
         item = self.paused("Select East")

@@ -62,6 +62,7 @@ from .workflows.delegation import anchors, current_board, delegate, manual_move
 from .workflows.direct_edits import direct_edit, exact_edit_receipt, remember_insertion, revision_for
 from .workflows.editing import (
     SelectionView,
+    dispatch_field_recovery,
     editor_review_frame,
     fields_arrived,
     focus_empty_field,
@@ -1790,7 +1791,7 @@ async def plan_steps(
                             return
                         else:
                             frame = await refresh_named_entry(work, state, action, frame, more=plan.more)
-                            info = await work.desktop.dispatch(data, frame, routine=True)
+                            info = await dispatch_field_recovery(work, frame, action)
                 except UnconfirmedInsertion as pending:
                     # The writer has already posted all input. This branch is
                     # terminal, even if the proposed plan had additional steps.
