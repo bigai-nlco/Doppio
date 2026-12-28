@@ -334,6 +334,16 @@ class Bound:
     dependency: int | None = None
     basis: str | None = None
 
+    @property
+    def amendment_target(self) -> int | None:
+        """A bound change that must inhibit the previous goal until applied."""
+        op = self.intent
+        if op.kind in {"revise_task", "update_constraint"} or (
+            op.kind == "resume_task" and op.constraint
+        ):
+            return self.target
+        return None
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Missing:

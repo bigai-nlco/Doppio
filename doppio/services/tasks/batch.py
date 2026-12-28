@@ -32,7 +32,6 @@ class Admission:
     proactive: bool
     control: bool
     grouped: bool = False
-    held_revisions: frozenset[int] = frozenset()
     reserved: dict[int, Bound] = field(default_factory=dict)
     watch: int | None = None
     previous: int | None = None
@@ -43,8 +42,11 @@ class Admission:
             raise Rejected("Clarify the request before changing a task.")
         # Simulate all local operations against an isolated bounded task book, including
         # capacity, update limits, prerequisites and changes made earlier in the group.
-        self.held_revisions = turn.held_revisions
         preview = deepcopy(self)
+        # Simulate the group's own changes without their temporary holds. A
+        # different turn's unresolved change must still veto admission.
+        for target in turn.held_revisions:
+            preview.book.records[target].revision_pending = False
         for i, entry in enumerate(turn.intents):
             k = entry.intent.kind
             if entry.intent.ask_first and (len(turn.intents) != 1 or self.state.clarification):
@@ -67,15 +69,15 @@ class Admission:
 
         # Reserve each verified target before the first await. A failed or
         # superseded group cannot safely install a hold during cleanup.
-        if self.grouped:
-            for entry in turn.intents:
-                if entry.target and entry.intent.kind in {"revise_task", "update_constraint"}:
-                    self.reserved[entry.target] = entry
-                    self.book.records[entry.target].revision_pending = True
+        for entry in turn.intents:
+            target = entry.amendment_target
+            if target and (self.grouped or target in turn.held_revisions):
+                self.reserved[target] = entry
+                self.book.records[target].revision_pending = True
 
     def apply(self, entry: Bound) -> Start | Resume | str | None:
         last = self.reserved.get(entry.target)
-        if last is None or entry.intent.kind not in UPDATE:
+        if last is None or (entry is not last and entry.intent.kind not in UPDATE):
             return self._apply(entry)
         # Only a synchronous, preflighted amendment can use this reservation.
         # Supplements cannot release it. Keep it on error or until the last edit.
@@ -191,22 +193,18 @@ class Admission:
                 op.text,
                 control=self.control,
                 grouped=self.grouped,
-                explicit=k == "revise_task" and item.id in self.held_revisions,
             )
         if item.status == "watching" or (item.queued and k != "resume_task"):
             raise Rejected("Choose a resumable task.")
         if book.blockers(item):
             raise Rejected("A prerequisite has not finished.")
-        # Only the clarification that installed this hold can release it.
-        if k != "update_constraint" or item.id not in self.held_revisions:
-            item.check_revision()
+        item.check_revision()
         if k == "update_constraint":
             if not item.target or item.target != surface(self.frame):
                 raise Rejected("Return to the original task window before editing.")
             if item is book.current or item is book.interrupted:
                 book.detach(state)
             item.amend("", "", constraint=op.text)
-            item.revision_pending = False
             item.guidance_only |= not self.control
             return item.label(details=True)
         if k == "handback_task":

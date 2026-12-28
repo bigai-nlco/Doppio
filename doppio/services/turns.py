@@ -347,32 +347,35 @@ class Turns:
             s.state.memory = state.memory
         return success
 
-    def _hold_bound_revisions(self, turn: Turn) -> None:
+    def hold_bound_revisions(self, turn: Turn) -> Turn:
         """An unresolved sibling clause cannot make an old goal safe to resume."""
         s = self.owner
         held = set(turn.held_revisions)
         for entry in turn.intents:
-            if entry.intent.kind not in {"revise_task", "update_constraint"} or not entry.target:
+            if not (target := entry.amendment_target):
                 continue
-            item = s.tasks.records.get(entry.target)
+            item = s.tasks.records.get(target)
             if (
                 item
                 and not item.revision_pending
-                and not item.queued
-                and not item.bookmark
+                and (entry.intent.kind == "resume_task" or not (item.queued or item.bookmark))
                 and item.status in {"paused", "review", "running", "waiting"}
                 and item.target
                 and item.target == surface(s.frame)
             ):
                 item.revision_pending = True
                 held.add(item.id)
-        if self.pending and self.pending.turn is turn and held != turn.held_revisions:
-            # Only the holds changed. Keep the original referents and version
-            # checks, so a subsequent external change still expires the choice.
-            stamp = replace(turn.snapshot, signature=self.capture().signature)
-            self.pending.turn = replace(turn, snapshot=stamp, held_revisions=frozenset(held))
-            if self.reference and self.reference.same_tasks(turn.snapshot):
-                self.reference = replace(self.reference, signature=stamp.signature)
+        if held == turn.held_revisions:
+            return turn
+        # Only the holds changed. Keep the original referents and version
+        # checks, so a subsequent external change still expires the choice.
+        stamp = replace(turn.snapshot, signature=self.capture().signature)
+        protected = replace(turn, snapshot=stamp, held_revisions=frozenset(held))
+        if self.pending and self.pending.turn is turn:
+            self.pending.turn = protected
+        if self.reference and self.reference.same_tasks(turn.snapshot):
+            self.reference = replace(self.reference, signature=stamp.signature)
+        return protected
 
     async def execute(self, work, request: Request, turn: Turn):
         s = self.owner
@@ -382,7 +385,7 @@ class Turns:
         if turn.resolution == "no_request":
             return
         if turn.resolution == "needs_clarification":
-            self._hold_bound_revisions(turn)
+            self.hold_bound_revisions(turn)
             s._publish_tasks(clarifying=bool(self.pending and turn.snapshot.turn == s.turn))
             question = (
                 self.pending.question()
@@ -398,7 +401,7 @@ class Turns:
             # Admission validates a copy. A rejected sibling must not discard a
             # verified restriction and leave the original goal executable.
             s.check_current()
-            self._hold_bound_revisions(turn)
+            self.hold_bound_revisions(turn)
             s._publish_tasks()
             raise
         if batch.reserved:
@@ -469,6 +472,10 @@ class Turns:
                     return_to = s.tasks.parent_of(item)
             elif isinstance(decision, Resume):
                 item = decision.task
+                if k == "resume_task" and op.constraint:
+                    # The Mac binds a resume to the preceding resumable row.
+                    # Publish the applied restriction before switching to running.
+                    s._publish_tasks()
                 continuation = await s.task_manager.resume(s._work(), s.epoch, request.source, decision)
                 if continuation:
                     await s._continue(continuation, request.source)

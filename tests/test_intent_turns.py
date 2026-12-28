@@ -1206,6 +1206,105 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(e["event"] == "action" for e in self.events))
         self.assertTrue(any(e["event"] == "error" for e in self.events))
 
+    @staticmethod
+    def restricted_resume():
+        return dict(
+            kind="resume_task",
+            text="Resume #1 without formatting.",
+            reference="number",
+            mention="#1",
+            constraint="without formatting",
+        )
+
+    async def test_failed_read_holds_an_inline_resume_constraint(self):
+        item = self.paused("Format the title")
+        self.policy.reason.return_value = Plan.model_validate(
+            {"alternatives": [{"op": "fail"}], "say": "No heading visible"}
+        )
+        await self.say(
+            dict(kind="ask_screen", scope="visible", text="Read the heading. "), self.restricted_resume()
+        )
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.changes)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertIn("/revise", self.replies()[-1])
+        self.policy.reason.assert_awaited_once()
+
+    async def test_clarified_inline_resume_records_the_constraint_before_continuing(self):
+        self.s.task_updates = True
+        item = self.paused("Review the title")
+        await self.say(dict(kind="create_task", text="Check the chart too. "), self.restricted_resume())
+        self.assertTrue(item.revision_pending)
+        self.send("say", text="#2")
+        await self.settle()
+        self.assertFalse(item.revision_pending)
+        self.assertTrue(self.s.tasks.records[2].queued)
+        self.assertEqual(item.changes, [("constraint", "without formatting")])
+        self.assertEqual(item.status, "finished")
+        self.policy.reason.assert_awaited_once()
+        updates = [e for e in self.events if e["event"] == "tasks"]
+        resumed = next(i for i, e in enumerate(updates) if e.get("resumed") == item.id)
+        prior = next(row for row in updates[resumed - 1]["items"] if row["id"] == item.id)
+        self.assertTrue(prior["resumable"])
+
+    async def start_speech_during_interpretation(self, *ops):
+        self.s.cfg.runtime.speech_interruption = "selective"
+
+        async def interpret(_):
+            self.s.heard("start", "")
+            return self.parse.return_value
+
+        self.parse.side_effect = interpret
+        await self.say(*ops)
+        self.assertIsNotNone(self.s._hold)
+        self.policy.reason.assert_not_awaited()
+
+    async def test_supersession_during_post_parse_hold_blocks_old_goal(self):
+        item = self.paused("Use East")
+        other = self.paused("Review the map")
+        await self.start_speech_during_interpretation(
+            dict(kind="revise_task", text="Use West for #1. ", reference="number", mention="#1"),
+            dict(kind="create_task", text="Queue a summary.", schedule="queue"),
+        )
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.changes or other.revision_pending)
+        self.assertEqual(len(self.s.tasks.records), 2)
+        self.assertIn("/revise", self.replies()[-1])
+        self.policy.reason.assert_not_awaited()
+
+    async def test_speech_timeout_keeps_the_inline_constraint_hold(self):
+        item = self.paused("Review the title")
+        await self.start_speech_during_interpretation(
+            dict(kind="ask_screen", scope="visible", text="Read the heading. "), self.restricted_resume()
+        )
+        self.s._expire_hold()
+        await self.settle()
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.changes or item.snapshot()["resumable"])
+        self.policy.reason.assert_not_awaited()
+
+    async def test_backchannel_releases_only_the_current_turns_hold(self):
+        item = self.paused("Use East")
+        other = self.paused("Review the map")
+        other.revision_pending = True
+        await self.start_speech_during_interpretation(
+            dict(kind="revise_task", text="Use West for #1.", reference="number", mention="#1"),
+        )
+        self.assertTrue(item.revision_pending)
+        self.assertFalse(item.changes)
+        self.policy.ask.return_value = {"interruption": "backchannel"}
+        self.s.heard("final", "Mhm")
+        await self.settle()
+        self.assertIsNone(self.s._hold)
+        self.assertFalse(item.revision_pending)
+        self.assertTrue(other.revision_pending)
+        self.assertEqual(item.revision, "Use West for #1.")
+        self.assertEqual(item.status, "paused")
+        self.policy.reason.assert_not_awaited()
+
     async def test_failed_read_holds_only_unapplied_changes(self):
         done = self.paused("Review the title")
         pending = self.paused("Format the report")

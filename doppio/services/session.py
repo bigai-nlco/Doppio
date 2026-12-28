@@ -935,7 +935,18 @@ class SessionController:
         turn = None
         if not local and source in {"typed", "speech"}:
             turn = await self.turns.resolve(request, intent, stamp)
-            # A speech hold may have started while the semantic model was answering.
+            # Speech can suspend admission after binding. Protect verified changes
+            # before yielding, without applying them or authorizing any output.
+            if self._hold and turn and not turn.legacy:
+                if not turn.snapshot.compatible(self.turns.capture()) or (
+                    origin is not self.frame and (not origin or not origin.same_surface(self.frame))
+                ):
+                    raise Rejected("The task or window changed. Please repeat the request.")
+                before = turn.snapshot
+                turn = self.turns.hold_bound_revisions(turn)
+                if turn.snapshot is not before and self._hold.snapshot.compatible(before):
+                    # Only this turn's new holds may advance the interruption snapshot.
+                    self._hold.snapshot = replace(self._hold.snapshot, signature=turn.snapshot.signature)
             await self._wait_for_output()
             self.check_current()
         self.record("intent_ms", (time.monotonic() - started) * 1000)
