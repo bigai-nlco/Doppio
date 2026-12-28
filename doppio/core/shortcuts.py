@@ -1,6 +1,7 @@
 """Optional finite actions in the intent batch. No effect before commitment."""
 
 import time
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 
 from ..domain.actions import Action, Fill, Insert, Key, Open, Press, SelectText
@@ -39,6 +40,7 @@ class DirectChoices:
     editor_destination: str | None = None
     initialize: bool = False
     focus_revision: int | None = None
+    prepared_review: AbstractContextManager | None = None
 
     @classmethod
     def snapshot(

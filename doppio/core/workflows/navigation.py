@@ -431,7 +431,19 @@ async def next_button(
     # All heads are tied to concrete buttons. Never trust a safety verdict for
     # the unspecified "chosen action". Large menus use the ordinary review.
     binding = None
-    if prompt and frame and work.visual_decisions and len(choices) <= 4:
+    if (
+        prompt
+        and frame
+        and work.visual_decisions
+        and (
+            len(choices) <= 4
+            or (
+                len(choices) <= 6
+                and all(c.get("modal") and c.get("enabled") is True for c in choices.values())
+                and not frame.controls_incomplete
+            )
+        )
+    ):
         binding = Observation.capture(work.desktop, frame)
         evidence["indexed_prompt"] = True
         for key, label in labels.items():

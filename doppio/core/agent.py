@@ -30,7 +30,7 @@ from ..domain.actions import (
 )
 from ..domain.annotations import resolve_overlay
 from ..domain.capabilities import EDITOR_KEYS, PARENT_SERVICE, available, editor_command
-from ..domain.context import Frame
+from ..domain.context import DispatchTiming, Frame
 from ..domain.decisions import (
     ButtonNotPosted,
     FieldNotPosted,
@@ -612,6 +612,8 @@ async def plan_steps(
     corrected_format = False
     label_posted = False
     consecutive_waits = 0
+    last_input: DispatchTiming | None = None
+    wait_result: str | None = None
     observed_input: Frame | None = None
     goal = TurnGoal(initial._goal if initial else None)
     recovery = InputRecovery()
@@ -889,9 +891,18 @@ async def plan_steps(
         if (initialized or traversal) and not plan:
             raise MissingTarget("The selected field could not be verified.")
         if not plan:
+            planning = state
+            if wait_result:
+                planning = state | {"wait_result": wait_result}
+                wait_result = None
+            if image and frame and not guide and isinstance(last_input, DispatchTiming):
+                elapsed = last_input.elapsed_ms(frame)
+                if elapsed is not None:
+                    planning = planning | {"capture_after_input_ms": elapsed}
+                    work.desktop.metric("capture_after_input_ms", elapsed)
             try:
                 plan = await work.models.reason(
-                    state, image, mode="guide" if guide else "mac", effort=work.settings.effort
+                    planning, image, mode="guide" if guide else "mac", effort=work.settings.effort
                 )
             except InvalidPlan:
                 work.ui.check_current()
@@ -911,7 +922,7 @@ async def plan_steps(
                 work.desktop.metric("plan_correction", 1)
                 async with asyncio.timeout(4):
                     plan = await work.models.reason(
-                        state | {"correct_plan_format": True}, image, mode="mac", effort="none"
+                        planning | {"correct_plan_format": True}, image, mode="mac", effort="none"
                     )
                 work.ui.check_current()
                 if not frame.same_view(work.desktop.frame):
@@ -1375,7 +1386,17 @@ async def plan_steps(
                     work.desktop.metric("goal_wait", 1)
                 if stage in {"opened_result", "activated_button"}:
                     navigation_progress = stage
-                await asyncio.sleep(action.ms / 1000)
+                if action.until is None:
+                    await asyncio.sleep(action.ms / 1000)
+                elif not frame or not frame.foreground or guide or proactive:
+                    raise Rejected("A conditional wait needs a shared foreground window.")
+                else:
+                    started = time.monotonic()
+                    ready = await work.desktop.wait_until(frame, action.until, action.ms)
+                    work.ui.check_current()
+                    wait_result = "observed" if ready else "timeout"
+                    work.desktop.metric("condition_" + wait_result, 1)
+                    work.desktop.metric("condition_wait_ms", (time.monotonic() - started) * 1000)
             case Play() | Track():
                 if (
                     isinstance(action, Play)
@@ -1593,6 +1614,8 @@ async def plan_steps(
                     return
                 if action.op in {"send", "send_visible"}:
                     return
+                wait_result = None
+                last_input = getattr(work.desktop, "dispatch_timing", None)
                 goal.issued(action, work.desktop, state.get("controls", []))
                 if isinstance(action, (Open, Search)):
                     work.state.destination = ""

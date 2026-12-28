@@ -4,6 +4,7 @@ import asyncio
 import errno
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from ..adapters.desktop import NativeDesktop
@@ -648,7 +649,9 @@ class SessionController:
             or (route and not route.frame.same_surface(origin))
         ):
             raise Rejected("Window changed before the move. No key was sent.")
-        await execute(work, text, source, intent, route, direct=direct)
+        review = direct.prepared_review if direct else None
+        with review or nullcontext():
+            await execute(work, text, source, intent, route, direct=direct)
 
     def overlay(self, action: Overlay) -> None:
         self.emit("overlay", marks=self.state.update(action))

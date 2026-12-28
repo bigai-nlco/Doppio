@@ -254,6 +254,18 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         self.ack()
         await self.assert_planned_on("after")
 
+    async def test_only_relative_native_capture_time_reaches_the_next_planner(self):
+        await self.start()
+        self.frame(2, "after", 138_000_300)
+        self.frame(3, "")
+        self.ack()
+        await self.assert_planned_on("after")
+        state = self.policy.reason.await_args.args[0]
+        self.assertEqual(state["capture_after_input_ms"], 138)
+        self.assertNotIn("posted_at_ns", state)
+        self.assertNotIn("captured_at_ns", state)
+        self.assertNotIn("capture_after_input_ms", self.policy.reason.await_args_list[0].args[0])
+
     async def test_heartbeats_preserve_the_capture_that_changed(self):
         await self.start()
         self.frame(2, "after", 201)

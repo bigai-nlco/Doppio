@@ -93,7 +93,7 @@ The [Mac control scan](../mac/Sources/Doppio/ControlScan.swift) checks document 
 
 An inbox without an open editor can report the registered service during a repaint only with locally revalidated mailbox navigation buttons. The same 500 ms limit applies. A changed document or URL drops the scan. This path excludes fields, contact suggestions, send controls and draft contents.
 
-After a named press, the fast decision may nominate one of up to twelve fresh, distinct button choices. Prior IDs are excluded. Duplicate labels, larger choice sets and unclear continuations go to the reasoning planner. Each effect requires its own scope decision and live control check. For an outcome prompt with up to four candidates, selection, safety and effect scope can share one visual request. Each check names its button. A fresh, enabled modal button can end the quiet wait after the configured pacing and capture fences. A modal with no enabled buttons still blocks completion.
+After a named press, the fast decision may nominate one of up to twelve fresh, distinct button choices. Prior IDs are excluded. Duplicate labels, larger choice sets and unclear continuations go to the reasoning planner. Each effect requires its own scope decision and live control check. For an outcome prompt with up to four candidates, selection, safety and effect scope can share one visual request. A complete scan of explicitly enabled modal candidates allows up to six in that review. Each check names its button. A fresh, enabled modal button can end the quiet wait after the configured pacing and capture fences. A modal with no enabled buttons still blocks completion.
 
 ## Editing a Premiere timeline
 

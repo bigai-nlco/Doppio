@@ -4,8 +4,8 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from typing import Protocol
 
-from ..domain.actions import Action, Approval, Overlay, Plan
-from ..domain.context import Frame
+from ..domain.actions import Action, Approval, Overlay, Plan, WaitCondition
+from ..domain.context import DispatchTiming, Frame
 from ..domain.decisions import UnconfirmedInsertion
 from ..domain.events import WindowEntry
 
@@ -72,6 +72,8 @@ class Desktop(Protocol):
     async def target_window(self, key: str, *, present: bool) -> Frame: ...
     @property
     def timed_input(self) -> bool: ...
+    @property
+    def dispatch_timing(self) -> DispatchTiming | None: ...
     async def visible_controls(
         self,
         budget: float = 0.45,
@@ -88,6 +90,7 @@ class Desktop(Protocol):
         routine: bool = False,
         approval: Approval | None = None,
     ) -> str: ...
+    async def wait_until(self, before: Frame, condition: WaitCondition, ms: int) -> bool: ...
     async def next_frame(self, after: int, window: str | None = None) -> Frame: ...
     def edit_evidence(self, before: Frame, pending: UnconfirmedInsertion) -> Frame | None: ...
     async def settle(

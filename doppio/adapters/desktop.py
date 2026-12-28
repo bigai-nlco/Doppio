@@ -8,7 +8,8 @@ from dataclasses import replace
 
 from ..core.candidates import workspace_controls
 from ..core.ports import Emit, Metric
-from ..domain.actions import APPROVAL_OPS, Approval
+from ..core.workflows.waiting import ConditionMonitor
+from ..domain.actions import APPROVAL_OPS, Approval, WaitCondition
 from ..domain.context import ControlBinding, DispatchTiming, Frame
 from ..domain.decisions import (
     BoardNotPosted,
@@ -523,6 +524,44 @@ class NativeDesktop:
             # A frame can arrive after this callback but before dispatch() resumes.
             future.set_result((msg, self.frame.seq if self.frame else -1))
 
+    async def wait_until(self, before: Frame, condition: WaitCondition, ms: int) -> bool:
+        """One budget for the entire observation, including local image work."""
+        monitor = ConditionMonitor(condition)
+
+        def current():
+            self.ensure_current()
+            frame = self.frame
+            if (
+                not self.permitted()
+                or not frame
+                or not frame.foreground
+                or not before.same_surface(frame)
+                or frame.surface_seq > before.seq
+            ):
+                raise Rejected("Window changed during observation.")
+            return frame
+
+        try:
+            async with asyncio.timeout(ms / 1000):
+                while True:
+                    frame = current()
+                    self.changed.clear()
+                    if await monitor.ready(
+                        before,
+                        frame,
+                        self.controls,
+                        self.modal_active,
+                        self._labels_seq >= self.image_seq >= 0 and not frame.controls_incomplete,
+                    ):
+                        if current() is frame:
+                            return True
+                        continue
+                    if current() is frame:
+                        await self.changed.wait()
+        except TimeoutError:
+            current()
+            return False
+
     async def next_frame(self, after: int, window: str | None = None) -> Frame:
         async with asyncio.timeout(4):
             while not self.frame or self.frame.seq <= after:
@@ -663,6 +702,10 @@ class NativeDesktop:
                 self._timing = None
                 self._settling = False
                 self.metric("settle_ms", (time.monotonic() - start) * 1000)
+
+    @property
+    def dispatch_timing(self) -> DispatchTiming | None:
+        return self._timing
 
     @property
     def timed_input(self) -> bool:
