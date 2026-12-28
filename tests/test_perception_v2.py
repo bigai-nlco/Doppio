@@ -23,6 +23,8 @@ from doppio.domain.perception import (
     ScanStatus,
 )
 from doppio.runtime import Session
+from doppio.services.tasks import manager
+from doppio.services.tasks.monitoring import ReviewResult
 from tests.test_backend import config, plan
 
 FIRST = dict(id="1" * 16, role="AXButton", label="private title", enabled=True)
@@ -334,6 +336,74 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy.reason.await_count, 1)
         self.assertFalse(any(e["event"] in {"reply", "action"} for e in self.events))
 
+    async def test_stale_retry_preserves_scan_deferred_checklist(self):
+        await self.check_stale_deferral()
+
+    async def test_scan_recovery_does_not_replenish_stale_retry(self):
+        await self.check_stale_deferral(stale_again=True)
+
+    async def test_takeover_retires_deferred_retry(self):
+        await self.check_stale_deferral(interrupt="takeover")
+
+    async def test_surface_round_trip_retires_deferred_retry(self):
+        await self.check_stale_deferral(interrupt="switch")
+
+    async def test_watch_voted_during_stale_retry_is_not_repeated(self):
+        await self.check_stale_deferral(watch=True)
+
+    async def check_stale_deferral(self, *, interrupt=None, stale_again=False, watch=False):
+        self.send("control", mode="start", proactive=True, control=True)
+        self.frame(1, "result")
+        self.send("controls", window="w", seq=1, items=[FIRST])
+        task = self.session.tasks.create("Check the result", self.session.frame)
+        task.set_subgoals(["Check the result"])
+        task.status = "paused"
+        if watch:
+            self.session.tasks.create("Monitor a notice", self.session.frame, watch=True)
+
+        results = asyncio.Queue()
+        original = manager.review_pending
+
+        async def record(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            results.put_nowait(result)
+            return result
+
+        async def vote(state, questions, image):
+            if self.policy.ask.await_count == 1:
+                # Retire an in-flight answer without changing the pixels.
+                self.frame(2, "")
+                self.send("controls", window="w", seq=2, items=[], incomplete=True)
+            elif "w0" in questions:
+                self.assertNotIn("pending_goals", state)
+                return {"w0": "no"}
+            elif stale_again:
+                self.frame(6, "", windows=[WINDOW])
+                self.frame(7, "")
+            return {"t0_progress": "done", "t0_g1": "visible", "w0": "no"}
+
+        self.policy.ask.side_effect = vote
+        with patch.object(manager, "review_pending", side_effect=record):
+            self.assertIs(await asyncio.wait_for(results.get(), 1), ReviewResult.STALE)
+            self.assertIs(await asyncio.wait_for(results.get(), 1), ReviewResult.DEFERRED)
+            if interrupt == "takeover":
+                self.send("takeover", serial=1)
+            elif interrupt == "switch":
+                self.send("frame", app="test", window="other", seq=3, image="other")
+                self.frame(4, "result")
+            self.frame(5, "")
+            self.send("controls", window="w", seq=5, items=[FIRST])
+            if not interrupt:
+                expected = ReviewResult.STALE if stale_again else ReviewResult.APPLIED
+                self.assertIs(await asyncio.wait_for(results.get(), 1), expected)
+                self.assertNotIn("w0", self.policy.ask.await_args.args[1])
+            await asyncio.sleep(0.13)
+            self.assertTrue(results.empty())
+            self.assertEqual(task.status, "paused" if interrupt or stale_again else "finished")
+            self.assertEqual(self.policy.ask.await_count, 1 + int(watch) + int(not interrupt))
+            self.policy.reason.assert_not_awaited()
+            self.assertFalse(any(e["event"] == "action" for e in self.events))
+
     async def test_idle_goal_waits_for_complete_scan_without_another_repaint(self):
         await self.check_deferred_goal()
 
@@ -343,7 +413,10 @@ class Integration(unittest.IsolatedAsyncioTestCase):
     async def test_deferred_goal_survives_a_completed_watch(self):
         await self.check_deferred_goal("yes")
 
-    async def check_deferred_goal(self, watch_vote=None):
+    async def test_scan_deferral_keeps_one_stale_retry_for_goals_only(self):
+        await self.check_deferred_goal("no", stale_once=True)
+
+    async def check_deferred_goal(self, watch_vote=None, *, stale_once=False):
         self.send("control", mode="start", proactive=True, control=True)
         self.frame(1, "dialog")
         self.send("controls", window="w", seq=1, items=[dict(FIRST, modal=True)])
@@ -361,7 +434,11 @@ class Integration(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("pending_goals", state)
                 watched.set()
                 return {"w0": watch_vote}
-            reviewed.set()
+            if stale_once and self.policy.ask.await_count == 2:
+                self.frame(3, "", windows=[WINDOW])
+                self.frame(4, "")
+            else:
+                reviewed.set()
             return {"t0_progress": "done", "t0_g1": "visible"}
 
         self.policy.ask.side_effect = vote
@@ -375,7 +452,7 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.send("controls", window="w", seq=2, items=[])
         await asyncio.wait_for(reviewed.wait(), 1)
         await asyncio.sleep(0.08)
-        self.assertEqual(self.policy.ask.await_count, 2 if watch_vote else 1)
+        self.assertEqual(self.policy.ask.await_count, 1 + int(bool(watch_vote)) + int(stale_once))
         self.assertEqual(task.status, "finished")
         self.assertFalse(any(e["event"] == "action" for e in self.events))
 

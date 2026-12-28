@@ -31,6 +31,9 @@ async def review_pending(
     scene = work.desktop.perception.snapshot()
     if scene is None:
         return ReviewResult.STALE
+    # Another paint can retire coverage between scheduling and job start.
+    if goals_only and pending and not scene.controls_complete:
+        return ReviewResult.DEFERRED
     watches = book.watches(frame) if not goals_only and visual_watches(work) else []
     binding = Observation.capture(work.desktop, frame)
     if not binding.current(work.desktop):

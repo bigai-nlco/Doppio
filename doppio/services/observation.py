@@ -5,6 +5,15 @@ from dataclasses import dataclass
 from ..domain.context import Frame
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewAttempt:
+    """Scope and stale-answer budget for one uninterrupted idle view."""
+
+    generation: object
+    goals_only: bool = False
+    retried_stale: bool = False
+
+
 @dataclass(slots=True)
 class ObservationPolicy:
     interval: float
@@ -12,21 +21,19 @@ class ObservationPolicy:
     last: Frame | None = None
     eligible_at: float = 0
     cooldown_until: float = 0
-    retry_generation: object | None = None
-    rechecking: bool = False
+    retry: ReviewAttempt | None = None
 
-    def retry_current(self, frame: Frame | None, generation: object) -> bool:
-        if self.retry_generation is None:
-            return False
+    def retry_current(self, frame: Frame | None, generation: object) -> ReviewAttempt | None:
+        if self.retry is None:
+            return None
         if (
-            generation is not self.retry_generation
+            generation is not self.retry.generation
             or not self.last
             or not self.last.same_view(frame)
             or frame.surface_seq > self.last.seq
         ):
-            self.retry_generation = None
-            return False
-        return True
+            self.retry = None
+        return self.retry
 
     def due(self, frame: Frame | None, now: float, activity: float, busy: bool) -> bool:
         if not frame or frame.desktop:
@@ -41,10 +48,9 @@ class ObservationPolicy:
         self.candidate = frame
         if busy or now < max(self.cooldown_until, self.eligible_at, activity + min(1, self.interval)):
             return False
-        self.rechecking = self.last is not None and self.last.same_view(frame)
-        if self.rechecking and self.retry_generation is None:
+        if self.last is not None and self.last.same_view(frame) and self.retry is None:
             return False
-        self.retry_generation = None
+        self.retry = None
         self.last = frame
         self.cooldown_until = now + self.interval
         return True

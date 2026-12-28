@@ -21,7 +21,7 @@ from ..domain.perception import SceneRevision, SceneSnapshot
 from ..domain.tasks import TaskBook
 from .intent import Candidate, IntentCache
 from .jobs import Jobs
-from .observation import ObservationPolicy
+from .observation import ObservationPolicy, ReviewAttempt
 from .playback import play
 from .tasks import Continuation, Request, Start, TaskManager
 from .tasks.monitoring import ReviewResult
@@ -853,8 +853,7 @@ class SessionController:
         tick = min(0.15, policy.interval / 2)
         scene = self.desktop.perception
         previous: SceneSnapshot | None = None
-        last_review: tuple[asyncio.Task[ReviewResult], object] | None = None
-        wait_for_scan = False
+        last_review: tuple[asyncio.Task[ReviewResult], ReviewAttempt] | None = None
         while True:
             await asyncio.sleep(tick)
             if previous and (
@@ -864,29 +863,24 @@ class SessionController:
             ):
                 previous = None
             if last_review is not None and last_review[0].done():
-                review_task, review_generation = last_review
+                review_task, attempt = last_review
                 if not review_task.cancelled() and review_task.exception() is None:
                     result = review_task.result()
-                    if result in {ReviewResult.STALE, ReviewResult.DEFERRED}:
-                        policy.retry_generation = review_generation
-                        wait_for_scan = result is ReviewResult.DEFERRED
+                    if result is ReviewResult.DEFERRED:
+                        # No goal question ran. Retain its budget and never repeat
+                        # watch votes already applied on this view.
+                        policy.retry = replace(attempt, goals_only=True)
+                    elif result is ReviewResult.STALE and not attempt.retried_stale:
+                        policy.retry = replace(attempt, retried_stale=True)
                 last_review = None
             if watch_serial != self.tasks.watch_serial:
                 watch_serial = self.tasks.watch_serial
                 last_review = None
                 policy.last = None
-                policy.retry_generation = None
-            if policy.retry_current(self.frame, scene.generation):
-                if wait_for_scan:
-                    # No question has run yet. Preserve the retry until this view
-                    # has a complete inventory and no blocking modal.
-                    latest = scene.snapshot()
-                    ready = latest is not None and latest.controls_complete and not latest.modal_active
-                    del latest
-                    if not ready:
-                        continue
-                # A stale read gets one quiet, rate-limited retry. Foreground
-                # commands own their own jobs and can revoke this wait.
+                policy.retry = None
+            retry = policy.retry_current(self.frame, scene.generation)
+            if retry:
+                # Both paths must respect stability, cooldown and revocation.
                 try:
                     await scene.wait_until_stable(
                         quiet=min(0.55, policy.interval),
@@ -898,6 +892,12 @@ class SessionController:
                     self.frame, scene.generation
                 ):
                     continue
+                if retry.goals_only:
+                    latest = scene.snapshot()
+                    ready = latest is not None and latest.controls_complete and not latest.modal_active
+                    del latest
+                    if not ready:
+                        continue
             busy = (
                 "work" in self.jobs
                 or "tts" in self.jobs
@@ -912,14 +912,13 @@ class SessionController:
             ):
                 current = scene.snapshot()
                 assert current is not None
+                attempt = retry or ReviewAttempt(scene.generation)
                 review = self.task_manager.background(
-                    self._work(), self.epoch, self.frame, goals_only=policy.rechecking and wait_for_scan
+                    self._work(), self.epoch, self.frame, goals_only=attempt.goals_only
                 )
                 if review is not None:
-                    task = self.scheduler.start("work", review)
-                    if not policy.rechecking:
-                        last_review = task, scene.generation
-                elif not policy.rechecking:
+                    last_review = self.scheduler.start("work", review), attempt
+                elif not retry:
                     self.scheduler.start("work", self._guide(previous, current))
                 previous = current
                 # Only the policy's latest comparison view survives this tick.
