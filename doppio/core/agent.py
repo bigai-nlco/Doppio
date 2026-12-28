@@ -875,7 +875,7 @@ async def plan_steps(
             state["current_request"] = (
                 f"Paused goal: {work.task.spec.effective_request}\nCurrent instruction: {text}"
             )
-            if any(kind == "constraint" for kind, _ in work.task.changes):
+            if work.task.needs_constraint_check:
                 state["current_request"] += (
                     "\nActive task: the wait is over. Continue only the unmet parts of the goal. "
                     "Keep all restrictions on what may change. Leave satisfied controls untouched."
@@ -1562,13 +1562,14 @@ async def plan_steps(
                 raise MissingTarget("The requested gesture could not be verified.")
         recovery.check()
         verify(action, allowed, work, frame)
-        if work.task and not isinstance(action, (Finish, Wait)):
-            await check_constraint(work, frame, action)
         if continuing_sequence and work.task and isinstance(action, (Click, Press)):
             work.task.check_new_action(action.model_dump(), frame)
         if work.task and not await check_plan(work, plan, action, state, checklist_view):
             work.state.clarification = None
             return
+        # check_plan can install constraints from the very first proposal.
+        if work.task and not isinstance(action, (Finish, Wait)):
+            await check_constraint(work, frame, action)
         if resumed_task and (
             not observation
             or not observation.current(work.desktop)
@@ -1987,7 +1988,6 @@ async def plan_steps(
                     and not approval
                     and frame
                     and work.task.changes
-                    and all(kind == "constraint" for kind, _ in work.task.changes)
                 ):
                     # A terminal click cannot request another action or plan. Only
                     # a verified transition can establish the final result.

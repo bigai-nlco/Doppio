@@ -725,6 +725,44 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(await self.admit("/resume 1"), Continuation)
         work.desktop.dispatch.assert_not_awaited()
 
+    async def test_repeated_failed_resumes_preserve_only_verified_input_order(self):
+        for phases in (False, True):
+            with self.subTest(phases=phases):
+                self.setUp()
+                goals = [f"Enable field {i}" for i in range(1, 7)]
+                item = (await self.admit(" then ".join(goals))).task
+                item.install_plan(goals, phases=phases, ordered=True)
+                work = replace(self.work, task=item)
+                work.history.start(item, work.ui.turn, self.show_view(1))
+                prefix = "p" if phases else "g"
+                for step in range(1, 6):
+                    item.choose_focus(None)
+                    votes = {
+                        f"{prefix}{k}": "visible" if k <= step else "remaining" for k in range(1, 7)
+                    }
+                    votes["progress"] = "remaining"
+                    self.assertEqual(await self.compare_step(work, step + 1, votes), "remaining")
+                self.manager.interrupt(work.state, 1, work.desktop.frame, manual=False)
+                await self.admit("/pause")
+                for seq in range(7, 16):
+                    self.show_view(seq)
+                    work.desktop.image_seq = seq
+                    work.ui.turn += 1
+                    work.models.ask.return_value = votes | {"sequence": "valid", prefix + "1": "unknown"}
+                    self.assertIsNone(await self.admit("/resume 1"))
+                    self.assertIsNone(item.completion)
+                    self.assertLessEqual(len(item.evidence), 36)
+                self.show_view(16)
+                work.desktop.image_seq = 16
+                work.ui.turn += 1
+                work.models.ask.return_value = votes | {"sequence": "valid"}
+                resumed = await self.admit("/resume 1")
+                self.assertIsInstance(resumed, Continuation)
+                self.assertEqual(resumed.history.frames, [work.desktop.frame])
+                item.choose_focus(None)
+                self.assertEqual(item.focus, (6,))
+                work.desktop.dispatch.assert_not_awaited()
+
     async def phase_takeover(self):
         task = (await self.admit("Enable labels then show legend")).task
         task.install_plan(["Enable labels", "show legend"], phases=True, ordered=True)
