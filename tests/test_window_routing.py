@@ -292,6 +292,18 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.assertFalse({"press", "click", "open", "key", "type"} & set(call.args[0]["available_ops"]))
         self.models.select.assert_not_awaited()
 
+    async def test_spoken_annotation_without_app_routing_rejects_a_keyboard_shortcut(self):
+        self.session.intents.route_applications = False
+        self.models.ask.return_value.pop("routing")
+        self.models.reason.return_value = plan("key", key="e", modifiers=["cmd"])
+        await self.present_for_guidance("Bring the previous window forward and circle the Export icon.")
+        self.assertFalse(self.emitted("action"))
+        self.models.ask.assert_awaited_once()
+        self.assertEqual(set(self.models.ask.await_args.args[1]), {"intent", "window", "visibility"})
+        self.models.reason.assert_awaited_once()
+        self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
+        self.models.select.assert_not_awaited()
+
     async def test_read_only_route_survives_present_and_clears_on_takeover(self):
         self.models.ask.return_value.update(routing="guide")
         self.models.reason.return_value = plan(
