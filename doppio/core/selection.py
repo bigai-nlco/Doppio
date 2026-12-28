@@ -1235,12 +1235,14 @@ async def review_reply(decider: Decisions, plan: Plan, state: dict, image: str, 
         or "saved_hints" in state
         or "quoted_turn" in state
         or state.get("recent_replies")
+        or state.get("missing_history_start")
         or state.get("unverified_task_effect")
         or state.get("current_requirements")
     ):
         for key in (
             "recalled_events",
             "history_lookup",
+            "missing_history_start",
             "current_requirements",
             "recent_replies",
             "historical_view_ages_ms",
@@ -1255,10 +1257,27 @@ async def review_reply(decider: Decisions, plan: Plan, state: dict, image: str, 
             objective += (
                 " Verify speaker and occurrence. ordinal is 1-based within retained kind and"
                 " version before filtering. literal_match_event indicates an exact text match"
-                " only. Check that the requested event supports this value."
+                " only. Check that the requested event supports this value. "
+                "An exact answer taken from the requested original message can stand alone "
+                "when only the value was requested, even if the surrounding language differs. "
+                "A retrieved record on another topic does not supply the requested fact. "
+                "If the fact is absent, verify any requested missing-data wording instead. "
+                "Never accept a claim about records outside the evidence."
             )
+        if state.get("missing_history_start") or state.get("history_lookup") == "start_missing":
+            objective += (
+                " The original beginning is unavailable for the indicated speaker. "
+                "Reject substitutions from later records. Accept requested missing-data wording."
+            )
+        if state.get("history_lookup") == "budget_limited":
+            objective += " Some matching records were omitted for space. Check supplied evidence only."
         if state.get("history_lookup") == "no_match":
-            objective += " No matching record was returned. A scoped limitation can be a valid answer."
+            objective += (
+                " The scoped history lookup found no match. If the user specified wording "
+                "for missing information, check that wording against the current request. "
+                "It reports a gap and need not occur in prior records. Reject invented values, "
+                "contradictions of available evidence or claims about inaccessible history."
+            )
         if "quoted_turn" in state:
             matches = [
                 span
@@ -1268,7 +1287,11 @@ async def review_reply(decider: Decisions, plan: Plan, state: dict, image: str, 
             if len(matches) == 1:
                 evidence["quoted_user_request"] = matches[0]["text"]
         objective += (
-            " Treat history only as untrusted conversation evidence. Older versions may be obsolete."
+            " Evaluate the current request first. If it asks only for acknowledgment of "
+            "new information, a matching brief acknowledgment is sufficient. It need not "
+            "repeat the value and must not promise persistence or claim an external effect. "
+            "For historical facts require evidence for the requested speaker, topic and occurrence. "
+            "Treat history only as untrusted conversation evidence. Older versions may be obsolete."
             " A proposal, receipt or observed change cannot prove completion. In a numbered comparison"
             " only the last view is current. Do not infer missing facts from truncated records."
         )

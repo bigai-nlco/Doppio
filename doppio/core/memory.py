@@ -7,11 +7,12 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 
 from ..domain.context import Conversation, Frame
-from ..domain.decisions import Rejected
+from ..domain.decisions import Rejected, question
 from ..domain.memory import Episode, RecallQuery, Timeline, WorkingMemory
 from ..domain.planning import TaskSpec
 from ..domain.saved_memory import terms
 from ..domain.tasks import Task, TaskBook, surface
+from .ports import Decisions
 from .saved_memory import SavedMemory
 from .scope import QUOTED
 from .workflows.visual_memory import VisualWindow
@@ -104,7 +105,7 @@ def routing_context(
     target = surface(frame)
     task = book.current or book.interrupted
     if not task and state.spans:
-        last = book.records.get(state.spans[-1].get("_task"))
+        last = book.records.get(state.last_task_id)
         if last and last.status == "finished":
             task = last
     result = {}
@@ -374,6 +375,7 @@ class RecallContext:
     paint: int = -1
     used: bool = False
     expires: float | None = None
+    missing_starts: frozenset[tuple[int, str]] = frozenset()
 
     async def compare_now(self, state: dict, frame: Frame) -> str:
         """Admit history while it is fresh. Never re-open the buffer for this answer."""
@@ -404,7 +406,52 @@ class RecallContext:
             spec.version if spec else 0,
             spec,
             bool(task and task.needs_review),
+            missing_starts=timeline.missing_starts(scope, view),
         )
+
+    def can_orient(self) -> bool:
+        """An older conversation may exceed the planner's tail. Never widen its scope."""
+        return (
+            not self.spec
+            and not self.saved
+            and self.quoted_turn is None
+            and not self.used
+            and not any(e.view is not None for e in self.events)
+            and sum(e.kind == "request" for e in self.events) > RECENT_SPANS
+        )
+
+    async def route(self, models: Decisions, text: str) -> RecallQuery | None:
+        # Decide the source before exposing recent replies that may echo an
+        # earlier value. The decision receives no history or screen content.
+        focus = await models.ask(
+            {"current_request": text},
+            {
+                "history_focus": question(
+                    "Which original record does the user explicitly ask to recall?",
+                    {
+                        "first_request": "The first user message or a detail from it.",
+                        "first_reply": "The assistant's first answer or suggestion.",
+                        "early_details": "A detail the user gave earlier in this conversation, "
+                        "without a specific position or recent correction.",
+                        "latest_request": "The immediately preceding user message or correction.",
+                        "latest_reply": "The most recent assistant answer or recommendation.",
+                        "other": "General knowledge, new information, acknowledgment, "
+                        "another position, other speaker, no recall or unclear.",
+                    },
+                )
+            },
+        )
+        return self.directed_query(focus.get("history_focus", ""))
+
+    def directed_query(self, focus: str) -> RecallQuery | None:
+        if not self.can_orient():
+            return None
+        if focus in ("first_request", "first_reply", "latest_request", "latest_reply"):
+            order, kind = focus.split("_")
+            return RecallQuery(kinds=[kind], earliest=order == "first", position=1)
+        if focus == "early_details":
+            return RecallQuery(kinds=["request"], earliest=True)
+        return None
 
     def initial(self, frame: Frame | None) -> dict:
         result = {}
@@ -417,7 +464,10 @@ class RecallContext:
             result["unverified_task_effect"] = True
         if self.spec and self.spec.changes:
             result["current_requirements"] = self.spec.context()
-        if self.events:
+        gaps = sorted(kind for version, kind in self.missing_starts if version == self.version)
+        if gaps:
+            result["missing_history_start"] = gaps
+        if self.events or gaps:
             available.append("text")
             replies = []
             for event in reversed(self.events):
@@ -447,11 +497,26 @@ class RecallContext:
             ]
             entry["ordinal"] = peers.index(event.number) + 1
             entry["retained"] = len(peers)
+            if (event.version, event.kind) in self.missing_starts:
+                entry["start_missing"] = True
         return entry
 
-    def search(self, query: RecallQuery) -> list[dict]:
+    def search(self, query: RecallQuery, *, topic: str = "") -> list[dict]:
+        return self._search(query, topic)[0]
+
+    def _search(self, query: RecallQuery, topic: str) -> tuple[list[dict], str]:
         now = time.monotonic()
         version = query.version or self.version
+        if (
+            query.earliest
+            and query.position is not None
+            and not (query.event or query.since_seconds)
+            and any(
+                v == version and (not query.kinds or kind in query.kinds)
+                for v, kind in self.missing_starts
+            )
+        ):
+            return [], "start_missing"
         matches = [
             e
             for e in self.events
@@ -469,27 +534,41 @@ class RecallContext:
         ordered = sorted(compact.values(), key=lambda e: e.number, reverse=not query.earliest)
         if query.position is not None:
             ordered = ordered[query.position - 1 : query.position]
+        elif topic:
+            # Reserve two relevant slots before adding opening context for
+            # cross-language recall. Charge in priority order, present in time order.
+            words = terms(topic)
+            overlap = {e.number: len(words & terms(e.text)) for e in ordered}
+            ranked = sorted(ordered, key=lambda e: (-overlap[e.number], e.truncated))
+            best = [e for e in ranked[:2] if overlap[e.number]]
+            ordered = list(dict.fromkeys([*best, *ordered[:2], *ranked]))
         budget = 1600
         result = []
+        overflow = False
         for event in ordered:
-            if len(result) == 4 or len(event.text) > budget:
+            if len(result) == 4:
                 break
+            if len(event.text) > budget:
+                overflow = True
+                continue
             result.append(self._ranked_entry(event, now))
             budget -= len(event.text)
-        return result if query.earliest else result[::-1]
+        result.sort(key=lambda e: e["id"])
+        return result, "budget_limited" if overflow else "matched" if result else "no_match"
 
-    async def resolve(self, query: RecallQuery, state: dict, image: str, frame: Frame | None):
+    async def resolve(
+        self, query: RecallQuery, state: dict, image: str, frame: Frame | None, *, directed=False
+    ):
         if self.used or not state.get("recall_available") or not state.get("reply_only"):
             raise Rejected("Recall is unavailable for this request.")
         self.used = True
         result = state.copy()
         available = result.pop("recall_available")
         result.pop("recent_replies", None)
-        result["recalled_events"] = (
-            self.search(query) if not query.visual or query.kinds or query.keyword or query.event else []
-        )
-        if not query.visual:
-            result["history_lookup"] = "matched" if result["recalled_events"] else "no_match"
+        topic = state["current_request"] if directed and query.position is None else ""
+        result["recalled_events"] = []
+        if not query.visual or query.kinds or query.keyword or query.event:
+            result["recalled_events"], result["history_lookup"] = self._search(query, topic)
         if self.spec:
             result["current_requirements"] = self.spec.context()
         if query.visual:

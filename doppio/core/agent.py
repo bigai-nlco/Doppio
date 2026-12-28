@@ -42,6 +42,7 @@ from ..domain.decisions import (
     MissingTarget,
     NeedsEvidence,
     PolicyDenied,
+    ProviderUnavailable,
     Rejected,
     Uncertain,
     UnclearEdit,
@@ -1042,6 +1043,21 @@ async def plan_steps(
             state.update(available_ops=sorted(allowed), reply_only=True)
             if recall and not recall.used:
                 state.update(recall.initial(frame))
+                if (
+                    intent == "reply_only"
+                    and "text" in state.get("recall_available", ())
+                    and recall.can_orient()
+                ):
+                    try:
+                        async with asyncio.timeout(3):
+                            query = await recall.route(work.models, text)
+                    except (TimeoutError, ConnectionError, ProviderUnavailable, Uncertain):
+                        # Optional source selection grants no authority. Keep the
+                        # ordinary read-only planner and its single scoped lookup.
+                        query = None
+                    check_memory()
+                    if query:
+                        state, image = await recall.resolve(query, state, image, frame, directed=True)
                 if recall.compare:
                     if not observation or not frame or not observation.current(work.desktop):
                         raise Rejected("No current foreground view for comparison.")

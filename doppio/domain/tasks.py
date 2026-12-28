@@ -632,7 +632,7 @@ class TaskBook:
 
     def clear(self) -> None:
         self.generation += 1
-        self.timeline.events.clear()
+        self.timeline.clear()
         self.records.clear()
         self.automatic = False
         self.offered = None

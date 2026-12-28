@@ -11,7 +11,7 @@ import aiohttp
 
 from ..config import Endpoint
 from ..core.ports import Metric
-from ..domain.decisions import Rejected
+from ..domain.decisions import ProviderUnavailable, Rejected
 
 
 def checked(response: aiohttp.ClientResponse) -> None:
@@ -80,6 +80,8 @@ async def check_model_response(response: aiohttp.ClientResponse, *, reasoning: b
                     message += " · JSON input requirement"
                 else:
                     message += " · request rejected"
+    if 500 <= response.status < 600:
+        raise ProviderUnavailable(message)
     raise Rejected(message)
 
 

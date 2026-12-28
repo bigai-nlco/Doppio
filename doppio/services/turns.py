@@ -341,7 +341,7 @@ class Turns:
         # A just-finished task stays the referent for one immediate follow-up only.
         scope = bound
         if idle and s.state.spans:
-            last = s.tasks.records.get(s.state.spans[-1].get("_task"))
+            last = s.tasks.records.get(s.state.last_task_id)
             if last and last.status == "finished" and last.target == surface(s.frame):
                 scope = last
         binding = s.visual_binding()
@@ -417,13 +417,25 @@ class Turns:
         )
         s.check_current()
         check_reply()
-        if success and replies and recall and idle and route == "reply_only" and source == "typed":
+        # An answer derived from a view-bound reply inherits the same restriction.
+        scoped = route == "screen_reply" or includes_screen_text
+        if (
+            success
+            and replies
+            and recall
+            and idle
+            and route == "reply_only"
+            and source == "typed"
+            and not scoped
+        ):
             s.learn(text, [])
         if success and replies and recall and not recall.saved:
-            screen = view if route == "screen_reply" else None
+            screen = view if scoped else None
             s.tasks.timeline.record(scope, "request", text, view=screen)
             s.tasks.timeline.record(scope, "reply", replies[-1], view=screen)
-            if idle:
+            if idle and scoped:
+                s.state.scoped_reply()
+            elif idle:
                 s.state.remember(s.turn, source, text)
                 if not recall.used:
                     s.state.summarize(state.memory)

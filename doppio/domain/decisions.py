@@ -7,6 +7,10 @@ class Rejected(Exception):
     """Do not dispatch, report the reason to the local operator."""
 
 
+class ProviderUnavailable(Rejected):
+    """The service could not supply a response. No decision was made."""
+
+
 class LocalAudioError(Rejected):
     def __init__(self, code: int, *, status: int = 0):
         self.code = code

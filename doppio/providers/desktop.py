@@ -8,7 +8,7 @@ import aiohttp
 
 from ..core.tracing import decision_group, speculative, wait_for_commit
 from ..domain.actions import Click, Plan
-from ..domain.decisions import Rejected, Uncertain, question
+from ..domain.decisions import ProviderUnavailable, Rejected, Uncertain, question
 from ..domain.tasks import TASK_INTENTS, TURN_INTENTS
 from .choices import Abstained
 from .gateway import Models
@@ -671,8 +671,10 @@ class DesktopModels(Models):
         except TimeoutError:
             self.metric("resolution_timeout", 1)
             raise
-        except (aiohttp.ClientError, Rejected):
+        except (aiohttp.ClientError, Rejected) as exc:
             self.metric("resolution_provider_error", 1)
+            if isinstance(exc, aiohttp.ClientError) and questions.keys() == {"history_focus"}:
+                raise ProviderUnavailable("History source unavailable.") from None
             raise
         except (ValueError, TypeError, KeyError):
             self.metric("resolution_invalid", 1)

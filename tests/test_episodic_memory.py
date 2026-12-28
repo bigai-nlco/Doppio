@@ -18,7 +18,7 @@ from doppio.core.selection import review_reply
 from doppio.core.workflows.visual_memory import VisualWindow
 from doppio.domain.actions import Plan, RecallPlan
 from doppio.domain.context import Conversation, Frame
-from doppio.domain.decisions import InvalidPlan
+from doppio.domain.decisions import InvalidPlan, PolicyDenied, ProviderUnavailable, Uncertain
 from doppio.domain.memory import RecallQuery, Timeline
 from doppio.domain.tasks import TaskBook
 from doppio.providers.desktop import DesktopModels
@@ -65,6 +65,32 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(all(r["truncated"] for r in result))
         self.assertEqual(len(ctx.initial(None)["recent_replies"][-1]["text"]), 240)
         self.assertNotIn("aaaa", repr(timeline.events))
+
+    def test_eviction_is_specific_to_speaker_view_and_version(self):
+        book = TaskBook()
+        task = book.begin("first task", None)
+        log = book.timeline
+        log.record(None, "request", "old view", view=(1,))
+        log.record(None, "reply", "original")
+        for _ in range(94):
+            log.record(None, "request", "later")
+        preview = deepcopy(book)
+        preview.timeline.record(None, "reply", "latest")
+        self.assertFalse(RecallContext.capture(log, None, view=(1,)).missing_starts)
+        self.assertEqual(
+            RecallContext.capture(preview.timeline, None, view=(1,)).missing_starts,
+            {(0, "request")},
+        )
+        self.assertFalse(RecallContext.capture(preview.timeline, None, view=(2,)).missing_starts)
+        self.assertEqual(RecallContext.capture(log, task).missing_starts, {(1, "request")})
+        book.amend(task, "second version")
+        self.assertNotIn("missing_history_start", RecallContext.capture(log, task).initial(None))
+        book.cancel(task, Conversation())
+        self.assertFalse(RecallContext.capture(log, task).missing_starts)
+        log.record(None, "request", "more")
+        self.assertEqual(RecallContext.capture(log, None).missing_starts, {(0, "reply")})
+        book.clear()
+        self.assertFalse(RecallContext.capture(log, None).missing_starts)
 
     def test_revision_task_preview_and_cancel(self):
         book = TaskBook()
@@ -213,6 +239,147 @@ class RecallSessionTests(unittest.IsolatedAsyncioTestCase):
         self.s.accept(dict(event="control", epoch=3, mode="stop"))
         self.assertFalse(self.log.events)
 
+    async def test_long_conversation_routes_original_speaker_before_planning(self):
+        other = self.s.tasks.create("Unrelated task", self.s.frame)
+        other.status = "paused"
+        self.log.record(other, "reply", "foreign")
+        for i in range(9):
+            self.log.record(None, "request", f"user {i}")
+            self.log.record(None, "reply", f"assistant {i}")
+
+        async def decide(state, questions, *args):
+            if "history_focus" in questions:
+                self.assertEqual(state, {"current_request": "opening suggestion?"})
+                return {"history_focus": "first_reply"}
+            return {"intent": "reply_only", "evidence_source": "text"}
+
+        self.policy.ask.side_effect = decide
+        await self.run_turn(text="opening suggestion?")
+        self.policy.reason.assert_awaited_once()
+        projected = self.policy.reason.await_args.args[0]
+        self.assertEqual([e["text"] for e in projected["recalled_events"]], ["assistant 0"])
+        self.assertNotIn("foreign", str(projected))
+        self.assertNotIn("recent_replies", projected)
+        self.assertNotIn("recall_available", projected)
+        self.policy.select.assert_awaited_once()
+
+    def test_topic_recall_can_reach_beyond_the_opening_records(self):
+        for i in range(12):
+            text = "Riverside depot reference" if i == 6 else f"background {i}"
+            self.log.record(None, "request", text)
+        ctx = RecallContext.capture(self.log, None)
+        query = ctx.directed_query("early_details")
+        records = ctx.search(query, topic="Which Riverside depot?")
+        self.assertEqual([r["ordinal"] for r in records], [1, 2, 3, 7])
+        self.assertEqual([r["ordinal"] for r in ctx.search(query)], [1, 2, 3, 4])
+
+    async def test_first_position_requires_original_for_both_speakers(self):
+        for n in range(1, 66):
+            self.log.record(None, "request", f"request {n}")
+            self.log.record(None, "reply", f"reply {n}")
+            if n not in {48, 49, 65}:
+                continue
+            for kind in ("request", "reply"):
+                ctx = RecallContext.capture(self.log, None)
+                query = ctx.directed_query("first_" + kind)
+                state, _ = await ctx.resolve(query, ctx.initial(None) | {"reply_only": True}, "", None)
+                self.assertNotIn("recall_available", state)
+                if n == 48:
+                    self.assertEqual(state["recalled_events"][0]["text"], kind + " 1")
+                else:
+                    self.assertEqual(state["history_lookup"], "start_missing")
+                    self.assertEqual(state["recalled_events"], [])
+                    retained = ctx.search(RecallQuery(kinds=[kind], earliest=True))
+                    self.assertTrue(retained[0]["start_missing"])
+                    self.assertEqual(retained[0]["text"], f"{kind} {n - 47}")
+                    self.assertEqual(
+                        ctx.search(RecallQuery(kinds=[kind], position=1))[0]["text"], f"{kind} {n}"
+                    )
+
+    async def test_topic_evidence_precedes_long_opening_context(self):
+        for i in range(12):
+            text = "Riverside depot" if i == 5 else "a" * 800 if i < 2 else "other"
+            self.log.record(None, "request", text)
+        ctx = RecallContext.capture(self.log, None)
+        state, _ = await ctx.resolve(
+            ctx.directed_query("early_details"),
+            ctx.initial(None) | {"reply_only": True, "current_request": "Which Riverside depot?"},
+            "",
+            None,
+            directed=True,
+        )
+        events = state["recalled_events"]
+        self.assertEqual(state["history_lookup"], "budget_limited")
+        self.assertEqual([e["ordinal"] for e in events], [1, 3, 4, 6])
+        self.assertEqual(events[-1]["text"], "Riverside depot")
+        self.assertLessEqual(sum(len(e["text"]) for e in events), 1600)
+        self.assertNotIn("recall_available", state)
+
+    async def test_unavailable_optional_source_keeps_restricted_planning_and_review(self):
+        for _ in range(7):
+            self.log.record(None, "request", "earlier")
+
+        async def decide(state, questions, *args):
+            if "history_focus" in questions:
+                raise failure
+            return {"intent": "reply_only", "composition": "single"}
+
+        self.policy.ask.side_effect = decide
+        for failure in (TimeoutError(), ConnectionError(), ProviderUnavailable(), Uncertain()):
+            self.policy.ask.reset_mock()
+            self.policy.reason.reset_mock()
+            self.policy.select.reset_mock()
+            await self.run_turn()
+            self.assertTrue(
+                any("history_focus" in call.args[1] for call in self.policy.ask.await_args_list),
+                type(failure).__name__,
+            )
+            self.policy.reason.assert_awaited_once()
+            state = self.policy.reason.await_args.args[0]
+            self.assertEqual(state["available_ops"], ["done", "fail"])
+            self.assertEqual(state["recall_available"], ["text"])
+            self.assertNotIn("recalled_events", state)
+            self.policy.select.assert_awaited_once()
+        failure = PolicyDenied("refused")
+        self.policy.reason.reset_mock()
+        self.policy.select.reset_mock()
+        await self.run_turn(error=True)
+        self.policy.reason.assert_not_awaited()
+        self.policy.select.assert_not_awaited()
+
+    async def test_source_timeout_cannot_publish_into_changed_memory(self):
+        for _ in range(7):
+            self.log.record(None, "request", "earlier")
+
+        async def decide(state, questions, *args):
+            if "history_focus" in questions:
+                self.s.state.summarize("changed")
+                raise TimeoutError
+            return {"intent": "reply_only"}
+
+        self.policy.ask.side_effect = decide
+        await self.run_turn(error=True)
+        self.policy.reason.assert_not_awaited()
+        self.policy.select.assert_not_awaited()
+
+    async def test_directed_recall_is_scoped_bounded_and_consumed_once(self):
+        for i in range(9):
+            self.log.record(None, "request", f"message {i}")
+        ctx = RecallContext.capture(self.log, None)
+        self.assertEqual(ctx.search(ctx.directed_query("latest_request"))[0]["text"], "message 8")
+        self.assertEqual(len(ctx.search(ctx.directed_query("early_details"))), 4)
+        latest = ctx.directed_query("latest_reply")
+        self.assertEqual(latest.kinds, ["reply"])
+        self.assertFalse(latest.earliest)
+        self.assertIsNone(ctx.directed_query("other"))
+        for changes in (dict(used=True), dict(quoted_turn=3), dict(saved=[{"kind": "note"}])):
+            self.assertIsNone(replace(ctx, **changes).directed_query("first_request"))
+        self.log.record(None, "reply", "screen", view=(1,))
+        self.assertFalse(RecallContext.capture(self.log, None, view=(1,)).can_orient())
+        self.assertFalse(
+            RecallContext.capture(self.log, self.s.tasks.create("task", self.s.frame)).can_orient()
+        )
+
     async def test_both_routes_recall_once_and_review_only_the_final_answer(self):
         self.log.record(None, "reply", "检查蓝色标题")
         for i in range(30):
@@ -251,6 +418,40 @@ class RecallSessionTests(unittest.IsolatedAsyncioTestCase):
         await self.run_turn(error=True)
         self.policy.select.assert_not_awaited()
         self.assertEqual(len(self.log.events), 1)
+
+    async def test_view_bound_questions_and_derived_answers_never_enter_idle_memory(self):
+        await self.run_turn(text="ordinary request")
+        original = self.s.state.memory
+        for seq, mode in enumerate(("switch", "takeover", "reset"), 2):
+            self.policy.reason.return_value = answer("private answer").model_copy(
+                update={"memory": "private summary"}
+            )
+            await self.run_turn("screen_reply", "private question")
+            self.policy.reason.return_value = answer("private followup")
+            await self.run_turn(text="private reference")
+            self.assertIn("private answer", str(self.policy.reason.await_args.args[0]))
+            self.assertEqual(self.s.state.memory, original)
+            self.assertNotIn("private", str(self.s.state.spans))
+            self.assertTrue(all(e.view for e in list(self.log.events)[-4:]))
+            if mode == "takeover":
+                self.send("takeover", serial=1)
+            elif mode == "reset":
+                self.send("view_changed")
+            self.send("frame", seq=seq, window="two", app="editor", image="fresh")
+            self.policy.reason.return_value = answer("ordinary answer")
+            await self.run_turn(text="ordinary request")
+            for state in (self.policy.reason.await_args.args[0], self.policy.select.await_args.args[1]):
+                self.assertNotIn("private", str(state))
+                self.assertEqual(state["memory"], original)
+            self.assertIn("ordinary request", str(self.policy.reason.await_args.args[0]))
+
+    async def test_screen_followup_consumes_finished_task_reference(self):
+        self.policy.reason.return_value = answer("prior result")
+        await self.run_turn("command", "prepare draft")
+        await self.run_turn("screen_reply", "read current view")
+        self.assertIn("prior result", str(self.policy.reason.await_args.args[0]))
+        await self.run_turn()
+        self.assertNotIn("recent_replies", self.policy.reason.await_args.args[0])
 
     async def test_window_change_retires_screen_text_before_second_pass(self):
         self.policy.reason.return_value = answer("screen detail")

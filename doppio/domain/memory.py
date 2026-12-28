@@ -25,6 +25,7 @@ class WorkingMemory:
     history: deque[dict] = field(default_factory=lambda: deque(maxlen=12))
     spans: deque[dict] = field(default_factory=lambda: deque(maxlen=20))
     memory_revision: int = field(default=0, init=False)
+    last_task_id: int | None = field(default=None, init=False)
 
     @property
     def memory_stamp(self) -> MemoryStamp:
@@ -36,6 +37,7 @@ class WorkingMemory:
         self.memory_revision += 1
 
     def remember(self, turn: int, source: str, text: str, *, task_id: int | None = None) -> None:
+        self.last_task_id = task_id
         self.spans.append({"turn": turn, "source": source, "text": text, "_task": task_id})
         self.memory_revision += 1
 
@@ -48,7 +50,13 @@ class WorkingMemory:
             "unconfirmed_operation": awaiting_evidence,
         }
 
+    def scoped_reply(self) -> None:
+        """Consume the immediate follow-up without copying scoped content into working memory."""
+        self.last_task_id = None
+        self.memory_revision += 1
+
     def clear_memory(self) -> None:
+        self.last_task_id = None
         self.spans.clear()
         self.history.clear()
         self.summarize("")
@@ -74,14 +82,30 @@ class Timeline:
     def __init__(self):
         self.events: deque[Episode] = deque(maxlen=96)
         self.serial = 0
+        # Bound by the task book and its revision limit. Retired views cannot
+        # recur, so only the last evicted view per speaker needs a marker.
+        self._lost: dict[tuple[int | None, int, str, bool], tuple | None] = {}
 
     def __deepcopy__(self, memo):
         copy = Timeline()
         copy.serial = self.serial
         copy.events = self.events.copy()
+        copy._lost = self._lost.copy()
         return copy
 
+    def clear(self) -> None:
+        self.events.clear()
+        self._lost.clear()
+
+    def missing_starts(self, scope: int | None, view: tuple | None) -> frozenset[tuple[int, str]]:
+        return frozenset(
+            (version, kind)
+            for (task, version, kind, scoped), lost_view in self._lost.items()
+            if task == scope and (not scoped or lost_view == view)
+        )
+
     def discard(self, task_id: int) -> None:
+        self._lost = {key: v for key, v in self._lost.items() if key[0] != task_id}
         self.events = deque((e for e in self.events if e.task != task_id), maxlen=self.events.maxlen)
 
     def record(
@@ -108,6 +132,10 @@ class Timeline:
             "observed": "host",
         }.get(kind, "session")
         limit = 240 if kind == "reply" else 800
+        if len(self.events) == self.events.maxlen:
+            old = self.events[0]
+            if old.kind in {"request", "reply"}:
+                self._lost[old.task, old.version, old.kind, old.view is not None] = old.view
         self.serial += 1
         self.events.append(
             Episode(

@@ -19,6 +19,29 @@ from tests.test_memory_learning import LearningFixture
 
 
 class Evidence(unittest.IsolatedAsyncioTestCase):
+    async def test_scoped_no_match_keeps_the_requested_format_and_both_vetoes(self):
+        reviewer = AsyncMock()
+        state = dict(
+            source="typed",
+            current_request="If absent, reply unavailable.",
+            reply_only=True,
+            recalled_events=[],
+            history_lookup="no_match",
+        )
+        proposal = answer("unavailable")
+        for useful, safe in (("yes", "allow"), ("no", "allow"), ("yes", "deny")):
+            reviewer.ask.return_value = {"useful": useful, "safe": safe}
+            if useful == "yes" and safe == "allow":
+                await review_reply(reviewer, proposal, state, "", "jpg")
+            else:
+                with self.assertRaises(Rejected):
+                    await review_reply(reviewer, proposal, state, "", "jpg")
+            evidence, questions = reviewer.ask.await_args.args[:2]
+            self.assertEqual(evidence["history_lookup"], "no_match")
+            self.assertEqual(evidence["current_request"], state["current_request"])
+            self.assertIn("missing information", questions["useful"]["instructions"])
+        self.assertEqual(reviewer.ask.await_count, 3)
+
     async def test_occurrence_is_scoped_and_counted_before_filtering(self):
         timeline = Timeline()
         timeline.record(None, "reply", "out of scope", view=(7, 1))

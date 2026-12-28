@@ -175,6 +175,13 @@ class Responses(JsonProvider[Reasoner]):
 
     async def reason(self, state: dict, image: str = "", *, mode="mac", fmt="jpg", effort=None) -> Plan:
         request = "Return the next step as JSON.\n"
+        if mode == "guide" and state.get("reply_only") and state.get("correct_reply_format"):
+            request = (
+                "Return only a JSON object. The user's formatting or length request applies "
+                "to the value of say, never to the JSON envelope. Even a short acknowledgment "
+                'requires {"alternatives":[{"op":"done"}],"say":"<answer>","more":false}. '
+                "Replace <answer> with the actual reply. No extra keys or lookup.\n"
+            )
         if state.get("correct_plan_format"):
             request += (
                 "The last response failed format validation. Nothing from it ran. Return one "

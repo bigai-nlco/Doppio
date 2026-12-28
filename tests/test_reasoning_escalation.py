@@ -6,6 +6,8 @@ import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock, patch
 
+import aiohttp
+
 from doppio.core.intent import classify
 from doppio.core.shortcuts import DirectChoices
 from doppio.core.workflows.windows import WindowRoute
@@ -14,6 +16,7 @@ from doppio.domain.decisions import (
     InvalidPlan,
     MissingTarget,
     PolicyDenied,
+    ProviderUnavailable,
     Rejected,
     Uncertain,
     UnclearTextEdit,
@@ -38,6 +41,16 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             "pick": question("Which?", {"a0": "Visible button", "none": "No target"}),
             "check_a0": question("Safe?", {"allow": "Safe", "deny": "Unsafe"}),
         }
+
+    async def test_reply_correction_preserves_the_envelope_for_short_answers(self):
+        api = Responses(Mock(), config().reasoning, 1, Mock())
+        state = {"reply_only": True, "correct_reply_format": True}
+        valid = '{"alternatives":[{"op":"done"}],"say":"Noted","more":false}'
+        with patch.object(api, "_json", AsyncMock(side_effect=["Noted", valid])) as call:
+            with self.assertRaises(InvalidPlan):
+                await api.reason(state, mode="guide")
+            self.assertIn("JSON envelope", call.await_args.args[1])
+            self.assertEqual((await api.reason(state, mode="guide")).say, "Noted")
 
     async def test_missing_target_question_requires_top_level_text_even_on_correction(self):
         api = Responses(Mock(), config().reasoning, 1, Mock())
@@ -625,6 +638,20 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertTrue(stopped.is_set())
         self.gateway._reasoning.resolve.assert_awaited_once()
+
+    async def test_optional_history_transport_failure_is_distinct_from_denial(self):
+        with self.assertRaises(ProviderUnavailable):
+            await check_model_response(Mock(status=503), reasoning=True)
+        self.gateway._decision.ask.side_effect = Uncertain()
+        self.gateway._reasoning.resolve.side_effect = aiohttp.ClientError()
+        focus = {"history_focus": question("Which source?", {"other": "No lookup"})}
+        with self.assertRaises(ProviderUnavailable):
+            await self.gateway.ask({}, focus)
+        with self.assertRaises(aiohttp.ClientError):
+            await self.gateway.ask({}, self.questions)
+        self.gateway._reasoning.resolve.side_effect = PolicyDenied()
+        with self.assertRaises(PolicyDenied):
+            await self.gateway.ask({}, focus)
 
     async def test_api_diagnostics_distinguish_quota_and_json_without_provider_text(self):
         for status, error, expected in (
