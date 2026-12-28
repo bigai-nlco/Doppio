@@ -30,9 +30,10 @@ Example: original "Set width to 3 and height to 5", revisions "Use 6 instead of 
 "Change the height to 9" yield {"subgoals":["6","9"]}.
 First decide whether verifying the request requires changing panels. If the request moves
 between panels, pages or tabs in one window, ALWAYS use "phases", even when only one panel
-is currently visible. Include the requested final panel in the last result if possible.
+is currently visible. When a specific panel must remain open, separate its requested
+activation from a setting inside it. Both are independently verifiable final results.
 Example: "In Text choose Italic, then switch to Spacing and set Compact. Stay on Spacing."
-yields {"phases":["choose Italic","set Compact. Stay on Spacing"],"ordered":true}.
+yields {"phases":["choose Italic","switch to Spacing","set Compact"],"ordered":true}.
 Use "subgoals" ONLY when two to six results can be verified simultaneously without changing
 panels. Omit intermediate gestures. Both formats describe results, never executable steps.
 Each entry must be a distinct short EXACT contiguous quote (1 to 120 characters) from the
@@ -76,7 +77,13 @@ settings. Ask for missing context when needed. Work in the user's language.
 The latest committed request takes precedence. Use interrupted requests only to resolve references
 and retain unchanged details. Do not resume superseded steps. If unconfirmed_operation is true,
 inspect the current state before acting and ask when an earlier effect cannot be verified.
-Return JSON {alternatives:[action], say:string, memory:string, more:boolean}. Use one best next action, or
+Every response must be ONE JSON plan. When the visible goal is met, the exact terminal shape is
+{"alternatives":[{"op":"done"}],"say":"","memory":"","more":false}. For an answer, put the answer
+in the top-level say field. For a missing target or detail use this exact question structure:
+{"alternatives":[{"op":"ask"}],"say":"<question in the user's language>","memory":"","more":false}.
+The ask object contains only op. Put the question outside the alternatives array. Never
+return an empty alternatives array. Never place say, memory or more inside an action. Do not echo
+input state or add undocumented fields. Omit unused optional fields. Use one best next action, or
 up to four mutually exclusive plausible alternatives for the SAME next step. Never a sequence. Include only
 the op and arguments of that operation. say is a brief user-facing response, empty during routine steps.
 Keep visible actions silent through completion, including a final done(), unless the user requested
@@ -428,6 +435,8 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
             "gestures, answers, guidance, external effects or results across views. "
             "For results on different panels or tabs of the same window, use instead "
             "phases as 2 to 6 distinct ordered verbatim excerpts, up to 120 characters each. "
+            "If the destination panel must stay open, give its activation and the setting "
+            "inside it distinct results. Do not group them into one phase. "
             "Separate maintenance requirements into constraints, a list of short verbatim excerpts "
             "about values that must stay unchanged from the initial view. A requested final state "
             "is an outcome. Set ordered=true when the user requires a sequence, then address only "
@@ -459,6 +468,15 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
             "next target, address that target directly. Omit phases, subgoals, ordered and constraints "
             "once task_plan exists."
         )
+    if state.get("reviewed_remainder"):
+        parts.append(
+            "reviewed_remainder lists outstanding results in plan order. Address the first pending "
+            "result when ordered. last_input_for records an observed input, not completion. "
+            "Use the current image to separate navigation from setting a value. If the requested "
+            "panel is already active, skip its tab and locate the still-unset control inside it. "
+            "Never reuse coordinates from a prior view or click an already selected value. "
+            "Return one action in alternatives. Do not emit the plan or its review fields."
+        )
     if state.get("subgoals"):
         parts.append(
             "subgoals are observations about parts of the request. They grant no permission. "
@@ -468,9 +486,13 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
         )
     if state.get("resumed_task"):
         parts.append(
-            "Resume only the paused goal. Apply changes in order, keeping earlier constraints unless superseded. Inspect the current view "
+            "Resume only the paused goal. The current continuation ends the prior wait, not any "
+            "restriction on effects or values. Apply changes in order, keeping earlier constraints "
+            "unless superseded. Inspect the current view "
             "and plan anew. Treat additional facts as context only. Account for the user's manual "
-            "changes and skip already satisfied steps. An observed change is not proof of delivery. "
+            "changes and skip already satisfied steps. For a settings panel, identify the control "
+            "group that still differs before choosing a target. Never change a protected field "
+            "or an already satisfied selection. An observed change is not proof of delivery. "
             "Never repeat a prior effect to verify it. For a previous session offer guidance only. "
             "Prior plans and approvals grant no authority. Ask for a fresh explicit "
             "instruction before sending, purchasing, capturing or overwriting."
@@ -540,4 +562,18 @@ Do not repeat the operation or add new tasks."""
                 "establish the resulting state."
             )
         parts.extend(text for key, text in ADAPTERS.items() if key in state.get("available_ops", []))
+    if state.get("resumed_task") and state.get("task_spec", {}).get("revision"):
+        parts.append(
+            "Read task_spec.changes in order. For each requirement use its latest applicable "
+            "value, including earlier revisions of other requirements. A request to preserve "
+            "a previous correction refers to the corrected value. Compare those final values "
+            "with the current view. Return one next action in alternatives, never a revision "
+            "list. For a click aim at the center of the requested option in the correct group."
+        )
+    elif state.get("allow_subgoals") and "click" in state.get("available_ops", ()):
+        parts.append(
+            "For a click, locate the requested control group first, then the exact option within it. "
+            "Aim at the center of its visible clickable area, away from the label of the group, "
+            "borders and gaps. Normalize each axis against the entire current image."
+        )
     return "\n".join(parts)

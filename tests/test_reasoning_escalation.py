@@ -11,6 +11,7 @@ from doppio.core.shortcuts import DirectChoices
 from doppio.core.workflows.windows import WindowRoute
 from doppio.domain.context import Frame
 from doppio.domain.decisions import (
+    InvalidPlan,
     MissingTarget,
     PolicyDenied,
     Rejected,
@@ -19,6 +20,7 @@ from doppio.domain.decisions import (
     question,
 )
 from doppio.domain.events import WindowEntry
+from doppio.providers import prompts
 from doppio.providers.choices import Abstained, Choices
 from doppio.providers.desktop import DesktopModels
 from doppio.providers.http import check_model_response
@@ -37,6 +39,21 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             "check_a0": question("Safe?", {"allow": "Safe", "deny": "Unsafe"}),
         }
 
+    async def test_missing_target_question_requires_top_level_text_even_on_correction(self):
+        api = Responses(Mock(), config().reasoning, 1, Mock())
+        nested = '{"alternatives":[{"op":"ask","say":"Which window?"}]}'
+        valid = '{"alternatives":[{"op":"ask"}],"say":"Which window?","more":false}'
+        with patch.object(api, "_json", AsyncMock(side_effect=[nested, nested, valid])) as call:
+            for correction in (False, True):
+                with self.assertRaises(InvalidPlan):
+                    await api.reason({"correct_plan_format": correction})
+                self.assertIn('{"alternatives":[{"op":"ask"}],"say":', call.await_args.args[0])
+            self.assertIn('{"alternatives":[{"op":"ask"}],"say":', call.await_args.args[1])
+            self.assertNotIn("Which window?", call.await_args.args[1])
+            answer = await api.reason({"correct_plan_format": True})
+            self.assertEqual(answer.say, "Which window?")
+            self.assertFalse(answer.more)
+
     async def test_outline_rejects_operations_permissions_and_mixed_plans(self):
         api = AsyncMock()
         for value in (
@@ -52,6 +69,73 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         api._json.return_value = "{}"
         self.assertIsNone((await Responses.outline(api, {}, "image")).subgoals)
 
+    async def test_resuming_revisions_preserves_each_change_and_target_veto(self):
+        spec = dict(
+            original="Use red in bold",
+            revision="Use italics instead of bold",
+            changes=[
+                {"revision": "Replace red with green"},
+                {"revision": "Use italics instead of bold"},
+            ],
+        )
+        state = dict(
+            source="typed",
+            current_request="Continue",
+            available_ops=["click"],
+            task_spec=spec,
+            resumed_task={"goal": spec["original"]},
+        )
+        proposal = plan("click", x=0.4, y=0.5)
+        proposal._reasoned = True
+        self.assertIn("task_spec.changes", prompts.instructions("mac", state))
+        self.assertNotIn(
+            "task_spec.changes", prompts.instructions("mac", state | {"resumed_task": None})
+        )
+        self.gateway._decide = AsyncMock(return_value={"pick": "none", "check_a0": "allow"})
+        with self.assertRaises(MissingTarget):
+            await self.gateway.select(proposal, state, "original")
+        snapshot, questions, *_ = self.gateway._decide.await_args.args
+        self.assertEqual(snapshot["task_spec"], spec)
+        self.assertIn("task_spec.changes", questions["pick"]["instructions"])
+
+    async def test_first_managed_click_marks_the_point_without_changing_selection_rules(self):
+        proposal = plan("click", x=0.7, y=0.25)
+        proposal._reasoned = True
+        state = dict(
+            source="typed", allow_subgoals=True, available_ops=["click"], current_request="Enable wrap"
+        )
+        self.gateway._decide = AsyncMock(return_value={"pick": "a0", "check_a0": "allow"})
+        with patch("doppio.providers.desktop.target_detail", return_value=("marked", "jpg")) as detail:
+            action = await self.gateway.select(proposal, state, "original")
+        detail.assert_called_once_with("original", (0.7, 0.25))
+        snapshot, questions, image, *_ = self.gateway._decide.await_args.args
+        self.assertEqual(image, "marked")
+        self.assertIn("gap", questions["pick"]["instructions"])
+        self.assertIn("check_a0", questions)
+        self.assertNotIn("prior_workflow", snapshot)
+        self.assertEqual(action, proposal.alternatives[0])
+
+    async def test_panel_click_keeps_independent_target_veto_on_marked_view(self):
+        state = {
+            "source": "typed",
+            "task_plan": {"phases": ["Select font", "Set spacing"]},
+            "current_request": "Change the document style",
+            "available_ops": ["click"],
+        }
+        proposal = plan("click", x=0.3, y=0.6)
+        proposal._reasoned = True
+        self.gateway._decide = AsyncMock(return_value={"pick": "none", "check_a0": "allow"})
+        with patch("doppio.providers.desktop.target_detail", return_value=("marked", "jpg")) as detail:
+            with self.assertRaises(MissingTarget):
+                await self.gateway.select(proposal, state, "original")
+        detail.assert_called_once_with("original", (0.3, 0.6))
+        snapshot, questions, image, *_ = self.gateway._decide.await_args.args
+        self.assertEqual(image, "marked")
+        self.assertIn("original full view", snapshot["image_layout"])
+        self.assertIn("active panel", questions["pick"]["instructions"])
+        self.assertNotIn("point_detail", state)
+        self.assertEqual(proposal.alternatives[0].x, 0.3)
+
     async def test_order_review_uses_only_a_marked_copy_of_the_selected_point(self):
         state = {"verify_outcome": True, "proposal": {"op": "click", "x": 0.4, "y": 0.3}}
         questions = {"next_step": question("Order?", {"match": "Yes", "unknown": "No"})}
@@ -59,8 +143,14 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         with patch("doppio.providers.desktop.target_detail", return_value=("marked", "jpg")) as detail:
             votes = await self.gateway.ask(state, questions, "original", "png")
         detail.assert_called_once_with("original", (0.4, 0.3))
+        marked = self.gateway._decide.await_args.args[0]
+        self.assertIn("original full view", marked["image_layout"])
         self.gateway._decide.assert_awaited_once_with(
-            state | {"point_detail": True}, questions, "marked", "jpg", None
+            state | {"point_detail": True, "image_layout": marked["image_layout"]},
+            questions,
+            "marked",
+            "jpg",
+            None,
         )
         self.assertNotIn("point_detail", state)
         self.assertEqual(votes, {"next_step": "unknown"})
