@@ -117,7 +117,10 @@ class IntentCache:
             ):
                 # An animated field can invalidate the last scan during ASR.
                 # A literal may also be the first command in an open form.
-                await self.desktop.visible_controls(budget=0.9 if literals(text) else 0.32)
+                await self.desktop.visible_controls(
+                    budget=0.9 if literals(text) else 0.32,
+                    route_only=origin.app != "com.google.Chrome",
+                )
                 if (
                     not origin.same_surface(self.desktop.frame)
                     or self.desktop.frame.surface_seq > origin.seq

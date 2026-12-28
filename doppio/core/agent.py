@@ -289,7 +289,8 @@ async def execute(
                     await route.move(work, proposal)
                     return
                 plan = Plan(alternatives=[proposal])
-                plan._goal = "gesture"
+                if not isinstance(proposal, SelectText) or not proposal.then:
+                    plan._goal = "gesture"
                 await plan_steps(work, text, source, guide=False, initial=plan)
                 return
         if route and route.operation and intent == "command" and source in {"typed", "speech"}:

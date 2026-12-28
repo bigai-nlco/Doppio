@@ -404,6 +404,10 @@ class NativeDesktop:
                 tab_origin=None,
                 wait_scan=None,
             )
+            if focus:
+                # Routing can use the independent focus probe. A caller
+                # waiting for a complete field inventory must keep waiting.
+                self._route_ready.set()
             self._controls_changed.set()
             self.changed.set()
             self.metric("scan_incomplete", 1)

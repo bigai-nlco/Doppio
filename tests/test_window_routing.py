@@ -546,6 +546,49 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.send("controls", window="window-" + A, seq=4, items=[], incomplete=True, document_focus=B)
         self.assertIsNone(self.session.frame.document_focus)
 
+    async def test_cold_focus_probe_wakes_intent_without_approving_a_field(self):
+        self.models.ask.return_value.update(window="w0", document="underline_on")
+        self.send("say", text='Unterstreiche "Orion"')
+        await self.drain()
+        self.models.ask.assert_not_awaited()
+        self.send("controls", window="window-" + A, seq=1, items=[], incomplete=True, document_focus=B)
+        await self.drain()
+        self.assertFalse(self.session.desktop.controls)
+        self.assertTrue(self.session.frame.controls_incomplete)
+        self.assertIn("underline_on", self.models.ask.await_args.args[1]["document"]["criteria"])
+        self.models.reason.assert_not_called()
+        self.models.select.assert_awaited_once()
+        (action,) = self.emitted("action")
+        self.assertEqual(action["action"]["op"], "select_text")
+        self.assertEqual(action["action"]["text"], "Orion")
+        self.assertFalse(self.emitted("question"))
+        self.send("receipt", id=action["id"], result="Input refused", reason="held", delivery="none")
+        await self.drain()
+        self.assertEqual(len(self.emitted("action")), 1)
+
+    async def test_focused_native_style_cannot_survive_a_change_of_editor(self):
+        self.send("controls", window="window-" + A, seq=1, items=[], incomplete=True, document_focus=B)
+
+        def switch(state, questions, *_):
+            self.assertIn("bold_on", questions["document"]["criteria"])
+            self.session.accept(frame(2))
+            self.send(
+                "controls", window="window-" + A, seq=2, items=[], incomplete=True, document_focus=C
+            )
+            return dict(
+                intent="command",
+                routing="general",
+                window="w0",
+                visibility="inspect",
+                document="bold_on",
+            )
+
+        self.models.ask.side_effect = switch
+        self.send("say", text="把“远行”设为粗体")
+        await self.drain()
+        self.models.ask.assert_awaited_once()
+        self.assertFalse(self.emitted("action"))
+
     async def test_settled_navigation_repeats_and_reverses_without_replanning(self):
         self.document(2)
         for index, (request, choice, lines) in enumerate(

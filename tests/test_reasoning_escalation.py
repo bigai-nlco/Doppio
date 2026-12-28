@@ -99,6 +99,43 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.gateway._decision.ask.await_args.args[1], questions)
 
+    async def test_duplicate_documents_require_positive_local_operation_and_target(self):
+        state = dict(source="typed", front_choice="w0", unique_choices=[], foreground_editor="Editor")
+        windows = {
+            "window": question("Where?", {"w0": "Editor 1", "w1": "Editor 2", "ask": "Unknown"}),
+            "visibility": question("Show?", {"inspect": "Keep", "present": "Raise"}),
+            "distinction": question("Which?", {"front": "Current", "unclear": "Unknown"}),
+        }
+        menu = windows | {
+            "routing": question("Route", {"general": "Here", "guide": "Point only"}),
+            "document": question("Operation", {"scroll_down": "Down", "plan": "Other"}),
+            "lines": question("Lines", {"n5": "Five", "other": "Other"}),
+        }
+        vote = dict(surface="here", routing="general", document="scroll_down", lines="n5")
+        self.gateway._decision.ask.return_value = vote.copy()
+        result = await self.gateway.ask(state, menu)
+        self.assertEqual((result["window"], result["distinction"]), ("w0", "front"))
+        self.assertNotIn("window", self.gateway._decision.ask.await_args.args[1])
+        self.gateway._reasoning.resolve.assert_not_awaited()
+        for changes in [
+            {"surface": "resolve"},
+            {"document": "plan"},
+            {"lines": "other"},
+            {"routing": "guide"},
+        ]:
+            self.gateway._decision.ask.side_effect = Abstained(vote | changes)
+            self.gateway._reasoning.resolve.return_value = dict(
+                window="ask", visibility="inspect", distinction="unclear"
+            )
+            self.assertEqual((await self.gateway.ask(state, menu))["window"], "ask")
+            self.assertEqual(self.gateway._reasoning.resolve.await_args.args[1], windows)
+        self.gateway._decision.ask.side_effect = None
+        self.gateway._decision.ask.return_value = dict(
+            window="w1", visibility="present", distinction="previous", routing="general", document="plan"
+        )
+        await self.gateway.ask(state | {"last_task_choice": "w1"}, menu)
+        self.assertEqual(self.gateway._decision.ask.await_args.args[1], menu)
+
     async def test_route_hint_alone_can_abstain_only_with_positive_result_and_window(self):
         entries = tuple(WindowEntry(key=c * 16, name="Studio", front=c == "a") for c in "ab")
         frame = Frame(1, "w", "studio", "private pixels", 1, target=entries[0].key)

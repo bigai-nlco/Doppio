@@ -74,9 +74,17 @@ def _foreground_choice(state: dict, questions: dict) -> dict:
     infer a window from an operation, the last task, or an abstention.
     """
     front = state.get("front_choice")
+    document = "document" in questions and state.get("foreground_editor")
     if (
         not front
-        or "document" in questions
+        or (
+            document
+            and (
+                state.get("unresolved_read_request")
+                or "reference" in questions
+                or state.get("last_task_choice") not in (None, front)
+            )
+        )
         or (front in state.get("unique_choices", ()) and not state.get("foreground_form"))
         or state.get("pending_question")
         or not any(
@@ -88,12 +96,23 @@ def _foreground_choice(state: dict, questions: dict) -> dict:
                 "foreground_form",
             )
         )
-        or not {"window", "visibility", "routing", "direct_target"} <= questions.keys()
+        or not {"window", "visibility", "routing"} <= questions.keys()
+        or (not document and "direct_target" not in questions)
         or ("distinction" not in questions and not state.get("foreground_form"))
         or front not in questions["window"]["criteria"]
     ):
         return questions
-    return {k: v for k, v in questions.items() if k not in {"window", "visibility", "distinction"}} | {
+    local = {k: v for k, v in questions.items() if k not in {"window", "visibility", "distinction"}}
+    if document:
+        local["surface"] = question(
+            "Which view is addressed? A viewport gesture, operation at the caret or edit of "
+            "text in the active document concerns this view. A line count is a distance, not "
+            "a window ordinal. Resolve app names alone, other documents, window numbers, "
+            "ambiguous references or any change of focus separately.",
+            {"here": "This focused document", "resolve": "Other or uncertain destination"},
+        )
+        return local
+    return local | {
         "surface": question(
             "Where does the instruction apply? A standalone key press targets the active keyboard focus in this window. Use here for a local gesture, this form or a new item in the current application. Use resolve for another app, window, document, ordinal, account or an unclear destination.",
             {
@@ -258,6 +277,16 @@ class DesktopModels(Models):
                 and routing_options(questions["routing"]["criteria"])
             )
             accepted.pop("surface", None)
+            doc_choice = accepted.get("document")
+            scoped_document = (
+                "document" in batch
+                and doc_choice in batch["document"]["criteria"]
+                and doc_choice != "plan"
+                and (
+                    doc_choice not in {"scroll_down", "scroll_up"}
+                    or accepted.get("lines") not in {None, "other"}
+                )
+            )
             if (
                 local == "here"
                 and (
@@ -270,9 +299,14 @@ class DesktopModels(Models):
                 )
                 and accepted.get("intent", "command" if state.get("source") == "typed" else None)
                 == "command"
-                and target_evidence
-                and state.get(target_evidence)
-                and accepted.get("direct_scope") in {"single", "outcome"}
+                and (
+                    scoped_document
+                    or (
+                        target_evidence
+                        and state.get(target_evidence)
+                        and accepted.get("direct_scope") in {"single", "outcome"}
+                    )
+                )
             ):
                 # The window determination is positive and independent. Leave
                 # any optional routing abstention to the usual general path.
