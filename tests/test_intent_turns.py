@@ -2031,6 +2031,29 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         self.policy.reason.assert_not_awaited()
         self.assertFalse(any(e["event"] in {"action", "prepare_app"} for e in self.events))
 
+    async def test_joint_guide_conflict_pauses_before_applying_a_constraint(self):
+        self.s.cfg.runtime.interruption_joint = True
+        self.s.settings = replace(self.s.settings, continuous=True)
+        self.s.intents.route_applications = True
+        item = self.s.tasks.begin("Export the document", self.s.frame)
+        work = self.s.start("work", asyncio.Event().wait())
+        self.policy.ask.return_value = dict(
+            interruption="interrupt", intent="update_constraint", composition="single", routing="guide"
+        )
+        self.s.heard("start", "")
+        self.s.heard("final", "Indiquez seulement le bouton pour exporter.")
+        await self.settle()
+        self.assertTrue(
+            {"interruption", "routing", "composition"} <= self.policy.ask.await_args.args[1].keys()
+        )
+        self.assertTrue(work.cancelled())
+        self.assertEqual(item.status, "paused")
+        self.assertFalse(item.changes)
+        self.assertTrue(any(e["event"] == "error" for e in self.events))
+        self.assertFalse(any(e["event"] == "action" for e in self.events))
+        self.parse.assert_not_awaited()
+        self.policy.reason.assert_not_awaited()
+
     async def test_joint_missing_interruption_never_resumes_or_applies_the_other_vote(self):
         self.s.cfg.runtime.interruption_joint = True
         item = self.s.tasks.begin("Draft", self.s.frame)

@@ -45,6 +45,10 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             ("command", "reference"),
             ("resume_task", "by_number"),
             ("semantic", "single"),
+            ("update_constraint", "single"),
+            ("queue_only", "single"),
+            ("revise_task", "single"),
+            ("supplement_task", "single"),
         ):
             self.gateway._decision.ask.return_value = dict(
                 intent=intent, composition=shape, routing="guide"
@@ -52,12 +56,13 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             with self.subTest(intent=intent, shape=shape), self.assertRaises(Rejected):
                 await classify(
                     self.gateway,
-                    "Zeige die Schaltfläche für #1",
+                    "Montrez seulement le bouton pour la tâche #1",
                     "typed",
                     "",
                     False,
                     [],
                     admit=True,
+                    interrupted={"goal": "Draft"},
                     continuous=True,
                 )
         self.gateway._reasoning.resolve.assert_not_awaited()

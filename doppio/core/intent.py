@@ -279,22 +279,23 @@ async def classify(
             result = {"intent": "command", **await models.ask(context, questions)}
         else:
             result = await models.ask(context, questions)
+        guide_route = "routing" in questions and result.get("routing") == "guide"
+        if guide_route and result["intent"] not in {
+            "command",
+            "guide",
+            "ignore",
+            "stop",
+            "cancel",
+        }:
+            # Only the command path carries this vote into admission. A single
+            # amendment or queued goal could otherwise regain input on resume.
+            raise Rejected("Please separate guidance from task instructions.")
         if result["intent"] == "content":
             return "content"
         if "composition" in questions and result["intent"] != "ignore":
             shape = result.get("composition")
-            if result["intent"] == "guide" or result.get("routing") == "guide":
-                # A structured retry could interpret the same text as executable work.
-                # Resolve the conflict with the user before binding any task.
-                if shape not in {None, "single"} or result["intent"] in {
-                    "semantic",
-                    "separate_task",
-                    "insert_task",
-                    "resume_task",
-                    "handback_task",
-                    "unclear_task",
-                }:
-                    raise Rejected("Please separate guidance from task instructions.")
+            if shape not in {None, "single"} and (result["intent"] == "guide" or guide_route):
+                raise Rejected("Please separate guidance from task instructions.")
             if (
                 shape == "plain_queue"
                 and result["intent"] == "queue_only"
