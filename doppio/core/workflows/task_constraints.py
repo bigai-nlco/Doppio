@@ -15,7 +15,7 @@ from .observation import read_current
 async def check_constraint(work: Work, frame: Frame | None, action: Action) -> None:
     """Veto only. Passing this check cannot grant an action or replace native review."""
     task = work.task
-    if not task or not any(kind == "constraint" for kind, _ in task.changes):
+    if not task or not task.needs_constraint_check:
         return
     desktop = work.desktop
     if not (
@@ -29,7 +29,10 @@ async def check_constraint(work: Work, frame: Frame | None, action: Action) -> N
     task.check_revision()
     binding = Observation.capture(desktop, frame)
     spec = task.spec
+    plan = task.plan
+    constraints = plan.constraints if plan else ()
     state = {
+        "constraints": constraints,
         "current_request": spec.effective_request,
         "proposal": action.model_dump(),
         "verify_outcome": True,
@@ -44,6 +47,8 @@ async def check_constraint(work: Work, frame: Frame | None, action: Action) -> N
     prompts = {
         "constraint_check": question(
             "Identify the actual target of the proposed step in the current view. "
+            "Apply amendments in order. Revisions replace conflicting requirements only. "
+            "Details can narrow the request but never grant new authority. "
             "Check the change it would cause, not whether the entire task is finished. "
             "Does it advance a requested result without changing any protected control or value? "
             "For a resumed task, the later resume instruction supersedes the pause only. "
@@ -63,7 +68,11 @@ async def check_constraint(work: Work, frame: Frame | None, action: Action) -> N
         not votes
         or votes.get("constraint_check") != "within"
         or not binding.current(desktop)
+        or work.task is not task
         or task.spec != spec
+        or task.plan is not plan
+        or (plan and plan.constraints != constraints)
+        or not reviewable(desktop, desktop.frame)
         or task.revision_pending
         or task.target != surface(desktop.frame)
         or task.status != "running"
@@ -100,7 +109,7 @@ async def verify_transition(
 
     def eligible():
         if task.resumed:
-            return bool(task.changes) and all(kind == "constraint" for kind, _ in task.changes)
+            return bool(task.changes)
         return check_stop and not task.fence and not task.changes and task.proposals == 1
 
     def current():

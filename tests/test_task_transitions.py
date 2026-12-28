@@ -142,11 +142,12 @@ class TaskTransitions(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await verify_transition(work, before, after, check_stop=True))
         self.policy.ask.assert_not_awaited()
 
-    async def resume_with_click(self, allowed, final):
+    async def resume_with_click(self, allowed, final, *, command=None):
         self.send("frame", seq=1, app="editor", window="A", image=picture("blue"))
         item = self.s.tasks.create("Adjust contrast", self.s.frame)
         item.status = "paused"
-        item.amend("", "", constraint="Do not change the background")
+        if not command:
+            item.amend("", "", constraint="Do not change the background")
         plan = Plan(alternatives=[dict(op="click", x=0.4, y=0.6)], more=False)
         plan._goal = "gesture"
         self.policy.reason.return_value = plan
@@ -173,12 +174,46 @@ class TaskTransitions(unittest.IsolatedAsyncioTestCase):
 
         self.s.output = output
         self.send("frame", seq=2, app="editor", window="A", image=picture("white"))
-        self.send("say", text="/resume 1")
+        self.send("say", text=command or "/resume 1")
         async with asyncio.timeout(4):
             await asyncio.gather(self.s.jobs["work"], return_exceptions=True)
             await asyncio.sleep(0)
         self.policy.reason.assert_awaited_once()
         return item
+
+    async def test_detail_veto_blocks_the_first_action(self):
+        item = await self.resume_with_click("outside", "valid", command="/detail Keep the background")
+        self.assertEqual(item.changes, [("detail", "Keep the background")])
+        self.assertIn("Keep the background", self.policy.ask.await_args.args[0]["current_request"])
+        self.assertIn("constraint_check", self.policy.ask.await_args.args[1])
+        self.assertEqual(item.proposals, 0)
+        self.assertFalse(any(e["event"] == "action" for e in self.events))
+
+    async def test_revision_checks_transition_before_crediting_a_click(self):
+        item = await self.resume_with_click(
+            "within", "unknown", command="/revise Adjust contrast without changing the background"
+        )
+        self.assertEqual(item.changes[0][0], "revision")
+        self.assertIn("transition", self.policy.ask.await_args.args[1])
+        self.assertEqual(item.proposals, 1)
+        self.assertIsNone(item.completion)
+        self.assertEqual(item.status, "review")
+
+    async def test_new_plan_restriction_vetoes_its_first_click(self):
+        self.send("frame", seq=1, app="editor", window="A", image=picture("blue"))
+        self.policy.reason.return_value = Plan(
+            alternatives=[dict(op="click", x=0.4, y=0.6)],
+            subgoals=["Adjust contrast"],
+            constraints=["Keep the background"],
+        )
+        self.policy.ask.return_value = {"intent": "command", "constraint_check": "unknown"}
+        self.send("say", text="Adjust contrast. Keep the background")
+        with self.assertRaisesRegex(Rejected, "task restrictions"):
+            await asyncio.wait_for(self.s.jobs["work"], 2)
+        state, questions, _ = self.policy.ask.await_args.args
+        self.assertIn("constraint_check", questions)
+        self.assertEqual(state["constraints"], ("Keep the background",))
+        self.assertFalse(any(e["event"] == "action" for e in self.events))
 
     async def test_constraint_denial_never_dispatches_or_retries(self):
         item = await self.resume_with_click("outside", "valid")
