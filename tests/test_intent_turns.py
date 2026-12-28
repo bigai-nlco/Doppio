@@ -627,6 +627,90 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.s.tasks.records)
         self.policy.reason.assert_not_called()
 
+    async def test_question_about_current_selection_gets_a_view_not_a_task_goal(self):
+        task = self.paused("Select italics")
+        other = self.paused("An unrelated private task")
+        self.policy.ask.side_effect = [{"intent": "semantic"}, {"evidence_source": "visible"}]
+        await self.say(dict(kind="reply", text="Which font style is selected? No edits."))
+        check = self.policy.ask.await_args
+        self.assertEqual(set(check.args[0]), {"current_request"})
+        self.assertNotIn(other.goal, str(check))
+        state, image = self.policy.reason.await_args.args[:2]
+        self.assertEqual(image, "image")
+        self.assertTrue(state["reply_only"])
+        self.assertEqual(set(state["available_ops"]), {"done", "fail"})
+        self.assertEqual((task.status, other.status), ("paused", "paused"))
+
+    async def test_earlier_requirement_does_not_request_pixels(self):
+        self.paused("Choose a font")
+        self.policy.ask.side_effect = [{"intent": "semantic"}, {"evidence_source": "text"}]
+        await self.say(dict(kind="reply", text="Which font did I request?"))
+        self.assertFalse(self.policy.reason.await_args.args[1])
+
+    async def test_changed_view_during_evidence_choice_never_reaches_the_planner(self):
+        self.paused("Choose a font")
+
+        async def decide(state, questions):
+            if "evidence_source" in questions:
+                self.send("frame", app="editor", window="two", image="different", seq=2)
+                return {"evidence_source": "visible"}
+            return {"intent": "semantic"}
+
+        self.policy.ask.side_effect = decide
+        await self.say(dict(kind="reply", text="What is currently selected?"), error=True)
+        self.policy.reason.assert_not_awaited()
+
+    async def test_lost_constraint_cannot_resume_a_numbered_task(self):
+        one = self.paused("Format the title")
+        other = self.paused("Review the table")
+        self.policy.ask.return_value = {"intent": "update_constraint", "composition": "reference"}
+        await self.say(
+            dict(
+                kind="pause_task",
+                text="Preserve the text in #1 and keep it paused.",
+                reference="number",
+                mention="#1",
+            ),
+            error=True,
+        )
+        self.assertTrue(one.revision_pending)
+        self.assertFalse(other.revision_pending)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertFalse(one.snapshot()["resumable"])
+        self.policy.reason.assert_not_awaited()
+
+    async def test_malformed_change_uses_local_id_for_hold_only(self):
+        first = self.paused("Task one")
+        second = self.paused("Task two")
+        await self.say(
+            dict(kind="update_constraint", text="Do not edit #2", reference="number", mention="#1"),
+            error=True,
+        )
+        self.assertFalse(first.revision_pending)
+        self.assertTrue(second.revision_pending)
+        self.assertFalse(first.changes or second.changes)
+
+    async def test_missing_reference_does_not_offer_a_different_task(self):
+        first = self.paused("Task one")
+        second = self.paused("Task two")
+        await self.say(
+            dict(kind="update_constraint", text="Do not edit #2", reference="unknown"), error=True
+        )
+        self.assertIsNone(self.s.turns.pending)
+        self.assertFalse(first.revision_pending)
+        self.assertTrue(second.revision_pending)
+
+    async def test_foreign_window_never_owns_a_failed_constraint(self):
+        first = self.paused("Task one")
+        first.target = ("other", "other", None)
+        second = self.paused("Task two")
+        await self.say(
+            dict(kind="update_constraint", text="Do not edit #1", reference="number", mention="#2"),
+            error=True,
+        )
+        self.assertFalse(first.revision_pending or second.revision_pending)
+
     async def test_visible_screen_answer_has_no_task_or_scroll_authority(self):
         self.parse.return_value = '{"single":{"kind":"ask_screen","scope":"visible"}}'
         self.send("say", text="Which heading is visible?")

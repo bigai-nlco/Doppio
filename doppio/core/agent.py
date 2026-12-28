@@ -62,7 +62,7 @@ from .memory import RECENT_OPERATIONS, RecallContext, budget_history, compact_re
 from .scope import asks_for_instructions, may_have_more_steps, names_button
 from .shortcuts import DirectChoices
 from .workflows.captions import acknowledge_edit, apply_change
-from .workflows.checklist import check_plan, may_propose_subgoals, review_checklist
+from .workflows.checklist import check_plan, may_propose_subgoals, review_checklist, reviewed_remainder
 from .workflows.context import Work
 from .workflows.delegation import anchors, current_board, delegate, manual_move
 from .workflows.direct_edits import direct_edit, exact_edit_receipt, remember_insertion, revision_for
@@ -93,6 +93,7 @@ from .workflows.navigation import (
 from .workflows.observation import Observation
 from .workflows.outcomes import TurnGoal
 from .workflows.stages import review_phases
+from .workflows.task_constraints import check_constraint, verify_transition
 from .workflows.video import scan
 from .workflows.visual_links import visual_result
 from .workflows.windows import InputRecovery, WindowRoute
@@ -982,6 +983,11 @@ async def plan_steps(
             state["current_request"] = (
                 f"Paused goal: {work.task.spec.effective_request}\nCurrent instruction: {text}"
             )
+            if any(kind == "constraint" for kind, _ in work.task.changes):
+                state["current_request"] += (
+                    "\nActive task: the wait is over. Continue only the unmet parts of the goal. "
+                    "Keep all restrictions on what may change. Leave satisfied controls untouched."
+                )
         if answered:
             state["pending_question"] = answered
         if selected:
@@ -1170,6 +1176,19 @@ async def plan_steps(
             # Supply only coarse historical phases to the first ordinary planner.
             # The independent reviewer, policy and dispatch still see the original state.
             planner_state = state
+            remainder = reviewed_remainder(work, checklist_view) if step and not guide else None
+            if remainder:
+                planner_state = state | {"reviewed_remainder": remainder}
+                if state["task_plan"].get("phases"):
+                    # Locations belong to the previous view. Keep the operation and
+                    # receipt for context, without inviting replay on another panel.
+                    planner_state["recent_operations"] = [
+                        entry | {"action": {"op": "click"}}
+                        if entry.get("action", {}).get("op") == "click"
+                        and not entry.get("unconfirmed_operation")
+                        else entry
+                        for entry in state.get("recent_operations", ())
+                    ]
             if (
                 not step
                 and not guide
@@ -1207,8 +1226,8 @@ async def plan_steps(
                 if guide and intent == "reply_only" and not image:
                     plan = await repair_reply(state)
                 else:
-                    # A new managed task can also repair its very first malformed
-                    # plan before any proposal. Never replay a prior external effect.
+                    # A format failure is not an action refusal. A later step needs a
+                    # current independent review of every preceding local input.
                     fresh_task = (
                         not step
                         and work.task is not None
@@ -1218,10 +1237,13 @@ async def plan_steps(
                         and work.settings.control
                         and not proactive
                     )
+                    reviewed_step = (
+                        remainder is not None and not proactive and not state.get("continuous")
+                    )
                     if (
                         corrected_format
                         or guide
-                        or not (state.get("continuous") or fresh_task)
+                        or not (state.get("continuous") or fresh_task or reviewed_step)
                         or not image
                         or not frame
                         or not frame.same_view(work.desktop.frame)
@@ -1230,16 +1252,32 @@ async def plan_steps(
                         raise
                     # One bounded replacement per turn, before selection. Transport
                     # failures, refusals and dispatched operations never enter here.
+                    check_memory()
+                    if reviewed_step and reviewed_remainder(work, checklist_view) != remainder:
+                        raise
                     method = None
                     corrected_format = True
                     work.desktop.metric("plan_correction", 1)
                     async with asyncio.timeout(4):
                         plan = await work.models.reason(
-                            state | {"correct_plan_format": True}, image, mode="mac", effort="none"
+                            (planner_state if reviewed_step else state) | {"correct_plan_format": True},
+                            image,
+                            mode="mac",
+                            effort="none",
                         )
-                    work.ui.check_current()
+                    check_memory()
                     if not frame.same_view(work.desktop.frame):
                         raise Rejected("The view changed before the corrected step was ready.") from None
+                    if reviewed_step:
+                        candidate = plan.alternatives[0]
+                        if (
+                            reviewed_remainder(work, checklist_view) != remainder
+                            or len(plan.alternatives) != 1
+                            or candidate.op not in {"click", "press", "ask", "fail", "done"}
+                            or (isinstance(candidate, Click) and candidate.button != "left")
+                        ):
+                            raise Rejected("The corrected step requires a fresh review.") from None
+                        continuing_sequence = True
             if isinstance(plan, WorkflowPlan):
                 check_memory()
                 if (
@@ -1358,6 +1396,7 @@ async def plan_steps(
             continue
         if (
             observed_input
+            and not resumed_task
             and not goal.surface
             and observed_input.same_view(frame)
             and plan._reasoned
@@ -1452,6 +1491,19 @@ async def plan_steps(
                 review = state | {"literal_edit": True} if quick is plan else state
                 if ambiguous_history:
                     review = review | {"ambiguous_history": True}
+                if (
+                    resumed_task
+                    and work.task
+                    and work.task.progress
+                    and image
+                    and not guide
+                    and not plan.more
+                    and len(plan.alternatives) == 1
+                    and proposed.op == "done"
+                ):
+                    # Completion of resumed work needs a visual result vote, even
+                    # when the planner stops silently after a successful receipt.
+                    review = review | {"verify_outcome": True}
                 if (
                     consulted
                     and plan.say.strip()
@@ -1750,6 +1802,8 @@ async def plan_steps(
                 raise MissingTarget("The requested gesture could not be verified.")
         recovery.check()
         verify(action, allowed, work, frame)
+        if work.task and not isinstance(action, (Finish, Wait)):
+            await check_constraint(work, frame, action)
         if continuing_sequence and work.task and isinstance(action, (Click, Press)):
             work.task.check_new_action(action.model_dump(), frame)
         if work.task and not await check_plan(work, plan, action, state, checklist_view):
@@ -2132,6 +2186,23 @@ async def plan_steps(
                     )
                     work.ui.check_current()
                     goal.observed(frame, current, work.desktop)
+                    if (
+                        work.task
+                        and not work.settings.continuous
+                        and not (approval or answered or guide or proactive or plan.say)
+                        and source in {"typed", "speech"}
+                        and intent == "command"
+                        and isinstance(action, Click)
+                        and action.button == "left"
+                        and (goal.scope == "outcome" or (resumed_task and goal.scope == "sequence"))
+                        and await verify_transition(work, frame, current, check_stop=True)
+                    ):
+                        # A settled local result can end an inspection request. No
+                        # action, reply or permission is derived from this comparison.
+                        check_memory()
+                        work.task.proof = "visual"
+                        work.desktop.metric("transition_verified", 1)
+                        return
                     if goal.surface and isinstance(action, Click) and not state.get("background"):
                         activated_labels.clear()
                         navigation_progress = "activated_button"
@@ -2170,6 +2241,27 @@ async def plan_steps(
                             work.task.proof = "visual"
                         work.desktop.metric("silent_finish", 1)
                         return
+                elif (
+                    resumed_task
+                    and work.task
+                    and not work.task.plan
+                    and not work.task.checklist
+                    and isinstance(action, Click)
+                    and action.button == "left"
+                    and not approval
+                    and frame
+                    and work.task.changes
+                    and all(kind == "constraint" for kind, _ in work.task.changes)
+                ):
+                    # A terminal click cannot request another action or plan. Only
+                    # a verified transition can establish the final result.
+                    current = await work.desktop.settle(frame, quiet=0.12)
+                    work.ui.check_current()
+                    if await verify_transition(work, frame, current):
+                        work.task.proof = "visual"
+                    # Neither a successful comparison nor a refusal can be
+                    # replaced with a weaker gesture receipt.
+                    return
                 elif (
                     work.desktop.timed_input or (work.task and (work.task.checklist or work.task.plan))
                 ) and (

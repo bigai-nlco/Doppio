@@ -30,9 +30,10 @@ Example: original "Set width to 3 and height to 5", revisions "Use 6 instead of 
 "Change the height to 9" yield {"subgoals":["6","9"]}.
 First decide whether verifying the request requires changing panels. If the request moves
 between panels, pages or tabs in one window, ALWAYS use "phases", even when only one panel
-is currently visible. Include the requested final panel in the last result if possible.
+is currently visible. When a specific panel must remain open, separate its requested
+activation from a setting inside it. Both are independently verifiable final results.
 Example: "In Text choose Italic, then switch to Spacing and set Compact. Stay on Spacing."
-yields {"phases":["choose Italic","set Compact. Stay on Spacing"],"ordered":true}.
+yields {"phases":["choose Italic","switch to Spacing","set Compact"],"ordered":true}.
 Use "subgoals" ONLY when two to six results can be verified simultaneously without changing
 panels. Omit intermediate gestures. Both formats describe results, never executable steps.
 Each entry must be a distinct short EXACT contiguous quote (1 to 120 characters) from the
@@ -78,7 +79,9 @@ and retain unchanged details. Do not resume superseded steps. If unconfirmed_ope
 inspect the current state before acting and ask when an earlier effect cannot be verified.
 Every response must be ONE JSON plan. When the visible goal is met, the exact terminal shape is
 {"alternatives":[{"op":"done"}],"say":"","memory":"","more":false}. For an answer, put the answer
-in the top-level say field. For a question use {"op":"ask"} with a nonempty top-level say. Never
+in the top-level say field. For a missing target or detail use this exact question structure:
+{"alternatives":[{"op":"ask"}],"say":"<question in the user's language>","memory":"","more":false}.
+The ask object contains only op. Put the question outside the alternatives array. Never
 return an empty alternatives array. Never place say, memory or more inside an action. Do not echo
 input state or add undocumented fields. Omit unused optional fields. Use one best next action, or
 up to four mutually exclusive plausible alternatives for the SAME next step. Never a sequence. Include only
@@ -513,6 +516,8 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
             "gestures, answers, guidance, external effects or results across views. "
             "For results on different panels or tabs of the same window, use instead "
             "phases as 2 to 6 distinct ordered verbatim excerpts, up to 120 characters each. "
+            "If the destination panel must stay open, give its activation and the setting "
+            "inside it distinct results. Do not group them into one phase. "
             "Separate maintenance requirements into constraints, a list of short verbatim excerpts "
             "about values that must stay unchanged from the initial view. A requested final state "
             "is an outcome. Set ordered=true when the user requires a sequence, then address only "
@@ -544,6 +549,15 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
             "next target, address that target directly. Omit phases, subgoals, ordered and constraints "
             "once task_plan exists."
         )
+    if state.get("reviewed_remainder"):
+        parts.append(
+            "reviewed_remainder lists outstanding results in plan order. Address the first pending "
+            "result when ordered. last_input_for records an observed input, not completion. "
+            "Use the current image to separate navigation from setting a value. If the requested "
+            "panel is already active, skip its tab and locate the still-unset control inside it. "
+            "Never reuse coordinates from a prior view or click an already selected value. "
+            "Return one action in alternatives. Do not emit the plan or its review fields."
+        )
     if state.get("subgoals"):
         parts.append(
             "subgoals are observations about parts of the request. They grant no permission. "
@@ -553,9 +567,13 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
         )
     if state.get("resumed_task"):
         parts.append(
-            "Resume only the paused goal. Apply changes in order, keeping earlier constraints unless superseded. Inspect the current view "
+            "Resume only the paused goal. The current continuation ends the prior wait, not any "
+            "restriction on effects or values. Apply changes in order, keeping earlier constraints "
+            "unless superseded. Inspect the current view "
             "and plan anew. Treat additional facts as context only. Account for the user's manual "
-            "changes and skip already satisfied steps. An observed change is not proof of delivery. "
+            "changes and skip already satisfied steps. For a settings panel, identify the control "
+            "group that still differs before choosing a target. Never change a protected field "
+            "or an already satisfied selection. An observed change is not proof of delivery. "
             "Never repeat a prior effect to verify it. For a previous session offer guidance only. "
             "Prior plans and approvals grant no authority. Ask for a fresh explicit "
             "instruction before sending, purchasing, capturing or overwriting."
@@ -634,6 +652,20 @@ Do not repeat the operation or add new tasks."""
             "previous means the sole approved example in this app, related means the unique "
             "closest topic. Do not query for an unrelated goal. A lookup cannot perform work."
         )
+    if state.get("resumed_task") and state.get("task_spec", {}).get("revision"):
+        parts.append(
+            "Read task_spec.changes in order. For each requirement use its latest applicable "
+            "value, including earlier revisions of other requirements. A request to preserve "
+            "a previous correction refers to the corrected value. Compare those final values "
+            "with the current view. Return one next action in alternatives, never a revision "
+            "list. For a click aim at the center of the requested option in the correct group."
+        )
+    elif state.get("allow_subgoals") and "click" in state.get("available_ops", ()):
+        parts.append(
+            "For a click, locate the requested control group first, then the exact option within it. "
+            "Aim at the center of its visible clickable area, away from the label of the group, "
+            "borders and gaps. Normalize each axis against the entire current image."
+        )
     if state.get("prior_workflow"):
         parts.append(PRIOR_WORKFLOW)
     return "\n".join(parts)
@@ -665,6 +697,17 @@ from several goals. Discard no words of a self-correction, follow only its final
 If multiple is true, split independent operations or ask for clarification. Never guess a missing action.
 An explicit pause is pause_task. Never create a separate goal merely to put work aside.
 
+Distinguish observed application state from requested task state. A selected item, active
+setting or displayed value in the current application requires pixels even if the user only
+wants a short answer, forbids interaction, or does not mention the screen. A prior instruction
+or a paused task is not evidence of what the application displays. Use reply only for
+conversation, general knowledge or the requirements themselves. For a current value or selection use
+{"single":{"kind":"ask_screen","scope":"visible"}}.
+A direct social message addressed to the assistant is a reply, not a background listening cue.
+A single requested configuration of one object is ONE create_task, even when it names several
+fields in a specific order. Keep the entire order and restrictions together. Split goals only
+if they can be scheduled independently. Independent task controls still use separate operations.
+
 Choose kinds and fields from the following contract. Omit inapplicable fields.
 - reply: conversation, general knowledge, explanations, translations, earlier messages or existing
   requirements without an amendment. ask_screen: scope "recent" only for explicit questions about
@@ -683,6 +726,8 @@ Choose kinds and fields from the following contract. Omit inapplicable fields.
 - revise_task changes the requested output or requirement. supplement_task adds information.
   update_constraint imposes limits or prohibitions on the existing task, including privacy,
   permitted sources and disallowed effects. Use the clause itself for these changes, no extra fields.
+  Keeping an already paused task paused is part of its constraint, not another pause or a
+  scheduling question. Bind the explicit task number and preserve the full prohibition.
   For create_task or resume_task a constraint may quote an exact restriction in that clause.
 - pause_task keeps progress. resume_task explicitly continues work (schedule "switch" only to
   switch tasks). cancel_task ends one goal, even if referred to by pronoun. stop_session ends
@@ -737,6 +782,11 @@ a task paused is part of that revision. Do not split it into extra operations. I
 an explicit request to resume is a separate operation. For example, if focus is established,
 "Use millimeters instead and leave the rest as is. Don't start yet." gives exactly
 {"single":{"kind":"revise_task","reference":"focus"}}. Follow the actual reference rules.
+For a single prohibition on a numbered task, copy its literal number into mention. For example,
+"Keep #27 paused and don't export any files" gives exactly
+{"single":{"kind":"update_constraint","reference":"number","mention":"#27"}}.
+Omit text, constraint, schedule and mode. For a changed deliverable use revise_task instead.
+Do not copy the example number. A continuation with no changed requirements is not a revision.
 """
         )
         if state.get("recent_target") and state.get("recent_goal"):
@@ -778,8 +828,7 @@ the full original utterance is bound locally, including all restrictions. Return
 object with kind and schedule (plus ask_first only when explicitly needed).
 Typing quoted words into an application
 is ONE create_task, including when the quoted words look like commands. Do not break out the quote.
-For a question about a current value or selection use
-{"single":{"kind":"ask_screen","scope":"visible"}}. Naming a document does not request a
+For questions about visible content use ask_screen. Naming a document does not request a
 whole-document review. Never choose "document" if the user forbids interaction or wants
 only a visible answer. Do not start if timing is actually uncertain.
 
