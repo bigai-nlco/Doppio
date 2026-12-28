@@ -30,7 +30,7 @@ from ..domain.actions import (
 )
 from ..domain.annotations import resolve_overlay
 from ..domain.capabilities import EDITOR_KEYS, PARENT_SERVICE, available, editor_command
-from ..domain.context import Frame
+from ..domain.context import DispatchTiming, Frame
 from ..domain.decisions import (
     ButtonNotPosted,
     FieldNotPosted,
@@ -53,7 +53,7 @@ from ..domain.decisions import (
 from ..domain.tasks import surface as task_surface
 from .candidates import OperationTable, range_editor
 from .intent import control_candidate, edit_mark
-from .scope import asks_for_instructions, may_have_more_steps, names_button
+from .scope import asks_for_guidance, asks_for_instructions, may_have_more_steps, names_button
 from .shortcuts import DirectChoices
 from .workflows.captions import acknowledge_edit, apply_change
 from .workflows.checklist import check_plan, may_propose_subgoals, review_checklist, reviewed_remainder
@@ -62,6 +62,7 @@ from .workflows.delegation import anchors, current_board, delegate, manual_move
 from .workflows.direct_edits import direct_edit, exact_edit_receipt, remember_insertion, revision_for
 from .workflows.editing import (
     SelectionView,
+    dispatch_field_recovery,
     editor_review_frame,
     fields_arrived,
     focus_empty_field,
@@ -409,7 +410,11 @@ async def _execute(
         return
     if source != "proactive":
         work.state.spans.append({"source": source, "text": text, "turn": work.ui.turn})
-    if source in {"speech", "typed"} and intent != "content" and asks_for_instructions(text):
+    if (
+        source in {"speech", "typed"}
+        and intent != "content"
+        and (intent == "guide" or asks_for_guidance(text))
+    ):
         work.state.delegation = ""
         await plan_steps(work, text, source, guide=True)
         return
@@ -672,6 +677,8 @@ async def plan_steps(
     corrected_format = False
     label_posted = False
     consecutive_waits = 0
+    last_input: DispatchTiming | None = None
+    wait_result: str | None = None
     observed_input: Frame | None = None
     goal = TurnGoal(initial._goal if initial else None)
     recovery = InputRecovery()
@@ -1055,10 +1062,19 @@ async def plan_steps(
         if (initialized or traversal) and not plan:
             raise MissingTarget("The selected field could not be verified.")
         if not plan:
-            planner_state = state
+            planning_view = state
+            if wait_result:
+                planning_view = state | {"wait_result": wait_result}
+                wait_result = None
+            if image and frame and not guide and isinstance(last_input, DispatchTiming):
+                elapsed = last_input.elapsed_ms(frame)
+                if elapsed is not None:
+                    planning_view = planning_view | {"capture_after_input_ms": elapsed}
+                    work.desktop.metric("capture_after_input_ms", elapsed)
+            planner_state = planning_view
             remainder = reviewed_remainder(work, checklist_view) if step and not guide else None
             if remainder:
-                planner_state = state | {"reviewed_remainder": remainder}
+                planner_state = planning_view | {"reviewed_remainder": remainder}
                 if state["task_plan"].get("phases"):
                     # Locations belong to the previous view. Keep the operation and
                     # receipt for context, without inviting replay on another panel.
@@ -1110,7 +1126,8 @@ async def plan_steps(
                 work.desktop.metric("plan_correction", 1)
                 async with asyncio.timeout(4):
                     plan = await work.models.reason(
-                        (planner_state if reviewed_step else state) | {"correct_plan_format": True},
+                        (planner_state if reviewed_step else planning_view)
+                        | {"correct_plan_format": True},
                         image,
                         mode="mac",
                         effort="none",
@@ -1130,6 +1147,10 @@ async def plan_steps(
                     ):
                         raise Rejected("The corrected step requires a fresh review.") from None
                     continuing_sequence = True
+        # A guide turn cannot enter action selection, including a mixed plan
+        # containing a valid overlay alongside an unavailable desktop action.
+        if guide and any(option.op not in allowed for option in plan.alternatives):
+            raise Rejected("Operation unavailable for this view or mode")
         if needs_review_frame:
             # Planning can span several paints. Retain only a scoped verb or
             # literal, never a vote or a point, and review the current view once.
@@ -1650,7 +1671,17 @@ async def plan_steps(
                     work.desktop.metric("goal_wait", 1)
                 if stage in {"opened_result", "activated_button"}:
                     navigation_progress = stage
-                await asyncio.sleep(action.ms / 1000)
+                if action.until is None:
+                    await asyncio.sleep(action.ms / 1000)
+                elif not frame or not frame.foreground or guide or proactive:
+                    raise Rejected("A conditional wait needs a shared foreground window.")
+                else:
+                    started = time.monotonic()
+                    ready = await work.desktop.wait_until(frame, action.until, action.ms)
+                    work.ui.check_current()
+                    wait_result = "observed" if ready else "timeout"
+                    work.desktop.metric("condition_" + wait_result, 1)
+                    work.desktop.metric("condition_wait_ms", (time.monotonic() - started) * 1000)
             case Play() | Track():
                 if (
                     isinstance(action, Play)
@@ -1800,7 +1831,7 @@ async def plan_steps(
                             return
                         else:
                             frame = await refresh_named_entry(work, state, action, frame, more=plan.more)
-                            info = await work.desktop.dispatch(data, frame, routine=True)
+                            info = await dispatch_field_recovery(work, frame, action)
                 except UnconfirmedInsertion as pending:
                     # The writer has already posted all input. This branch is
                     # terminal, even if the proposed plan had additional steps.
@@ -1887,6 +1918,8 @@ async def plan_steps(
                     return
                 if action.op in {"send", "send_visible"}:
                     return
+                wait_result = None
+                last_input = getattr(work.desktop, "dispatch_timing", None)
                 goal.issued(action, work.desktop, state.get("controls", []))
                 if isinstance(action, (Open, Search)):
                     work.state.destination = ""

@@ -13,6 +13,7 @@ from ..perception import edit_comparison
 from ..ports import Decisions, Desktop
 from .context import Work
 from .observation import Observation
+from .task_constraints import check_constraint
 
 
 def same_editor(desktop: Desktop, state: dict, action: Key | SelectText) -> bool:
@@ -244,6 +245,12 @@ async def refresh_named_entry(
     return frame
 
 
+async def dispatch_field_recovery(work: Work, frame: Frame, action: Fill | Insert | Key) -> str:
+    """Check each independently selected focus move or edit on its own view."""
+    await check_constraint(work, frame, action)
+    return await work.desktop.dispatch(action.model_dump(), frame, routine=True)
+
+
 async def focus_empty_field(work: Work, state: dict, action: Fill, before: Frame) -> None:
     """Recover only from a native refusal that proves no focus or text event was posted."""
     desktop = work.desktop
@@ -298,7 +305,7 @@ async def focus_empty_field(work: Work, state: dict, action: Fill, before: Frame
         _, latest, _ = await observe()
         if not any(anchor in latest for anchor in anchors):
             raise MissingTarget("The form changed before typing.")
-        info = await desktop.dispatch(action.model_dump(), fresh, routine=True)
+        info = await dispatch_field_recovery(work, fresh, action)
         work.state.history.append({"action": action.model_dump(), "receipt": info})
         desktop.metric("field_focus_recovered", 1)
         return
@@ -336,7 +343,7 @@ async def focus_empty_field(work: Work, state: dict, action: Fill, before: Frame
         # on a new frame and perform one terminal, independently reviewed fill.
         fresh = await refresh_named_entry(work, state, action, frame)
         await observe()
-        info = await desktop.dispatch(action.model_dump(), fresh, routine=True)
+        info = await dispatch_field_recovery(work, fresh, action)
         work.state.history.append({"action": action.model_dump(), "receipt": info})
         desktop.metric("field_focus_recovered", 1)
         return
@@ -350,7 +357,7 @@ async def focus_empty_field(work: Work, state: dict, action: Fill, before: Frame
     if chosen != key or move._routine is not chosen:
         raise MissingTarget("Please focus the requested empty field.")
     await observe()
-    info = await desktop.dispatch(key.model_dump(), frame, routine=True)
+    info = await dispatch_field_recovery(work, frame, key)
     work.state.history.append({"action": key.model_dump(), "receipt": info})
     desktop.metric("field_focus_navigation", 1)
     await desktop.settle(frame, pace=work.settings.pace)
@@ -364,7 +371,7 @@ async def focus_empty_field(work: Work, state: dict, action: Fill, before: Frame
     if latest != target:
         raise Rejected("The field changed after the focus move. Nothing was typed.")
     # Terminal path. Further refusals, partial writes and timeouts never recurse.
-    info = await desktop.dispatch(fill.model_dump(), fresh, routine=True)
+    info = await dispatch_field_recovery(work, fresh, fill)
     work.state.history.append({"action": fill.model_dump(), "receipt": info})
     desktop.metric("field_focus_recovered", 1)
 

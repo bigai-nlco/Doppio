@@ -2,6 +2,8 @@
 
 import asyncio
 import time
+from collections.abc import Callable, Coroutine
+from contextlib import AbstractContextManager
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -63,6 +65,7 @@ class IntentCache:
         self.route_applications = False
         self.applications: frozenset[str] = frozenset()
         self._current: Candidate | None = None
+        self.prepare_review: Callable[[str], Coroutine[None, None, AbstractContextManager]] | None = None
 
     def preview_delay(self) -> float:
         """Back off on revised realtime text. A final transcript never waits here."""
@@ -151,25 +154,56 @@ class IntentCache:
                 await wait_for_commit()
             self.metric("field_menu", len(direct.table.fields))
         revision = self.desktop.control_revision
-        intent = await interpret(
-            self.models,
-            self.state,
-            text,
-            source,
-            continuous=self.route_applications,
-            interrupted=interrupted,
-            admit=admit,
-            joint=joint,
-            windows=route,
-            direct=direct,
-            non_editing_page=(
-                self.desktop.service == "other"
-                and self.desktop.frame is not None
-                and self.desktop.frame.foreground
-                and not self.desktop.editor
-                and not any(item["role"].endswith("Field") for item in self.desktop.controls)
-            ),
-        )
+        paint = self.desktop.image_revision
+        preparation = None
+        if (
+            self.prepare_review
+            and direct
+            and (direct.button or direct.menu)
+            and not direct.table
+            and not direct.frame.controls_incomplete
+            # Leave tiny frames and structured field decisions on their ordinary paths.
+            and 64 * 1024 <= len(direct.frame.image) <= 3_000_000
+        ):
+            preparation = self.scheduler.speculate(self.prepare_review(direct.frame.image))
+            self.metric("review_image_started", 1)
+        try:
+            intent = await interpret(
+                self.models,
+                self.state,
+                text,
+                source,
+                continuous=self.route_applications,
+                interrupted=interrupted,
+                admit=admit,
+                joint=joint,
+                windows=route,
+                direct=direct,
+                non_editing_page=(
+                    self.desktop.service == "other"
+                    and self.desktop.frame is not None
+                    and self.desktop.frame.foreground
+                    and not self.desktop.editor
+                    and not any(item["role"].endswith("Field") for item in self.desktop.controls)
+                ),
+            )
+        finally:
+            # No wait on the critical path. Jobs observes failures and retires cancellation.
+            if preparation and not preparation.done():
+                preparation.cancel()
+        if (
+            preparation
+            and not preparation.cancelled()
+            and preparation.done()
+            and not preparation.exception()
+            and intent == "command"
+            and direct
+            and direct.attempted
+            and direct.frame.same_view(self.desktop.frame)
+            and paint == self.desktop.image_revision
+            and revision == self.desktop.control_revision
+        ):
+            direct.prepared_review = preparation.result()
         if (
             intent in TASK_INTENTS
             or intent in TURN_INTENTS

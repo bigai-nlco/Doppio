@@ -160,7 +160,7 @@ class FieldContract(unittest.IsolatedAsyncioTestCase):
         work.desktop.dispatch.assert_not_called()
 
     def editor_setup(self):
-        work = Mock()
+        work = Mock(task=None)
         work.settings = Settings.start(Control(event="control", mode="start", epoch=1, apps=["gmail"]))
         work.state = Conversation()
         work.desktop.service = "gmail"
@@ -483,6 +483,8 @@ class FieldContract(unittest.IsolatedAsyncioTestCase):
             "unbound",
             "stale",
             "rejected",
+            "block_tab",
+            "block_fill",
         ):
             with self.subTest(case=case):
                 work, _, before = self.editor_setup()
@@ -498,9 +500,18 @@ class FieldContract(unittest.IsolatedAsyncioTestCase):
                     "effect": "stop" if case == "suggestion" else "focus_only",
                 }
                 target = dict(EMPTY, id="4" * 16)
+                if case in {"block_tab", "block_fill"}:
+                    before = work.desktop.frame = replace(before, received=time.monotonic())
+                    work.task = TaskBook().begin("Fill the summary", before)
+                    work.task.amend("", "Leave the other fields unchanged")
+                    work.models.ask.side_effect = [
+                        work.models.ask.return_value,
+                        {"constraint_check": "outside" if case == "block_tab" else "within"},
+                        {"constraint_check": "outside"},
+                    ]
 
                 async def move(*args, work=work, before=before, target=target, case=case, **kwargs):
-                    work.desktop.frame = Frame(2, "w", before.app, "new view", 1)
+                    work.desktop.frame = Frame(2, "w", before.app, "new view", time.monotonic())
                     work.desktop.controls = [target, BUTTON]
                     if case == "changed":
                         work.desktop.service = "gmail"
@@ -550,8 +561,15 @@ class FieldContract(unittest.IsolatedAsyncioTestCase):
                         await attempt
                     self.assertEqual(
                         work.desktop.dispatch.await_count,
-                        0 if case in ("uncertain", "suggestion", "denied") else 1,
+                        0 if case in ("uncertain", "suggestion", "denied", "block_tab") else 1,
                     )
+                    if case in {"block_tab", "block_fill"}:
+                        checks = work.models.ask.await_args_list[1:]
+                        self.assertEqual(
+                            [(c.args[0]["proposal"]["op"], c.args[2]) for c in checks],
+                            [("key", before.image)]
+                            + ([("fill", "new view")] if case == "block_fill" else []),
+                        )
 
     def track_editor_launch(self, work, source):
         book = TaskBook()

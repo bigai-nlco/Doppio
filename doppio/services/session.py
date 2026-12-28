@@ -4,6 +4,7 @@ import asyncio
 import errno
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 
 from ..adapters.desktop import NativeDesktop
@@ -923,11 +924,17 @@ class SessionController:
             # A cold scan finished during routing. Reconsider an unresolved
             # window once with the new evidence. Never redirect a bound turn.
             self.record("routing_refreshed", 1)
+            guidance = intent == "guide"
             with self.task_manager.resolving(work, request, origin):
                 intent, route, direct = await self.intents.resolve_turn(text, source)
             self.check_current()
             if not origin.same_surface(self.frame):
                 raise Rejected("Window changed while identifying the task.")
+            # The scan may resolve the window, never grant input for the same request.
+            if guidance and intent in {"command", "launch", "navigate"}:
+                intent, direct = "guide", None
+            elif guidance and intent not in {"guide", "ignore", "stop", "cancel"}:
+                raise Rejected("The guidance request changed during window selection. Please clarify.")
         # A previously committed request can finish routing during an aside.
         # Hold its admission too, so it cannot change the task under the voter.
         await self._wait_for_output()
@@ -953,7 +960,17 @@ class SessionController:
         self.record(
             "intent_" + intent
             if intent
-            in {"ignore", "stop", "content", "command", "launch", "navigate", "clarify", "cancel"}
+            in {
+                "ignore",
+                "stop",
+                "content",
+                "command",
+                "guide",
+                "launch",
+                "navigate",
+                "clarify",
+                "cancel",
+            }
             else "intent_other",
             1,
         )
@@ -987,9 +1004,16 @@ class SessionController:
             if decision.intent != intent:
                 # A reclassified request must not inherit a shortcut from another goal.
                 route = direct = None
-            await execute(
-                replace(work, task=decision.task), text, source, decision.intent, route, direct=direct
-            )
+            review = direct.prepared_review if direct else None
+            with review or nullcontext():
+                await execute(
+                    replace(work, task=decision.task),
+                    text,
+                    source,
+                    decision.intent,
+                    route,
+                    direct=direct,
+                )
 
     def overlay(self, action: Overlay) -> None:
         self.emit("overlay", marks=self.state.update(action))

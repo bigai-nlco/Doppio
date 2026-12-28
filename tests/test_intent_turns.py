@@ -804,6 +804,87 @@ class SemanticSessions(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("scroll", self.policy.reason.await_args.args[0]["available_ops"])
         self.assertFalse(any(e["event"] == "action" for e in self.events))
 
+    async def test_refreshed_window_cannot_turn_guidance_into_a_structured_edit(self):
+        self.s.settings = replace(self.s.settings, continuous=True)
+        self.s.intents.route_applications = True
+        key = "a" * 16
+        self.send(
+            "frame",
+            app="editor",
+            window="one",
+            image="image",
+            seq=2,
+            target=key,
+            windows=[
+                dict(key=key, name="Editor", front=True),
+                dict(key="b" * 16, name="Preview", front=False),
+            ],
+        )
+
+        async def vote(state, questions):
+            if self.policy.ask.await_count == 1:
+                self.send(
+                    "controls",
+                    window="one",
+                    seq=2,
+                    items=[dict(id="c" * 16, role="AXButton", label="Next")],
+                )
+                return dict(
+                    intent="command",
+                    composition="single",
+                    routing="guide",
+                    window="ask",
+                    visibility="inspect",
+                )
+            return dict(intent="semantic", composition="single")
+
+        self.policy.ask.side_effect = vote
+        await self.say(
+            dict(kind="create_task", text="Zeig mir die Schaltfläche Next", schedule="now"), error=True
+        )
+        self.assertEqual(self.policy.ask.await_count, 2)
+        self.parse.assert_not_awaited()
+        self.policy.reason.assert_not_awaited()
+        self.assertFalse(self.s.tasks.records)
+
+    async def test_structured_annotation_cannot_start_a_writable_task(self):
+        self.policy.ask.return_value = {"intent": "command", "composition": "compound"}
+        self.policy.reason.return_value = plan("click", x=0.5, y=0.5)
+        await self.say(
+            dict(kind="create_task", schedule="now", text="Point to the Save button. "),
+            dict(kind="create_task", schedule="queue", text="Queue the next draft."),
+            error=True,
+        )
+        self.assertEqual(self.policy.reason.await_args.kwargs["mode"], "guide")
+        self.assertTrue(self.s.tasks.records[1].guidance_only)
+        self.assertEqual(len(self.s.tasks.records), 1)
+        self.policy.select.assert_not_awaited()
+
+    async def test_structured_resume_preserves_guidance_even_when_the_goal_was_writable(self):
+        item = self.paused("Export the page")
+        self.policy.reason.return_value = plan("click", x=0.5, y=0.5)
+        await self.say(
+            dict(
+                kind="resume_task",
+                reference="number",
+                mention="#1",
+                text="Resume #1 and only point to the Export button.",
+                constraint="only point to the Export button",
+            ),
+            error=True,
+        )
+        self.assertTrue(item.guidance_only)
+        self.assertEqual(self.policy.reason.await_args.kwargs["mode"], "guide")
+        self.policy.select.assert_not_awaited()
+
+    async def test_guidance_is_scoped_to_the_individual_clause_and_excludes_quoted_content(self):
+        await self.say(
+            dict(kind="create_task", schedule="queue", text="稍后圈出保存按钮。"),
+            dict(kind="create_task", schedule="queue", text='Then type "Point to the Save button".'),
+        )
+        self.assertTrue(self.s.tasks.records[1].guidance_only)
+        self.assertFalse(self.s.tasks.records[2].guidance_only)
+
     async def test_read_only_and_guidance_reject_application_writes(self):
         for kind, settings in (("guide", {"form": "point"}), ("ask_screen", {"scope": "document"})):
             with self.subTest(kind=kind):

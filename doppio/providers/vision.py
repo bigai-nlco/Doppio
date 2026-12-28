@@ -101,11 +101,13 @@ def target_detail(image: str, point: tuple[float, float]) -> tuple[str, str]:
     return base64.b64encode(buf.getvalue()).decode(), "jpg"
 
 
-def decision_image(image: str) -> tuple[str, str]:
+def decision_image(image: str, *, preview: bool = False) -> tuple[str, str]:
     """Keep unit coordinates invariant across Jev's 280..1568 pixel input range."""
     with Image.open(io.BytesIO(base64.b64decode(image, validate=True))) as source:
         if source.format not in ("PNG", "JPEG"):
             raise ValueError("Unsupported decision image")
+        if preview and max(source.size) > 2048:
+            raise ValueError("Image too large for background preparation")
         if min(source.size) >= 280 and max(source.size) <= 1568:
             return image, "png" if source.format == "PNG" else "jpg"
         scale = max(280 / min(source.size), min(1, 1568 / max(source.size)))

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from ...core.scope import asks_for_instructions
+from ...core.scope import asks_for_guidance
 from ...core.workflows.checklist import review_checklist
 from ...core.workflows.context import Work
 from ...core.workflows.evidence import ReviewHistory
@@ -39,7 +39,9 @@ async def resume(
             if not item.target or surface(work.desktop.frame) != item.target:
                 raise Rejected("Return to the original foreground window before updating this task.")
             item.amend("", request.answer)
-            item.guidance_only |= not work.settings.control or asks_for_instructions(request.answer)
+            item.guidance_only |= (
+                request.guidance_only or not work.settings.control or asks_for_guidance(request.answer)
+            )
             if item.handoff:
                 item.pending_answer = request.answer
                 work.ui.reply(
@@ -66,7 +68,7 @@ async def resume(
         item,
         work.state,
         work.desktop.frame,
-        guidance=not work.settings.control or asks_for_instructions(item.goal),
+        guidance=not work.settings.control or asks_for_guidance(item.goal),
     )
     item.pending_answer = ""
     if result == "done":

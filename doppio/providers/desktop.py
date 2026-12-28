@@ -10,7 +10,7 @@ from ..core.tracing import decision_group, speculative, wait_for_commit
 from ..domain.actions import Click, Plan
 from ..domain.decisions import Rejected, Uncertain, question
 from ..domain.tasks import TASK_INTENTS, TURN_INTENTS
-from .choices import Abstained
+from .choices import Abstained, routing_options
 from .gateway import Models
 from .vision import TextDetail, target_detail
 
@@ -301,7 +301,7 @@ class DesktopModels(Models):
                 and accepted.get("direct_target") == "button"
                 and accepted.get("button_goal") == "outcome"
                 and accepted.get("direct_scope") == "outcome"
-                and set(questions["routing"]["criteria"]) == {"launch", "navigate", "general"}
+                and routing_options(questions["routing"]["criteria"])
             )
             accepted.pop("surface", None)
             if (
@@ -357,7 +357,10 @@ class DesktopModels(Models):
             questions = {
                 k: q for k, q in questions.items() if k in {"intent", "interruption", "composition"}
             }
-            accepted = {k: v for k, v in accepted.items() if k in questions}
+            # A guide vote restricts input even when composition drops the shortcut menu.
+            accepted = {
+                k: v for k, v in accepted.items() if k in questions or (k == "routing" and v == "guide")
+            }
         # A binding denial cannot be overturned by resolving another head.
         # Preserve an explicit safety veto even if a different vote is missing.
         if (
@@ -573,6 +576,7 @@ class DesktopModels(Models):
         }.get(nomination or accepted.get("direct_target"), set())
         if (
             accepted.get("direct_scope") == "other"
+            or accepted.get("routing") == "guide"
             or accepted.get("intent", "command") != "command"
             or accepted.get("table_extent") == "multiple"
             or (accepted.get("table_tool") == "none" and accepted.get("direct_target") == "tool")
@@ -627,7 +631,7 @@ class DesktopModels(Models):
         if (
             not conflict
             and pending.keys() == {"routing"}
-            and set(pending["routing"]["criteria"]) == {"launch", "navigate", "general"}
+            and routing_options(pending["routing"]["criteria"])
             and ("intent" in accepted or state.get("source") == "typed")
         ):
             # Routing is only an optimization. For an admitted command,

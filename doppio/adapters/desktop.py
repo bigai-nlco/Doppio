@@ -8,8 +8,9 @@ from dataclasses import dataclass, replace
 
 from ..core.candidates import workspace_controls
 from ..core.ports import Emit, Metric
-from ..domain.actions import APPROVAL_OPS, Approval
-from ..domain.context import ControlBinding, DispatchTiming, Frame
+from ..core.workflows.waiting import ConditionMonitor
+from ..domain.actions import APPROVAL_OPS, Approval, WaitCondition
+from ..domain.context import ControlBinding, DispatchTiming, Frame, WaitScan
 from ..domain.decisions import (
     BoardNotPosted,
     ButtonNotPosted,
@@ -340,6 +341,9 @@ class NativeDesktop:
             bindings=prior.bindings if same and not msg.image else (),
             control_revision=prior.control_revision if same and not msg.image else None,
             tab_origin=prior.tab_origin if same and not msg.image else None,
+            wait_scan=prior.wait_scan
+            if same and not msg.image and not msg.desktop_unavailable
+            else None,
             transition=prior.transition if same else transition,
         )
         self.changed.set()
@@ -425,6 +429,7 @@ class NativeDesktop:
                 bindings=(),
                 control_revision=None,
                 tab_origin=None,
+                wait_scan=None,
             )
             self._controls_changed.set()
             self.changed.set()
@@ -458,18 +463,20 @@ class NativeDesktop:
             self._inventory = inventory
             self.control_revision += 1
         sequenced = msg.seq is not None and not modal
+        # Keep modal evidence available to a later wait, never to form dispatch.
+        bindings = tuple(
+            ControlBinding(c["id"], c["role"], c["label"], self.service, self.editor)
+            for c in self.controls
+            if msg.seq is not None
+        )
+        origin = next((c["id"] for c in self.controls if c.get("tab_origin")), None)
         self.frame = replace(
             frame,
             controls_incomplete=False,
-            bindings=tuple(
-                ControlBinding(c["id"], c["role"], c["label"], self.service, self.editor)
-                for c in self.controls
-                if sequenced
-            ),
+            bindings=bindings if sequenced else (),
             control_revision=self.control_revision if sequenced else None,
-            tab_origin=next((c["id"] for c in self.controls if c.get("tab_origin")), None)
-            if sequenced
-            else None,
+            tab_origin=origin if sequenced else None,
+            wait_scan=WaitScan(modal, bindings, origin) if msg.seq is not None else None,
         )
         self._dialog_ready = bool(
             msg.seq is not None
@@ -554,6 +561,38 @@ class NativeDesktop:
         if pending and not pending.future.done():
             # A frame can arrive after this callback but before dispatch() resumes.
             pending.future.set_result((msg, self.frame.seq if self.frame else -1))
+
+    async def wait_until(self, before: Frame, condition: WaitCondition, ms: int) -> bool:
+        """One budget for the entire observation, including local image work."""
+        monitor = ConditionMonitor(condition)
+
+        def current():
+            self.ensure_current()
+            frame = self.frame
+            if (
+                not self.permitted()
+                or not frame
+                or not frame.foreground
+                or not before.same_surface(frame)
+                or frame.surface_seq > before.seq
+            ):
+                raise Rejected("Window changed during observation.")
+            return frame
+
+        try:
+            async with asyncio.timeout(ms / 1000):
+                while True:
+                    frame = current()
+                    self.changed.clear()
+                    if await monitor.ready(before, frame):
+                        if current() is frame:
+                            return True
+                        continue
+                    if current() is frame:
+                        await self.changed.wait()
+        except TimeoutError:
+            current()
+            return False
 
     async def next_frame(self, after: int, window: str | None = None) -> Frame:
         async with asyncio.timeout(4):
@@ -697,6 +736,10 @@ class NativeDesktop:
                 self._timing = None
                 self._settling = False
                 self.metric("settle_ms", (time.monotonic() - start) * 1000)
+
+    @property
+    def dispatch_timing(self) -> DispatchTiming | None:
+        return self._timing
 
     @property
     def timed_input(self) -> bool:

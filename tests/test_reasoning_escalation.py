@@ -39,6 +39,29 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             "check_a0": question("Safe?", {"allow": "Safe", "deny": "Unsafe"}),
         }
 
+    async def test_guide_vote_cannot_be_dropped_by_structured_routing(self):
+        for intent, shape in (
+            ("command", "compound"),
+            ("command", "reference"),
+            ("resume_task", "by_number"),
+            ("semantic", "single"),
+        ):
+            self.gateway._decision.ask.return_value = dict(
+                intent=intent, composition=shape, routing="guide"
+            )
+            with self.subTest(intent=intent, shape=shape), self.assertRaises(Rejected):
+                await classify(
+                    self.gateway,
+                    "Zeige die Schaltfläche für #1",
+                    "typed",
+                    "",
+                    False,
+                    [],
+                    admit=True,
+                    continuous=True,
+                )
+        self.gateway._reasoning.resolve.assert_not_awaited()
+
     async def test_missing_target_question_requires_top_level_text_even_on_correction(self):
         api = Responses(Mock(), config().reasoning, 1, Mock())
         nested = '{"alternatives":[{"op":"ask","say":"Which window?"}]}'
@@ -713,6 +736,17 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         fake._json = AsyncMock(return_value='{"pick":"none"}')
         await Responses.resolve(fake, {}, self.questions, "", "jpg")
         self.assertIn("JSON", fake._json.await_args.args[1])
+
+    async def test_task_veto_uses_visual_reasoner_with_text_only_decisions(self):
+        self.gateway.config.decision.images = False
+        state = dict(verify_outcome=True, proposal=dict(op="press", id="a" * 16))
+        questions = {"constraint_check": question("Allowed?", {"within": "Yes", "outside": "No"})}
+        self.gateway._reasoning.resolve.return_value = {"constraint_check": "outside"}
+        self.assertEqual(
+            await self.gateway.ask(state, questions, "frame"), {"constraint_check": "outside"}
+        )
+        self.gateway._decision.ask.assert_not_awaited()
+        self.gateway._reasoning.resolve.assert_awaited_once_with(state, questions, "frame", "jpg")
 
     async def test_watch_uses_visual_resolution_when_decision_service_is_text_only(self):
         self.gateway.config.decision.images = False

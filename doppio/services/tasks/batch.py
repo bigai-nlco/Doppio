@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 
+from ...core.scope import asks_for_guidance
 from ...domain.context import Conversation, Frame
 from ...domain.decisions import Rejected
 from ...domain.intents import READ, UPDATE, Bound, Turn
@@ -141,7 +142,7 @@ class Admission:
                     item.amend("", "", constraint=op.constraint)
                 item.status = "paused"
                 item.queued = True
-                item.guidance_only = not self.control
+                item.guidance_only = not self.control or asks_for_guidance(op.text)
                 if dependency is not None:
                     book.schedule(item, (dependency,))
                 if op.priority:
@@ -156,7 +157,7 @@ class Admission:
                 if book.current or book.interrupted:
                     book.detach(state)
                 item = book.begin(op.text, self.frame)
-            item.guidance_only = not self.control
+            item.guidance_only = not self.control or asks_for_guidance(op.text)
             self.previous = item.id
             if op.constraint:
                 item.amend("", "", constraint=op.constraint)
@@ -205,7 +206,7 @@ class Admission:
             if item is book.current or item is book.interrupted:
                 book.detach(state)
             item.amend("", "", constraint=op.text)
-            item.guidance_only |= not self.control
+            item.guidance_only |= not self.control or asks_for_guidance(op.text)
             return item.label(details=True)
         if k == "handback_task":
             if not item.handoff:
@@ -221,4 +222,5 @@ class Admission:
         if op.constraint:
             item.amend("", "", constraint=op.constraint)
             item.guidance_only |= not self.control
+        item.guidance_only |= asks_for_guidance(op.text)
         return Resume(item)
