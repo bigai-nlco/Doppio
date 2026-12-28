@@ -190,6 +190,49 @@ class Task:
             self.plan.review(statuses, self.proposals)
             self.plan.checked = key
 
+    def reviewed_prefix(self, frame: Frame) -> tuple[int, ...]:
+        """Identify previously reviewed input order, never the current results."""
+        if (
+            not self.fence
+            or frame.seq <= self.fence[1]
+            or (
+                self.fence[2] is not None
+                and (frame.captured_at_ns is None or frame.captured_at_ns <= self.fence[2])
+            )
+            or frame.surface_seq > self.fence[1]
+            or frame.incomplete_seq > self.fence[1]
+            or not self.plan
+            or not self.plan.ordered
+            or (self.checklist and self.handoff)
+            or self.plan.constraints
+            or self.external
+            or self.needs_review
+            or self.changes
+            or not self.progress
+            or len(self.progress) != self.proposals
+            or self.proposals >= len(self.checklist.titles if self.checklist else self.plan.fragments)
+        ):
+            return ()
+        for i, step in enumerate(self.progress, 1):
+            if (
+                step.number != i
+                or step.version != self.spec.version
+                or step.outcomes != (i,)
+                or step.operation not in {"click", "press"}
+                or step.protected
+                or step.outcome != "observed"
+                or not any(
+                    e.version == step.version
+                    and e.outcome == i
+                    and e.status == "visible"
+                    and e.source == "post_action"
+                    and e.milestones == (i,)
+                    for e in self.evidence
+                )
+            ):
+                return ()
+        return tuple(range(1, self.proposals + 1))
+
     def handoff_prefix(self, frame: Frame) -> tuple[int, ...]:
         """Only an audited sequence of assistant inputs before a final manual step."""
         if (

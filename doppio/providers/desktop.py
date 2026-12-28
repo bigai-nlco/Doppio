@@ -164,7 +164,11 @@ class DesktopModels(Models):
                 self.metric("observation_wait", 1)
             elif (
                 isinstance(action, Click)
-                and state.get("continuous")
+                and (
+                    state.get("continuous")
+                    or state.get("allow_subgoals")
+                    or state.get("task_plan", {}).get("phases")
+                )
                 and state.get("source") in {"typed", "speech"}
                 and image
             ):
@@ -194,6 +198,21 @@ class DesktopModels(Models):
         *,
         proposal: Plan | None = None,
     ) -> dict[str, str]:
+        if image and (
+            (questions.keys() == {"next_step"} and state.get("verify_outcome"))
+            or questions.keys() == {"constraint_check"}
+        ):
+            candidate = state["proposal"]
+            if candidate["op"] == "click":
+                point = (candidate["x"], candidate["y"])
+                image, fmt = await asyncio.to_thread(target_detail, image, point)
+                state = state | {
+                    "point_detail": True,
+                    "image_layout": (
+                        "Full view above, magnified detail below. Pink corners mark the exact "
+                        "click in the detail. Coordinates refer to the original full view."
+                    ),
+                }
         timing = None
         if "completion" in questions:
             timing = "goal_completion_ms"

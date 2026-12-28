@@ -6,7 +6,7 @@ from .context import Work
 from .observation import Observation
 
 
-async def review_phases(work: Work, task: Task) -> str:
+async def review_phases(work: Work, task: Task, *, restart: bool = False) -> str:
     plan = task.plan
     assert plan and plan.fragments
     work.ui.check_current()
@@ -58,10 +58,15 @@ async def review_phases(work: Work, task: Task) -> str:
     }
     version = task.spec.version
     panel = work.history.prepare(task, work.ui.turn, frame, state, prompts)
+    prefix = task.reviewed_prefix(frame) if restart else ()
+    if prefix:
+        work.history.request_order(task, prefix, state, prompts)
+    identity = work.history.identity(task, work.ui.turn)
     answers = await work.models.ask(state, prompts, panel or frame.image)
     work.ui.check_current()
     if (
         task.plan is not plan
+        or identity != work.history.identity(task, work.ui.turn)
         or task.spec.version != version
         or task.verification_blocked
         or not binding.current(desktop)
@@ -69,7 +74,19 @@ async def review_phases(work: Work, task: Task) -> str:
         or desktop.modal_active
     ):
         raise Rejected("View changed during stage review. Inspect and resume.")
-    answers = work.history.validate(task, answers, state["phases"], bool(panel))
+    manual_finish = (
+        task.handoff
+        and prefix
+        and prefix == task.reviewed_prefix(frame)
+        and len(prefix) + 1 == len(plan.fragments)
+        and answers.get("sequence") == "valid"
+        and answers.get("progress") == "done"
+        and all(answers.get(k) == "visible" for k in state["phases"])
+    )
+    if not manual_finish and not work.history.restart(
+        task, work.ui.turn, frame, prefix, answers, state["phases"]
+    ):
+        answers = work.history.validate(task, answers, state["phases"], bool(panel))
     statuses = tuple(
         answers[k] if answers.get(k) in {"visible", "remaining", "retained"} else "unknown"
         for k in state["phases"]

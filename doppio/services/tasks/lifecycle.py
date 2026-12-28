@@ -1,10 +1,11 @@
 """Foreground resumption and completion decisions inside the caller's work job."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ...core.scope import asks_for_instructions
 from ...core.workflows.checklist import review_checklist
 from ...core.workflows.context import Work
+from ...core.workflows.evidence import ReviewHistory
 from ...core.workflows.stages import review_phases
 from ...core.workflows.task_review import reconcile
 from ...domain.decisions import Rejected
@@ -17,6 +18,7 @@ class Continuation:
     task: Task
     text: str
     context: dict
+    history: ReviewHistory = field(default_factory=ReviewHistory, compare=False, repr=False)
 
 
 async def resume(
@@ -51,6 +53,15 @@ async def resume(
         work.ui.reply(str(exc), spoken=False)
         return None
     work.ui.check_current()
+    history = ReviewHistory()
+    if (
+        item.plan
+        and item.plan.ordered
+        and len(work.history.frames) == 1
+        and work.history.binding == work.history.identity(item, work.ui.turn)
+        and work.history.verified
+    ):
+        history = work.history
     context = book.activate(
         item,
         work.state,
@@ -71,7 +82,7 @@ async def resume(
     # Never forward a child's words or ignored speech as a parent's new instruction.
     text = update or "Resume the paused task."
     work.state.spans.append({"turn": work.ui.turn, "source": source, "text": text})
-    return Continuation(item, text, context)
+    return Continuation(item, text, context, history)
 
 
 def offer(book: TaskBook, item: Task, previous_reply: str) -> Resume | str:

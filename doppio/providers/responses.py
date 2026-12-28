@@ -173,7 +173,9 @@ class Responses(JsonProvider[Reasoner]):
                 "The last response failed format validation. Nothing from it ran. Return one "
                 "valid action in alternatives with only its documented arguments. Use the "
                 "listed operations and key names. Keep memory brief. Do not repeat earlier "
-                "inputs. Use ask if a necessary detail is missing.\n"
+                "inputs. For a missing target or detail use exactly "
+                '{"alternatives":[{"op":"ask"}],"say":"<question>","memory":"","more":false}. '
+                "Only op belongs inside ask. Replace <question> with the actual question.\n"
             )
         result = await self._json(
             prompts.instructions(mode, state),

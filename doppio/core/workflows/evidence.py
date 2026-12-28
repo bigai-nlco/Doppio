@@ -93,7 +93,10 @@ class ReviewHistory:
         state["chronology"] = {
             "current_view": len(self.frames),
             "previously_verified": sorted(self.verified),
-            "steps": [{"after_view": m.number, "operation": m.operation} for m in task.progress],
+            "steps": [
+                {"after_view": i, "operation": m.operation}
+                for i, m in enumerate(task.progress[-(len(self.frames) - 1) :], 1)
+            ],
         }
         prompts["continuity"] = question(
             "Numbered views run from the initial state to the last (current) view. Do they show "
@@ -125,10 +128,14 @@ class ReviewHistory:
                 options["retained"] = (
                     "Hidden now, proven earlier in this document and clearly unaffected by all later operations."
                 )
-            prompts[name] = question(
-                f"Check result {name} in context on the last view. A visible contradiction overrides earlier evidence.",
-                options,
-            )
+            instruction = f"Check result {name} in context on the last view. A visible contradiction overrides earlier evidence."
+            if plan.fragments:
+                instruction += (
+                    " Review this phase separately. An active panel proves navigation only. "
+                    "Check its requested setting separately. A required visit to an unopened "
+                    "panel is still pending. Do not infer the value of a hidden setting."
+                )
+            prompts[name] = question(instruction, options)
         for i, limit in enumerate(plan.constraints, 1):
             name = f"c{i}"
             state.setdefault("constraints", {})[name] = limit
@@ -150,6 +157,48 @@ class ReviewHistory:
                 },
             )
         return image
+
+    @staticmethod
+    def request_order(task: Task, prefix: tuple[int, ...], state: dict, prompts: dict) -> None:
+        names = list(state.get("outcomes", state.get("phases", {})))
+        state["reviewed_input_order"] = [
+            {"step": i, "operation": task.progress[i - 1].operation, "verified_result": names[i - 1]}
+            for i in prefix
+        ]
+        prompts["sequence"] = question(
+            "Compare reviewed_input_order with the order required by the user so far. "
+            "This chronological log contains all assistant inputs before the pause. "
+            "Each listed result was independently verified as visible after its input. "
+            "Check the prefix only. Later steps may still be pending. Use the current image "
+            "to recheck each result separately. Never infer timing or uninterrupted preservation.",
+            {
+                "valid": "The logged steps form the requested prefix in order and suffice for the ordering requirement.",
+                "unknown": "Out of order, ambiguous, or requires additional proof such as timing or preserved values.",
+            },
+        )
+
+    def restart(
+        self, task: Task, turn: int, frame: Frame, prefix: tuple[int, ...], votes: dict, names: dict
+    ) -> bool:
+        """Rebuild a comparison using only the current image after explicit resume."""
+        keys = list(names)
+        if (
+            not prefix
+            or prefix != task.reviewed_prefix(frame)
+            or votes.get("sequence") != "valid"
+            or votes.get("progress") != "remaining"
+            or len(frame.image) > 3_000_000
+            or any(
+                votes.get(k) != ("visible" if i in prefix else "remaining")
+                for i, k in enumerate(keys, 1)
+            )
+        ):
+            return False
+        self.binding = self.identity(task, turn)
+        self.frames = [frame]
+        self.proposals = task.proposals
+        self.verified = set(keys[: len(prefix)])
+        return True
 
     def validate(self, task: Task, answers: dict, names: dict, compared: bool) -> dict:
         plan = task.plan

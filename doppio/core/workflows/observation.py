@@ -75,3 +75,14 @@ class Observation:
             and self.scope == desktop.shortcut_scope
             and self.controls == workspace_controls(desktop.controls)
         )
+
+
+def reviewable(desktop: Desktop, frame: Frame | None) -> bool:
+    """Check foreground pixels and reject incomplete scans and dialogs."""
+    return bool(
+        frame
+        and frame.foreground
+        and frame.image
+        and not frame.controls_incomplete
+        and desktop.modal_active is not True
+    )
