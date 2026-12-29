@@ -28,7 +28,9 @@ final class ProtocolFixtureTests: XCTestCase {
     let heartbeat = frame(2).message(epoch: 1, image: Data())
     var transition = frame(3)
     transition.foreground = true
-    transition.windows = [WindowCandidate(key: key, name: "Test", front: true)]
+    transition.windows = [
+      WindowCandidate(key: key, name: "Test", front: true, reference: "3333333333333333")
+    ]
     transition.transition = ("1111111111111111", 1)
     for record in [pixels, heartbeat] {
       XCTAssertEqual(record["window"] as? String, screen.identity)
@@ -38,6 +40,9 @@ final class ProtocolFixtureTests: XCTestCase {
     let button = Control(
       id: "0123456789abcdef", role: "AXButton", title: "Next", point: .zero,
       element: AXUIElementCreateApplication(0))
+    let close = Control(
+      id: "ffffffffffffffff", role: "AXButton", title: "Close", point: .zero,
+      element: AXUIElementCreateApplication(0), enabled: true, windowAction: "close")
     return [
       ClientMessage.start(
         epoch: 1, mic: false, voice: false, control: true, proactive: false, assisted: false,
@@ -50,14 +55,24 @@ final class ProtocolFixtureTests: XCTestCase {
         epoch: 1, window: "A", seq: 1, items: [button.json],
         page: URL(string: "https://mail.google.com/mail/?view=cm")),
       ClientMessage.controls(
-        epoch: 1, window: "A", seq: 2, items: [], page: URL(string: "https://example.org/")),
+        epoch: 1, window: "A", seq: 2,
+        items: [
+          ["id": "0123456789abcdef", "role": "AXLink", "label": "More", "listing_peer": true]
+        ],
+        page: URL(string: "https://example.org/")),
       ClientMessage.controls(
         epoch: 1, window: "A", seq: 3, items: [], page: URL(string: "https://excalidraw.com/")),
       ClientMessage.controls(
         epoch: 1, window: "A", seq: 4,
         items: [button.json.merging(["modal": true, "enabled": true]) { _, new in new }]),
       ClientMessage.controls(epoch: 1, window: "A", seq: 5, items: [], shortcutScope: "timeline"),
-      ClientMessage.controls(epoch: 1, window: "A", seq: 6, items: [], incomplete: true),
+      ClientMessage.controls(
+        epoch: 1, window: "A", seq: 6, items: [], incomplete: true,
+        documentFocus: "0123456789abcdef"),
+      ClientMessage.controls(
+        epoch: 1, window: "A", seq: 6,
+        items: [["id": "aaaaaaaaaaaaaaaa", "role": "AXFocusedField", "label": "Body"]],
+        documentFocus: "0123456789abcdef"),
       ClientMessage.controls(
         epoch: 1, window: "A", seq: 7,
         items: [
@@ -68,6 +83,7 @@ final class ProtocolFixtureTests: XCTestCase {
         items: [
           ["id": "bbbbbbbbbbbbbbbb", "role": "AXInsertField", "label": "Notes", "tab_origin": true]
         ], page: URL(string: "https://example.org/form")),
+      ClientMessage.controls(epoch: 1, window: "A", seq: 9, items: [close.json]),
       ClientMessage.audio(epoch: 1, pcm: Data([0, 0])),
       ClientMessage.say(epoch: 1, text: "α\nβ"),
       ClientMessage.cancel(epoch: 1),
@@ -85,6 +101,9 @@ final class ProtocolFixtureTests: XCTestCase {
       InputReceipt.refused("r4", .interrupted, .unknown).message(epoch: 1),
       InputReceipt.refused("r5", .interrupted, .started, completedFields: 1).message(epoch: 1),
       ClientMessage.timing(epoch: 1, turn: 2, name: "review_clarify_ms", ms: 11.25),
+      ClientMessage.timing(epoch: 1, turn: 2, name: "first_audible_ms", ms: 150.5),
+      ClientMessage.timing(epoch: 1, turn: 2, name: "first_applied_ms", ms: 215.25),
+      ClientMessage.timing(epoch: 1, turn: 2, name: "link_arrived_ms", ms: 410.75),
       ClientMessage.timing(epoch: 1, turn: 2, name: "visible_ms", ms: 25.5),
     ]
   }

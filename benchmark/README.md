@@ -17,11 +17,36 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 | `make speech-fixture` then `make listen` | Generate a single batch probe signal, then measure recognition without resynthesizing it |
 | `.venv/bin/python -m benchmark.decision_recovery` | Escalation to the reasoning service when confidence is insufficient |
 | `.venv/bin/python -m benchmark.parallel_intent` | Typed decision reuse on synthetic controls |
+| `.venv/bin/python -m benchmark.pagination --source` | Isolated Chrome, viewport keys, visible pagination links and discovery from the top of a listing |
+| `.venv/bin/python -m benchmark.session_memory` | Same-session document navigation, selection, annotation, dictation, correction and drafting in a disposable AppKit view |
+| `.venv/bin/python -m benchmark.window_continuity` | Real models, disposable AppKit windows, synthesized input and muted playback. Checks the answer and which window closed. |
 | `.venv/bin/python -m benchmark.window_tasks --source` | Background inspection and foreground routing in an isolated session |
 | `.venv/bin/python -m benchmark.window_voice --source` | Interrupt a generated spoken read, present the same window and mark a control. Any desktop proposal fails the trial. The report records the operation type, routine flag and normalized transcript match count without recording speech or text |
 | `.venv/bin/python -m benchmark.voice_monitor var/metrics/desktop.jsonl` | Local summary of numeric telemetry |
 
 The [hardware guide](../docs/hardware.md) covers physical devices, explicit consent and interruption. Keep physical checks separate from CI and generated inputs. [Release checks](../docs/acceptance.md) describe the evidence required to claim an actual application result.
+
+## Window continuity
+
+For an additional spoken closure check, set `DOPPIO_AX_LIVE=1`, `DOPPIO_AX_APP` to the signed candidate and `DOPPIO_AX_SPOKEN` to the private path of a synthetic follow-up requesting closure of the window just discussed. Run `make live-ax-host`. Use at most five seconds of headerless mono 16 kHz signed 16-bit little-endian PCM. The test feeds the signed service in 20 ms chunks without opening the microphone. It measures from the end of the clip through native window disappearance and verifies that both other fixture windows remain. Keep this result separate from the typed timing and from first playback.
+
+For an opt-in full-duplex run, set `DOPPIO_AX_APP` to the signed candidate and run `.venv/bin/python -m benchmark.duplex`. The command uses the configured speech provider to create six temporary inputs. The signed host drives a disposable AX fixture and feeds the clips in real time through the microphone callback with muted device output. No microphone is opened. Report overlap classification, playback hold and resumption separately from the first rendered audio. Model services can incur charges. Run `.venv/bin/python -m benchmark.native_pages` for a temporary loopback scrolling target with numeric page and scroll observations. Use a separate public HTTPS listing to test link activation.
+
+Run the opt-in continuity test on a provisioned Mac with the configured speech services and turn detector. It exercises typed and spoken follow-ups after manual takeover and resize, plus a resize during routing. The AppKit harness observes the standard window button through its local accessibility cell, checks the native routine constraint and invokes it in the test process. No global input, microphone, private window or production account is involved. Run [the signed cross-process test](../docs/interaction-plan.md) with `make live-ax-host` for native discovery and verified window closure.
+
+Each `CONTINUITY` line records scenario, step, completion, first reply, first rendered non-silent block, actual closure, question count, error count, rejected proposals, peer visibility, first model PCM packet and clip-end-to-commit time. Times are milliseconds from submission or speech commit. Add the last column to convert speech latencies to clip-end latencies. Missing events are -1. A local notice satisfies the first-feedback check only. Both steps must independently reach their expected end state.
+
+## Document memory
+
+Run `.venv/bin/python -m benchmark.session_memory` with the local turn detector and configured services. The runner synthesizes speech and feeds PCM into the real service. No microphone or user content is needed. The isolated client applies a restricted set of operations to an `NSTextView` and an `NSScrollView`. It reports the selected range, visible movement, mark hit and final draft as pass/fail only. It models scrolling with the local scrolling preference enabled. It cannot establish that a particular third-party editor or system-wide input injection works.
+
+Each `MEMORY` row reports scenario, index, success, milliseconds from submission or end of input to the first measured result, vertical displacement, proposed operations, question and rejection flags. The elapsed value is -1 without a measured result. Compare only completed tasks for success latency and keep all attempts in completion rates. `RECOGNITION` records a key-term match, resulting length and two required-fact checks without logging speech or document contents. A wrong place name still fails the task.
+
+## Browser pagination
+
+The optional pagination runner needs an installed Chrome and the Playwright Python package. Keep this test dependency in a separate directory. For example, run `uv pip install --python .venv/bin/python --target var/browser-lab playwright`, then use `PYTHONPATH="$PWD/var/browser-lab" .venv/bin/python -m benchmark.pagination --source`. Add `--public` to exercise a public Python.org search without signing in. Add `--spoken` to synthesize the commands and run them through the speech recognizer. Add `--english` to test English requests instead of Chinese requests and mixed-language key names. Only the generated input goes to ASR. The model sees the isolated test page. No existing Chrome profile, personal browsing history or physical microphone is used.
+
+The benchmark maps visible links, buttons and labeled text areas into the desktop protocol. The isolated listing keeps a search box visible during paging. The runner never types into that field. Chrome applies the proposed keys or pointer click to the actual page. It measures viewport displacement for explicit keys. A result-page turn requires an actual click, an adjacent page index and changed results. The host rejects off-site navigation, unrelated links, extra clicks and unreviewed actions. An offscreen pagination bar may require more than one viewport move. `first_ms` measures when the service first requests a browser effect. `first_applied_ms` measures completion of the first browser action, including any navigation it awaits. `observed_ms` includes navigation and a 260 ms observation interval per effect. After a failed Page Down, the runner positions the page for an independent Page Up check. A voice transcript mismatch is counted and the transcript is discarded. The runner exercises Chrome's page behavior separately from macOS global input and cross-process Accessibility.
 
 ## Interruption replay
 

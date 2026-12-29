@@ -31,6 +31,8 @@ def workspace_controls(controls) -> tuple:
                 bool(c.get("modal")),
                 c.get("enabled") is not False,
                 bool(c.get("tab_origin")),
+                bool(c.get("listing_peer")),
+                c.get("window_action", ""),
             )
             for c in controls
         )
@@ -101,6 +103,20 @@ _STYLES = {
     for style in ("bold", "italic", "underline")
     for value in ("on", "off")
 }
+
+RANGE_CHOICES = {"select": "Selection only"} | {
+    key: ("Apply " if on else "Remove ") + style for key, (style, on) in _STYLES.items()
+}
+
+
+def style_action(setting: str) -> StyleText:
+    style, enabled = _STYLES[setting]
+    return StyleText(op="style_text", style=style, enabled=enabled)
+
+
+def range_action(literal: str, setting: str) -> SelectText:
+    then = None if setting == "select" else style_action(setting)
+    return SelectText(op="select_text", text=literal, then=then)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -252,9 +268,7 @@ class OperationTable:
             questions["table_style"] = question(
                 "Which single result is explicitly requested for this existing passage? "
                 "Exclude toggles, negated instructions, replacements and additional tasks.",
-                {"select": "Selection only"}
-                | {k: ("Apply " if on else "Remove ") + style for k, (style, on) in _STYLES.items()}
-                | {"none": "Other or uncertain"},
+                RANGE_CHOICES | {"none": "Other or uncertain"},
             )
         if self.traversal:
             targets["traverse"] = "A single explicit Tab or Shift+Tab key press in the current form"
@@ -305,11 +319,7 @@ class OperationTable:
             literal = {f"s{i}": s for i, s in enumerate(self.passages)}.get(votes.get("table_span"))
             setting = votes.get("table_style")
             if literal and (setting in _STYLES or setting == "select" and not self.coordinated):
-                then = None
-                if setting != "select":
-                    style, enabled = _STYLES[setting]
-                    then = StyleText(op="style_text", style=style, enabled=enabled)
-                return SelectText(op="select_text", text=literal, then=then)
+                return range_action(literal, setting)
         if op == "edit" and votes.get("direct_scope") == "single":
             return self.field_edit(votes)
         if op == "traverse" and self.traversal and votes.get("direct_scope") == "single":

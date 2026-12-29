@@ -74,8 +74,17 @@ def _foreground_choice(state: dict, questions: dict) -> dict:
     infer a window from an operation, the last task, or an abstention.
     """
     front = state.get("front_choice")
+    document = "document" in questions and state.get("foreground_editor")
     if (
         not front
+        or (
+            document
+            and (
+                state.get("unresolved_read_request")
+                or "reference" in questions
+                or state.get("last_task_choice") not in (None, front)
+            )
+        )
         or (front in state.get("unique_choices", ()) and not state.get("foreground_form"))
         or state.get("pending_question")
         or not any(
@@ -87,12 +96,26 @@ def _foreground_choice(state: dict, questions: dict) -> dict:
                 "foreground_form",
             )
         )
-        or not {"window", "visibility", "routing", "direct_target"} <= questions.keys()
+        or not {"window", "visibility", "routing"} <= questions.keys()
+        or (not document and "direct_target" not in questions)
         or ("distinction" not in questions and not state.get("foreground_form"))
         or front not in questions["window"]["criteria"]
     ):
         return questions
-    return {k: v for k, v in questions.items() if k not in {"window", "visibility", "distinction"}} | {
+    local = {k: v for k, v in questions.items() if k not in {"window", "visibility", "distinction"}}
+    if document:
+        local["surface"] = question(
+            "Is this an in-place operation in the active text editor? The current caret, "
+            "existing selection, document text, scrolling and page keys all belong to this "
+            "editor unless the user specifies a different destination. Line and page counts "
+            "describe distance. Prior tasks in other applications cannot redirect these commands.",
+            {
+                "here": "Operate in this active editor, with no change of window",
+                "resolve": "Another destination, window number, app name alone, switch or unclear target",
+            },
+        )
+        return local
+    return local | {
         "surface": question(
             "Where does the instruction apply? A standalone key press targets the active keyboard focus in this window. Use here for a local gesture, this form or a new item in the current application. Use resolve for another app, window, document, ordinal, account or an unclear destination.",
             {
@@ -229,7 +252,17 @@ class DesktopModels(Models):
                 accepted = {}
             else:
                 async with asyncio.timeout(2.5 if image else 1.4):
-                    accepted = await super().ask(state, batch, image, fmt)
+                    # The editor vote only concerns the current instruction and
+                    # its scoped referents. A past planner summary can contain an
+                    # obsolete target. Keep it for full resolution on abstention.
+                    vote_state = state
+                    if "surface" in batch and "document" in batch:
+                        vote_state = {
+                            k: v
+                            for k, v in state.items()
+                            if k not in {"context", "last_discussed_window", "unique_choices"}
+                        }
+                    accepted = await super().ask(vote_state, batch, image, fmt)
         except Abstained as uncertainty:
             accepted = uncertainty.decided
         except Uncertain:
@@ -257,6 +290,16 @@ class DesktopModels(Models):
                 and routing_options(questions["routing"]["criteria"])
             )
             accepted.pop("surface", None)
+            doc_choice = accepted.get("document")
+            scoped_document = (
+                "document" in batch
+                and doc_choice in batch["document"]["criteria"]
+                and doc_choice != "plan"
+                and (
+                    doc_choice not in {"scroll_down", "scroll_up"}
+                    or accepted.get("lines") not in {None, "other"}
+                )
+            )
             if (
                 local == "here"
                 and (
@@ -269,9 +312,14 @@ class DesktopModels(Models):
                 )
                 and accepted.get("intent", "command" if state.get("source") == "typed" else None)
                 == "command"
-                and target_evidence
-                and state.get(target_evidence)
-                and accepted.get("direct_scope") in {"single", "outcome"}
+                and (
+                    scoped_document
+                    or (
+                        target_evidence
+                        and state.get(target_evidence)
+                        and accepted.get("direct_scope") in {"single", "outcome"}
+                    )
+                )
             ):
                 # The window determination is positive and independent. Leave
                 # any optional routing abstention to the usual general path.
@@ -281,6 +329,76 @@ class DesktopModels(Models):
                 self.metric("foreground_resolved", 1)
             else:
                 self.metric("foreground_deferred", 1)
+        if accepted.get("routing") in {"next_page", "previous_page", "pageup", "pagedown"}:
+            if accepted.get("window") == state.get("front_choice"):
+                accepted["visibility"] = "inspect"
+            questions = {
+                k: q
+                for k, q in questions.items()
+                if k in {"intent", "window", "routing", "reference", "visibility", "distinction"}
+            }
+        if "document" in questions:
+            # A focused document has a finite menu. Never spend a second
+            # decision on unrelated field, game, launch, or distance choices.
+            direction = accepted.get("document")
+            route = accepted.get("routing")
+            if (
+                direction
+                in {
+                    "plan",
+                    "other_style",
+                    "scroll_up",
+                    "scroll_down",
+                    "pageup",
+                    "pagedown",
+                    "repeat_view",
+                    "reverse_view",
+                    "select_read",
+                }
+                or route
+                and route != "general"
+            ):
+                questions = {k: q for k, q in questions.items() if k != "document_scope"}
+            if route and route != "general":
+                questions = {k: q for k, q in questions.items() if k not in {"lines", "document"}}
+            elif direction:
+                if direction not in {"scroll_up", "scroll_down"}:
+                    questions = {k: q for k, q in questions.items() if k != "lines"}
+                if direction != "plan" and accepted.get("window") == state.get("front_choice"):
+                    accepted["visibility"] = "inspect"
+                    accepted.setdefault("routing", "general")
+        if "window_action" in questions:
+            if accepted.get("routing") == "window":
+                # A system button is offered only for this exact foreground
+                # window. A different target always needs fresh planning.
+                if accepted.get("window") == state.get("front_choice"):
+                    accepted["visibility"] = "inspect"
+                questions = {
+                    k: q
+                    for k, q in questions.items()
+                    if k
+                    in {
+                        "intent",
+                        "window",
+                        "visibility",
+                        "routing",
+                        "reference",
+                        "distinction",
+                        "window_action",
+                    }
+                }
+            elif "routing" in accepted:
+                questions = {k: q for k, q in questions.items() if k != "window_action"}
+        # A read-only answer has no launch, gesture or editing scope. No need to
+        # resolve optional action heads, or select a window for ordinary chat.
+        if accepted.get("routing") in {"read", "chat"} and "routing" in questions:
+            allowed = {"intent", "routing"}
+            if accepted["routing"] == "read":
+                allowed.update({"window", "visibility", "distinction", "reference"})
+                accepted["visibility"] = "inspect"
+            elif "window" in questions:
+                accepted.update(window="none", visibility="inspect")
+            questions = {k: q for k, q in questions.items() if k in allowed}
         # These terminal choices leave no route or target to resolve. A
         # direction still goes through the dedicated live board check.
         intent = accepted.get("intent")

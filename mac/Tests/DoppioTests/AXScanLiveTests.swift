@@ -9,17 +9,18 @@ final class AXScanLiveTests: XCTestCase {
 
   /// Read the native AppKit accessibility tree in this process. Handles
   /// index local nodes only. No AX server or cross-app rights are involved.
-  @MainActor private final class LocalTree {
+  @MainActor final class LocalTree {
     let target: Surface
     let root = AXUIElementCreateApplication(91000)
     var nodes: [CFHashCode: any NSAccessibilityProtocol] = [:]
 
-    init(_ window: NSWindow, group: NSView) {
+    init(_ window: NSWindow, group: any NSAccessibilityProtocol) {
       target = Surface(
         app: "org.doppio.tests.AXFixture", pid: getpid(), id: 1, bounds: window.frame)
       nodes[CFHash(root)] = group
     }
     func scan() -> AXScan {
+      var next = 91001
       let reader = AXReader(
         deadline: ProcessInfo.processInfo.systemUptime + 0.25,
         attributes: { handle, keys in
@@ -34,6 +35,7 @@ final class AXScanLiveTests: XCTestCase {
           var frame = item.accessibilityFrame()
           return [
             kAXTitleAttribute: (item.accessibilityTitle() ?? "") as NSString,
+            kAXDescriptionAttribute: (item.accessibilityLabel() ?? "") as NSString,
             kAXEnabledAttribute: item.isAccessibilityEnabled() as NSNumber,
             kAXPositionAttribute: AXValueCreate(.cgPoint, &frame.origin)!,
             kAXSizeAttribute: AXValueCreate(.cgSize, &frame.size)!,
@@ -41,9 +43,20 @@ final class AXScanLiveTests: XCTestCase {
         },
         children: { handle, count in
           let item = try XCTUnwrap(self.nodes[CFHash(handle)])
-          return try (item.accessibilityChildren() ?? []).prefix(count).enumerated().map {
-            i, child in
-            let token = AXUIElementCreateApplication(pid_t(91001 + i))
+          // AppKit also exposes private proxy children without NSAccessibilityProtocol.
+          // For a window root exercise its native title bar, independently of document content.
+          let children: [Any]
+          if let window = item as? NSWindow {
+            children = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+              .compactMap { window.standardWindowButton($0) }.compactMap {
+                NSAccessibility.unignoredDescendant(of: $0)
+              }
+          } else {
+            children = item.accessibilityChildren() ?? []
+          }
+          return try children.prefix(count).map { child in
+            let token = AXUIElementCreateApplication(pid_t(next))
+            next += 1
             self.nodes[CFHash(token)] = try XCTUnwrap(child as? any NSAccessibilityProtocol)
             return token
           }
@@ -187,6 +200,108 @@ final class AXScanLiveTests: XCTestCase {
     XCTAssertEqual(deliveries, 1)
   }
 
+  @MainActor private func requestClosure(
+    _ bridge: Bridge, picture: Data, target: Surface,
+    controls: [Control], expected: Control
+  ) async throws -> (String, TimeInterval) {
+    // A generated follow-up traverses the real turn detector and ASR in the
+    // signed service. The test host never opens a hardware audio input.
+    let spoken = ProcessInfo.processInfo.environment["DOPPIO_AX_SPOKEN"]
+    var committed: TimeInterval?
+    var inbox = [Message]()
+    bridge.onMessage = { event in
+      if event["event"] as? String == "utterance" {
+        committed = ProcessInfo.processInfo.systemUptime
+      }
+      if let name = event["event"] as? String,
+        ["ready", "idle", "reply", "question", "error", "fatal", "action", "target_window"]
+          .contains(name)
+      {
+        inbox.append(event)
+      }
+    }
+    let sessionStart = ProcessInfo.processInfo.systemUptime
+    bridge.onExit = { inbox.append(["event": "closed"]) }
+    func next(_ kind: String) async throws -> Message {
+      let deadline = ProcessInfo.processInfo.systemUptime + (kind == "ready" ? 55 : 25)
+      while inbox.isEmpty && ProcessInfo.processInfo.systemUptime < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      guard let event = inbox.first, event["event"] as? String == kind else {
+        XCTFail("Expected \(kind), received \(inbox.first?["event"] as? String ?? "timeout")")
+        throw Failure("Unexpected fixture event while waiting for " + kind)
+      }
+      print("AX service", kind, Int((ProcessInfo.processInfo.systemUptime - sessionStart) * 1000))
+      return inbox.removeFirst()
+    }
+    try bridge.launch()
+    _ = try await next("ready")
+    bridge.send([
+      "event": "control", "epoch": 1, "mode": "start", "control": true, "continuous": true,
+      "voice": false, "mic": spoken != nil, "apps": ["notes"],
+    ])
+    _ = try await next("idle")
+    let key = WindowDirectory.key(target)
+    let entry: Message = [
+      "key": key, "name": "Doppio AX Fixture", "front": true,
+      "reference": WindowDirectory.reference(target),
+    ]
+    func observe(_ seq: Int) {
+      bridge.send([
+        "event": "frame", "epoch": 1, "seq": seq, "app": target.app, "window": target.identity,
+        "target": key, "windows": [entry], "image": picture.base64EncodedString(),
+      ])
+      bridge.send(
+        ClientMessage.controls(
+          epoch: 1, window: target.identity, seq: seq, items: controls.map(\.json)))
+    }
+    observe(1)
+    bridge.send(ClientMessage.say(epoch: 1, text: "只读当前窗口，左上按钮的英文文字是什么？仅回答该单词。"))
+    let answer = try await next("reply")
+    guard (answer["text"] as? String)?.lowercased().contains("updated") == true else {
+      XCTFail("Model readback mismatch")
+      throw Failure("The read did not match the actual button")
+    }
+    _ = try await next("idle")
+    observe(2)
+    let start: TimeInterval
+    if let spoken {
+      let clip = try Data(contentsOf: URL(fileURLWithPath: spoken))
+      guard (640...160000).contains(clip.count), clip.count.isMultiple(of: 2) else {
+        throw Failure("Expected up to five seconds of synthetic mono PCM")
+      }
+      var samples = Data(count: 640 * 20) + clip
+      let clock = { ProcessInfo.processInfo.systemUptime }
+      let origin = clock()
+      var ended: TimeInterval?
+      for tick in 1...550 {
+        let n = min(samples.count, 640)
+        bridge.send(
+          ClientMessage.audio(epoch: 1, pcm: Data(samples.prefix(n)) + Data(count: 640 - n)))
+        samples.removeFirst(n)
+        try await Task.sleep(for: .seconds(max(0, origin + Double(tick) * 0.02 - clock())))
+        if n > 0 && samples.isEmpty { ended = clock() }
+        if committed != nil || !inbox.isEmpty { break }
+      }
+      guard let ended, let committed else { throw Failure("Spoken follow-up did not commit") }
+      start = ended
+      print("AX voice commit ms", Int((committed - start) * 1000))
+    } else {
+      start = ProcessInfo.processInfo.systemUptime
+      bridge.send(ClientMessage.say(epoch: 1, text: "把刚才那个窗口关掉。"))
+    }
+    let action = try await next("action")
+    guard let id = action["id"] as? String, action["seq"] as? Int == 2,
+      action["window"] as? String == target.identity, action["routine"] as? Bool == true,
+      action["approval"] as? String == nil, let op = action["action"] as? Message,
+      op["op"] as? String == "press", op["id"] as? String == expected.id
+    else {
+      XCTFail("Unexpected window proposal")
+      throw Failure("Expected one scoped press on the original window")
+    }
+    return (id, start)
+  }
+
   private func trusted(prompt: Bool) -> Bool {
     #if compiler(>=6.4.4)
       if #available(macOS 27.3, *) {
@@ -209,7 +324,12 @@ final class AXScanLiveTests: XCTestCase {
     // Give the disposable target its own macOS application identity for
     // per-app Accessibility grants. Never attach to an existing instance.
     let config = NSWorkspace.OpenConfiguration()
-    config.activates = false
+    let live = environment["DOPPIO_AX_LIVE"] == "1"
+    let token = UUID().uuidString
+    let board = live ? NSPasteboard(name: .init("org.doppio.tests." + token)) : nil
+    defer { board?.releaseGlobally() }
+    if live { config.environment = ["DOPPIO_AX_RENDER": token] }
+    config.activates = live
     config.createsNewApplicationInstance = true
     config.addsToRecentItems = false
     let fixture = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
@@ -236,6 +356,7 @@ final class AXScanLiveTests: XCTestCase {
       throw XCTSkip("AX fixture access unavailable")
     }
     XCTAssertEqual(status, .success)
+    XCTAssertTrue(DesktopAccess.canControl(bundle))
     let windows = try XCTUnwrap(raw as? [AXUIElement])
     XCTAssertEqual(windows.count, 3)
     var cases = [String: (Surface, AXUIElement)]()
@@ -334,5 +455,72 @@ final class AXScanLiveTests: XCTestCase {
       }
     }
     XCTAssertTrue(changed)
+    // Exercise the title bar across the process boundary. Resolve the exact
+    // window again by AX identity, and recheck the native button before pressing.
+    let fieldWindow = try XCTUnwrap(
+      windows.first {
+        Accessibility.attribute($0, kAXTitleAttribute) as? String == "Fields"
+      })
+    let controls = scan(fields, fieldWindow)
+    XCTAssertNil(controls.failure)
+    let matches = controls.controls.filter { $0.windowAction == "close" }
+    XCTAssertEqual(matches.count, 1)
+    let close = try XCTUnwrap(matches.first)
+    let press: Message = ["op": "press", "id": close.id]
+    let allowed = RoutineInput.allowsWindowButton(press, control: close, on: fields) { key in
+      guard let button = Accessibility.attribute(fieldWindow, key) else { return false }
+      return CFEqual(button, close.element)
+    }
+    var service: Bridge?
+    defer { service?.stop(waitForCleanup: true) }
+    var receipt: String?
+    var start: TimeInterval?
+    if let board {
+      if !fixture.isActive {
+        NSApp.yieldActivation(to: fixture)
+        fixture.activate(options: [])
+        try await Task.sleep(for: .milliseconds(300))
+      }
+      let picture = try XCTUnwrap(board.data(forType: .init("public.jpeg")))
+      let connection = Bridge()
+      service = connection
+      let decision = try await requestClosure(
+        connection, picture: picture, target: fields, controls: controls.controls, expected: close)
+      receipt = decision.0
+      start = decision.1
+      // A model answer never authorizes a stale control or any other window.
+      guard fixture.isActive else { return XCTFail("Fixture inactive") }
+      guard DesktopAccess.canControl(bundle),
+        let rebound = scan(fields, fieldWindow).controls.first(where: { $0.id == close.id }),
+        CFEqual(rebound.element, close.element)
+      else { return XCTFail("Fixture control changed") }
+      guard Accessibility.ownsWindowButton(rebound, on: fields, attribute: kAXCloseButtonAttribute)
+      else { return XCTFail("The original fixture is no longer focused") }
+    }
+    guard allowed, !fixture.isTerminated, fixture.processIdentifier == pid,
+      DesktopAccess.canControl(bundle)
+    else { return XCTFail("Fixture window button not bound") }
+    // AX can return an error after closing its own window. Inspect without replaying.
+    _ = close.pressOnce()
+    for _ in 0..<40 {
+      try await Task.sleep(for: .milliseconds(25))
+      if let remaining = Accessibility.attribute(app, kAXWindowsAttribute) as? [AXUIElement],
+        remaining.count == 2, !remaining.contains(where: { CFEqual($0, fieldWindow) }),
+        remaining.allSatisfy({ node in windows.contains(where: { CFEqual(node, $0) }) })
+      {
+        if let receipt, let start {
+          let elapsed = ProcessInfo.processInfo.systemUptime - start
+          print("AX live closure ms", Int(elapsed * 1000))
+          XCTAssertLessThanOrEqual(elapsed, TurnFeedback.budget)
+          service?.send([
+            "event": "receipt", "epoch": 1, "id": receipt, "result": "ok", "info": "Closed",
+          ])
+          service?.send(ClientMessage.viewChanged(epoch: 1))
+        }
+        print("AX readback verified, intended window closed, both peers retained")
+        return
+      }
+    }
+    XCTFail("Unexpected disposable window state after a single press")
   }
 }

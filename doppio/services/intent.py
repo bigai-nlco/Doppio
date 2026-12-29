@@ -10,11 +10,11 @@ from dataclasses import dataclass, field
 from ..core.candidates import OperationTable
 from ..core.intent import interpret
 from ..core.ports import Decisions, Desktop, Metric
-from ..core.scope import names_button
+from ..core.scope import QUOTED, names_button
 from ..core.shortcuts import DirectChoices
 from ..core.tracing import identifier, prediction, speculative, wait_for_commit
 from ..core.workflows.direct_edits import literals
-from ..core.workflows.windows import WindowRoute
+from ..core.workflows.windows import WindowRoute, supports_paging
 from ..domain.context import Conversation, Frame
 from ..domain.decisions import Rejected
 from .jobs import Jobs
@@ -55,6 +55,7 @@ class IntentCache:
         self.metric = metric
         self.delay = 0 if batch else 0.085
         self.route_applications = False
+        self.continuous_windows = False
         self.applications: frozenset[str] = frozenset()
         self._current: Candidate | None = None
         self.prepare_review: Callable[[str], Coroutine[None, None, AbstractContextManager]] | None = None
@@ -77,12 +78,34 @@ class IntentCache:
             origin = self.desktop.frame
             if (
                 self.route_applications
+                and origin
+                and origin.app == "com.google.Chrome"
+                and origin.target
+                and origin.foreground
+                and not self.desktop.service
+                and not OperationTable.can_prefetch_key(text, origin)
+                and not speculative()
+                and not self.state.delegation
+                and not self.state.clarification
+                and not self.state.visible()
+            ):
+                # The first frame often wins the race against Chrome's web tree.
+                # Coalesce discovery before making any intent request.
+                await self.desktop.visible_controls(budget=0.42, web_document=True)
+                if (
+                    not origin.same_surface(self.desktop.frame)
+                    or self.desktop.frame.surface_seq > origin.seq
+                ):
+                    raise Rejected("Window changed before route discovery.")
+            elif (
+                self.route_applications
                 and not speculative()
                 and origin
                 and origin.target
                 and origin.foreground
                 and not origin.desktop
-                and not origin.controls_incomplete
+                and not origin.document_focus
+                and (not origin.controls_incomplete or origin.app != "com.google.Chrome")
                 and not self.state.delegation
                 and not self.state.visible()
                 and not self.desktop.controls
@@ -95,7 +118,10 @@ class IntentCache:
             ):
                 # An animated field can invalidate the last scan during ASR.
                 # A literal may also be the first command in an open form.
-                await self.desktop.visible_controls(budget=0.9 if literals(text) else 0.32)
+                await self.desktop.visible_controls(
+                    budget=0.9 if literals(text) else 0.32,
+                    route_only=origin.app != "com.google.Chrome",
+                )
                 if (
                     not origin.same_surface(self.desktop.frame)
                     or self.desktop.frame.surface_seq > origin.seq
@@ -104,6 +130,31 @@ class IntentCache:
             route = WindowRoute.snapshot(
                 self.desktop.frame, self.desktop.windows, self.state.task_window
             )
+            if route:
+                route.recall(self.state.subject)
+                if last := self.state.unresolved_read:
+                    if route.entries == last[1] and time.monotonic() < last[2]:
+                        route.previous_read = last[0]
+                if (
+                    (self.route_applications or self.continuous_windows)
+                    and not self.state.clarification
+                    and not self.state.delegation
+                ):
+                    route.nominate(self.desktop.controls)
+                    route.web_navigation = supports_paging(self.desktop)
+                    if route.focused_document:
+                        selection = self.state.selection
+                        if selection and selection.current(route.frame):
+                            route.selection = selection
+                            self.metric("selection_offered", 1)
+                        if not self.state.clarification and not self.state.insertion:
+                            route.offer_literals(text)
+                        route.read_available = bool(
+                            self.state.screen_answer and self.state.screen_answer.resolve(route.frame)
+                        )
+                        move = self.state.viewport
+                        if move and move.current(route.frame):
+                            route.prior_move = move
             if self.route_applications and not self.state.delegation and not self.state.visible():
                 direct = DirectChoices.snapshot(
                     text,
@@ -115,6 +166,42 @@ class IntentCache:
                     editor=self.desktop.editor,
                     edits=self.state.insertion is None,
                 )
+                if (
+                    route
+                    and route.web_navigation
+                    and route.linked_content
+                    and direct
+                    and not (direct.table or direct.menu or direct.button or direct.editor_destination)
+                ):
+                    # Active web links have their own navigation route. A
+                    # separate application menu adds no evidence for this view.
+                    direct = None
+                if route and route.focused_document and direct:
+                    table = direct.table
+                    # A confirmed native document already supplies a more
+                    # specific edit menu. Keep genuine named controls separate.
+                    scoped_editor = route.frame.document_focus and (route.passage or route.selection)
+                    named = (
+                        direct.button
+                        or direct.editor_destination
+                        or direct.menu
+                        or table
+                        and not scoped_editor
+                        and (
+                            table.fields
+                            or table.scope
+                            or table.tab_origin
+                            or table.passages
+                            and (QUOTED.search(text) or table.coordinated)
+                        )
+                    )
+                    if named:
+                        # One eligible named edit already has its own choice set.
+                        route.focused_document = False
+                    else:
+                        # An unquoted token is not evidence that this is an
+                        # edit. Do not also vote on unbound Tab or launch menus.
+                        direct = None
                 if self.state.clarification and direct:
                     # Only optimize a complete new edit with its own live review.
                     if not direct.table or not direct.table.passages:
@@ -147,7 +234,8 @@ class IntentCache:
                 self.state,
                 text,
                 source,
-                continuous=self.route_applications,
+                continuous=self.route_applications
+                or bool(route and self.continuous_windows and not self.applications),
                 windows=route,
                 direct=direct,
                 non_editing_page=(
@@ -220,6 +308,11 @@ class IntentCache:
         return (
             state.memory,
             state.task_window,
+            state.subject,
+            state.unresolved_read,
+            state.viewport,
+            state.selection,
+            state.screen_answer,
             state.delegation,
             state.play_until,
             state.visible(),
@@ -256,12 +349,31 @@ class IntentCache:
         if frame is None:
             return self.desktop.frame is None
         # A game direction carries no predicted point. Its own live board check
-        # is still required. All editor/field candidates expire with the image.
+        # is still required. Only a resolved, non-coordinate document choice
+        # can survive a new paint under the same native focus generation.
         current = self.desktop.frame
         if not frame.same_surface(current) or current.surface_seq > frame.seq:
             return False
         if self.state.delegation == "play":
             return True
+        task = candidate.prediction
+        if (
+            frame.same_document(current)
+            and task.done()
+            and not task.cancelled()
+            and task.exception() is None
+        ):
+            intent, route, direct = task.result()
+            if (
+                intent == "command"
+                and not direct
+                and route
+                and route.document_intent
+                and route.document_intent != "select_read"
+                and route.entries == self.desktop.windows
+                and route.frame.same_document(current)
+            ):
+                return True
         return frame.same_view(current) and candidate.evidence == self._evidence()
 
     def prepare(self, text: str) -> None:

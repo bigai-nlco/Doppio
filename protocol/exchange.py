@@ -28,7 +28,21 @@ async def proposal_record(request: Proposal | TargetWindow, origin: Observation,
         desktop.receive(Receipt(event="receipt", epoch=1, id=token, result="Declined or expired"))
 
     desktop = NativeDesktop(decline, lambda *_: None, lambda: None, lambda: True)
+    if isinstance(request, Proposal) and request.document_focus:
+        origin = origin.model_copy(update={"app": "example.editor"})
     desktop.observe(origin)
+    if isinstance(request, Proposal) and request.document_focus:
+        desktop.labels(
+            Controls(
+                event="controls",
+                epoch=1,
+                window=origin.window,
+                seq=origin.seq,
+                items=[],
+                incomplete=True,
+                document_focus=request.document_focus,
+            )
+        )
     if isinstance(request, Proposal) and getattr(request.action, "origin", None):
         desktop.labels(form.model_copy(update={"seq": origin.seq}))
     try:
@@ -40,6 +54,7 @@ async def proposal_record(request: Proposal | TargetWindow, origin: Observation,
                 desktop.frame,
                 routine=request.routine,
                 approval=request.approval,
+                document=request.document_focus is not None,
             )
     except Rejected:
         (record,) = sent

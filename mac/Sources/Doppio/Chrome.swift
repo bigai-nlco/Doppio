@@ -17,6 +17,12 @@ enum Chrome {
     return true
   }
 
+  /// A projection hint only. No URL, URL part or action authority leaves the Mac.
+  static func sameListing(page: URL?, link: URL?) -> Bool {
+    guard let page, let link, safeLink(page), safeLink(link) else { return false }
+    return page.host == link.host && page.path == link.path && page.query != link.query
+  }
+
   static func resultHost(page: URL?, link: URL?) -> String? {
     guard let page, page.scheme == "https", page.host == home.host, page.path == "/search",
       page.user == nil, page.password == nil, page.port == nil,

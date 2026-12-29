@@ -176,7 +176,7 @@ struct AXReader {
   /// of a web page. Only full walks can establish a set of visible buttons.
   func walk(
     _ roots: [AXUIElement], in target: Surface, limit: Int, webDocument: Bool = false,
-    visit: (AXUIElement, String, CFHashCode?) throws -> Step
+    visit: (AXUIElement, String, String?, CFHashCode?) throws -> Step
   ) -> AXScan {
     // A complete foreground page may contain hundreds of structural
     // wrappers. Background walks and scoped probes keep their tighter caps.
@@ -225,7 +225,7 @@ struct AXReader {
           dialogs.insert(CFHash(node))
           guard dialogs.count == 1 else { throw AXScanFailure.ambiguousDialog }
         }
-        switch try visit(node, role, owner) {
+        switch try visit(node, role, subrole, owner) {
         case .skip: continue
         case .control(var control):
           if let panel, panel == control.dialog, control.role.hasSuffix("Field") {

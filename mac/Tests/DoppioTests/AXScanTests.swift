@@ -61,6 +61,47 @@ final class AXScanTests: XCTestCase {
     Accessibility.scanTree(target, root: root, reader: reader)
   }
 
+  func testOnlyNativeWindowButtonSubrolesNominateWindowOperations() throws {
+    let button = add(title: "Close")
+    let original = try XCTUnwrap(scan().controls.first)
+    XCTAssertNil(original.json["window_action"])
+    for (role, name) in [
+      (kAXCloseButtonSubrole, "close"), (kAXZoomButtonSubrole, "zoom"),
+      (kAXMinimizeButtonSubrole, "minimize"),
+    ] {
+      attributes[CFHash(button)]?[kAXSubroleAttribute] = role as NSString
+      let control = try XCTUnwrap(scan().controls.first)
+      XCTAssertEqual(control.json["window_action"] as? String, name)
+      XCTAssertNotEqual(control.id, original.id)
+    }
+    attributes[CFHash(button)]?[kAXRoleAttribute] = "AXCheckBox" as NSString
+    XCTAssertNil(try XCTUnwrap(scan().controls.first).json["window_action"])
+  }
+
+  func testWindowPressRequiresExactEnabledOSControlAndNoDialog() throws {
+    let node = add(title: "")
+    attributes[CFHash(node)]?[kAXSubroleAttribute] = kAXCloseButtonSubrole as NSString
+    let control = try XCTUnwrap(scan().controls.first)
+    let action: Message = ["op": "press", "id": control.id]
+    func accepts(_ candidate: Control, _ key: String = kAXCloseButtonAttribute) -> Bool {
+      RoutineInput.allowsWindowButton(action, control: candidate, on: target) { $0 == key }
+    }
+    XCTAssertTrue(accepts(control))
+    XCTAssertFalse(accepts(control, kAXZoomButtonAttribute))
+    XCTAssertFalse(
+      RoutineInput.allowsWindowButton(["op": "press", "id": "other"], control: control, on: target)
+      { _ in true })
+    var copy = control
+    copy.windowAction = nil
+    XCTAssertFalse(accepts(copy))
+    copy = control
+    copy.dialog = 1
+    XCTAssertFalse(accepts(copy))
+    copy = control
+    copy.enabled = false
+    XCTAssertFalse(accepts(copy))
+  }
+
   func testExactSiblingLimitBatchesMetadataWithoutReadingValues() {
     for n in 0..<32 { add(title: "Button \(n)") }
     let result = scan()
@@ -119,6 +160,36 @@ final class AXScanTests: XCTestCase {
     XCTAssertTrue(page().controls.isEmpty)
   }
 
+  func testUntitledNativeDocumentOnlyAdvertisesFocus() throws {
+    let doc = add("AXTextArea", title: "")
+    attributes[CFHash(doc)]?[kAXNumberOfCharactersAttribute] = 500 as NSNumber
+    XCTAssertTrue(scan().controls.isEmpty)
+    attributes[CFHash(doc)]?[kAXFocusedAttribute] = true as NSNumber
+    var size = CGSize(width: 400, height: 2000)
+    attributes[CFHash(doc)]?[kAXSizeAttribute] = AXValueCreate(.cgSize, &size)!
+    let control = try XCTUnwrap(scan().controls.first)
+    XCTAssertEqual(control.role, "AXFocusedField")
+    XCTAssertTrue(target.bounds.contains(control.point))
+    attributes[CFHash(doc)]?[kAXNumberOfCharactersAttribute] = 0 as NSNumber
+    XCTAssertTrue(scan().controls.isEmpty)
+    XCTAssertFalse(requests.contains { $0.1.contains(kAXValueAttribute) })
+  }
+
+  func testLargeListingKeepsEveryNamePeerOrNone() throws {
+    func link(_ id: Int, _ name: String, _ related: Bool = false) -> Control {
+      Control(
+        id: String(id), role: "AXLink", title: name, point: .zero, element: root,
+        sameListing: related)
+    }
+    let footer = (0..<53).map { link($0, "Reference \($0)") }
+    let peers = [link(60, "Next", true), link(61, " NEXT "), link(62, "3", true)]
+    let items = try XCTUnwrap(ControlScan.webItems(footer + peers))
+    XCTAssertEqual(items.map(\.id), ["60", "61", "62"])
+    let extra = (70..<120).map { link($0, "next") }
+    XCTAssertNil(ControlScan.webItems(footer + peers + extra))
+    XCTAssertEqual(items.map { $0.json["listing_peer"] as? Bool }, [true, nil, true])
+  }
+
   func testWebProjectionNeverDropsOneDuplicateOrAdvertisesPartialFields() throws {
     let web = Surface(app: Chrome.bundle, pid: target.pid, id: target.id, bounds: target.bounds)
     childRequest = 129
@@ -166,7 +237,7 @@ final class AXScanTests: XCTestCase {
 
   func testCoveredBudgetCannotAdvertiseUniqueIDsFromTheFirst24Buttons() {
     func covered() -> AXScan {
-      reader.walk([root], in: target, limit: 24) { node, role, _ in
+      reader.walk([root], in: target, limit: 24) { node, role, _, _ in
         guard role == "AXButton" else { return .descend }
         return .control(
           Control(

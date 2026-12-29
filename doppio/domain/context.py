@@ -1,5 +1,6 @@
 """Bounded conversational state and per-session settings."""
 
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import NotRequired, TypedDict
@@ -8,7 +9,7 @@ from .actions import Captions, Overlay
 from .annotations import resolve_overlay
 from .capabilities import APPLICATIONS, PARENT_SERVICE
 from .captions import CaptionMark, CaptionSurface
-from .events import Control
+from .events import Control, WindowEntry
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -48,6 +49,8 @@ class Frame:
     controls_incomplete: bool = False
     # A later successful scan cannot revive a review from before an incomplete walk.
     incomplete_seq: int = -1
+    # A separate native focus probe never restores a failed form scan.
+    document_focus: tuple[str, int] | None = field(default=None, repr=False)
     # The AX scan is local evidence. Never include it in frame logs or model state.
     bindings: tuple[ControlBinding, ...] = field(default=(), repr=False, compare=False)
     # Native window transition, bound to one preceding capture and committed turn.
@@ -104,6 +107,19 @@ class Frame:
                 or self.captured_at_ns is not None
                 and self.captured_at_ns > earlier.captured_at_ns
             )
+        )
+
+    def scope(self):
+        return self.app, self.window, self.target, self.surface_seq
+
+    def same_document(self, other: "Frame | None") -> bool:
+        """A second, positive focus probe in the same uninterrupted native editor."""
+        return bool(
+            self.foreground
+            and self.document_focus
+            and self.same_surface(other)
+            and self.scope() == other.scope()
+            and self.document_focus == other.document_focus
         )
 
     def same_surface(self, other: "Frame | None") -> bool:
@@ -214,11 +230,95 @@ class InsertionProof:
     expires: float
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class WindowSubject:
+    """Recent object of discussion. Never reuse an old control, pixel or dispatch key."""
+
+    entry: WindowEntry
+    expires: float
+
+    def resolve(self, entries: tuple[WindowEntry, ...]) -> str | None:
+        prior = self.entry
+        matches = [
+            item.key
+            for item in entries
+            if item.name == prior.name
+            and (item.reference == prior.reference if prior.reference else item.key == prior.key)
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ViewportMove:
+    """A settled scroll or page turn, without coordinates or authority to replay it."""
+
+    surface: tuple[str, str, str | None, int]
+    lines: int
+    page: str
+    expires: float
+
+    def current(self, frame: Frame | None) -> bool:
+        return bool(
+            frame
+            and frame.foreground
+            and not frame.desktop
+            and self.expires > time.monotonic()
+            and self.surface == frame.scope()
+        )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ScreenAnswer:
+    """A short-lived referent for a visible document. Never keep the frame or its image."""
+
+    surface: tuple[str, str, str | None, int]
+    text: str
+    expires: float
+
+    @classmethod
+    def remember(cls, frame: Frame, text: str):
+        if frame.foreground and not frame.desktop and 0 < len(text) <= 120 and text.isprintable():
+            return cls(frame.scope(), text, time.monotonic() + 60)
+
+    def resolve(self, frame: Frame | None) -> str | None:
+        if (
+            frame
+            and frame.foreground
+            and not frame.desktop
+            and self.expires > time.monotonic()
+            and frame.scope() == self.surface
+        ):
+            return self.text
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionRef:
+    """A nomination for the next turn only. The Mac retains the range and exact bytes."""
+
+    surface: tuple[str, str, str | None, int]
+    editor: tuple[str, int]
+    turn: int
+    expires: float
+
+    def current(self, frame: Frame) -> bool:
+        return (
+            frame.foreground
+            and self.surface == frame.scope()
+            and self.editor == frame.document_focus
+            and time.monotonic() < self.expires
+        )
+
+
 @dataclass(slots=True, repr=False)
 class Conversation:
     memory: str = ""
     destination: str = ""
     task_window: str | None = None
+    subject: WindowSubject | None = None
+    viewport: ViewportMove | None = None
+    selection: SelectionRef | None = None
+    screen_answer: ScreenAnswer | None = None
+    unresolved_read: tuple[str, tuple[WindowEntry, ...], float] | None = None
     clarification: Clarification | None = None
     delegation: str = ""
     play_until: float = 0
@@ -264,8 +364,13 @@ class Conversation:
         return self.visible()
 
     def suspend(self) -> None:
+        self.selection = None
         self.insertion = None
         self.task_window = None
+        self.subject = None
+        self.screen_answer = None
+        self.viewport = None
+        self.unresolved_read = None
         # The native client already removed the visible overlays and leases.
         self.destination = ""
         self.delegation = ""

@@ -334,7 +334,7 @@ struct SettingsDashboard: View {
       Divider()
       mode(
         "Allow scrolling in other apps",
-        "Scroll up to 12 lines at a time. Routine web scrolling is already included.",
+        "Scroll up to 12 lines at a time. Routine web scrolling and explicit scrolling in a verified text editor are already included.",
         $model.automaticScroll
       )
       .disabled(!model.routineActions)

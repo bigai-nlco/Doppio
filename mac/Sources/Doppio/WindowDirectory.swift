@@ -15,6 +15,14 @@ enum WindowDirectory {
       .prefix(8).map { String(format: "%02x", $0) }.joined()
   }
 
+  // Only the exact key above can resolve a surface. A move or resize preserves
+  // this conversational reference, never point, capture or input authority.
+  static func reference(_ surface: Surface) -> String {
+    let identity = "window/\(surface.pid)/\(surface.id)/\(surface.app)"
+    return HMAC<SHA256>.authenticationCode(for: Data(identity.utf8), using: secret)
+      .prefix(8).map { String(format: "%02x", $0) }.joined()
+  }
+
   static func applicationName(_ surface: Surface) -> String {
     guard let owner = NSRunningApplication(processIdentifier: surface.pid),
       owner.bundleIdentifier == surface.app, !owner.isTerminated
@@ -127,7 +135,7 @@ enum WindowDirectory {
   /// Only a complete, unique AX lookup can authorize work behind another
   /// window. Neither the focused window nor the first window is a substitute.
   static func axWindow(_ target: Surface) -> AXUIElement? {
-    guard resolve(key(target)) == target else { return nil }
+    guard DesktopAccess.canControl(target.app), resolve(key(target)) == target else { return nil }
     let app = AXUIElementCreateApplication(target.pid)
     var children: CFArray?
     guard AXUIElementSetMessagingTimeout(app, 0.05) == .success,
@@ -160,7 +168,9 @@ enum WindowDirectory {
   @MainActor static func raise(_ target: Surface, valid: () -> Bool) async throws {
     func check() throws {
       try Task.checkCancellation()
-      guard valid(), resolve(key(target)) == target else { throw Failure("Window changed") }
+      guard valid(), DesktopAccess.canControl(target.app), resolve(key(target)) == target else {
+        throw Failure("Window changed")
+      }
     }
     try check()
     guard let previous = Surface.front() else { throw Failure("Foreground unavailable") }

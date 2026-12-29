@@ -63,7 +63,7 @@ class ModelSettings(unittest.TestCase):
         self.save("decision", images=False)
         self.assertEqual(
             self.path.read_text(),
-            before.replace("effort: low", 'effort: "high"', 1).replace(
+            before.replace("effort: none", 'effort: "high"', 1).replace(
                 "images: true", "images: false", 1
             ),
         )

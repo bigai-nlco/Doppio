@@ -13,7 +13,7 @@ from doppio.domain.events import MESSAGES, Epoch, Window, WindowKey
 from doppio.domain.schema import Strict
 
 ROOT = Path(__file__).resolve().parent
-VERSION = 2
+VERSION = 3
 SPEC = ROOT / f"doppio-protocol.v{VERSION}.json"
 Counter = Annotated[int, Field(ge=0, le=2**63 - 1)]
 
@@ -94,6 +94,9 @@ class Signal(Envelope):
 class Notice(Envelope):
     event: Literal["status", "pause", "mic_error", "error"]
     message: str
+    progress_voice: bool | None = None
+    voice_elapsed_ms: int | None = Field(default=None, ge=0)
+    playback: Literal["hold", "resume", "discard"] | None = None
 
 
 class Text(Envelope):
@@ -103,6 +106,7 @@ class Text(Envelope):
 
 class Reply(Envelope):
     event: Literal["reply"]
+    read_window: str | None = None
     text: str
     spoken: bool
 
@@ -121,6 +125,7 @@ class ConfirmationText(Envelope):
 class Invalidate(Envelope):
     event: Literal["invalidate"]
     takeover: Epoch | None = None
+    voice_commit: bool | None = None
 
 
 class FrameAck(Envelope):
@@ -158,9 +163,32 @@ class Proposal(BoundRequest):
     action: DesktopAction
     routine: bool = False
     approval: a.Approval | None = None
+    document_focus: WindowKey | None = None
 
     model_config = ConfigDict(
         json_schema_extra={
+            "allOf": [
+                {
+                    "if": {
+                        "required": ["document_focus"],
+                        "properties": {"document_focus": {"type": "string"}},
+                    },
+                    "then": {
+                        "required": ["routine"],
+                        "properties": {
+                            "routine": {"const": True},
+                            "action": {
+                                "properties": {
+                                    "op": {
+                                        "enum": ["scroll", "key", "type", "select_text", "style_text"]
+                                    },
+                                    "key": {"enum": ["pageup", "pagedown"]},
+                                }
+                            },
+                        },
+                    },
+                }
+            ],
             "if": {"required": ["approval"], "properties": {"approval": {"type": "string"}}},
             "then": {
                 "properties": {
@@ -173,6 +201,13 @@ class Proposal(BoundRequest):
 
     @model_validator(mode="after")
     def verified_scope(self):
+        if self.document_focus and (
+            not self.routine
+            or self.action.op not in {"scroll", "key", "type", "select_text", "style_text"}
+            or self.action.op == "key"
+            and self.action.key not in {"pageup", "pagedown"}
+        ):
+            raise ValueError("Invalid document focus")
         if self.approval and (self.routine or self.action.op not in a.APPROVAL_OPS):
             raise ValueError("Invalid approval scope")
         return self

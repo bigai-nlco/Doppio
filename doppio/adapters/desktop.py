@@ -175,6 +175,9 @@ class NativeDesktop:
         self._last_change: tuple[int, int | None] = (-1, None)
         self._changed_at = 0.0
         self.control_revision = 0
+        # Retain only a generation counter between paints. The new frame
+        # cannot route or dispatch until the host independently rebinds it.
+        self._document: tuple[str, int] | None = None
         self._inventory: tuple | None = None
         self._invalidated = asyncio.Event()
         self._dialog_ready = False
@@ -220,6 +223,7 @@ class NativeDesktop:
         self._route_ready.clear()
 
     def reset(self) -> None:
+        self._document = None
         self.revoke()
         self._invalidate_inventory()
         self.frame = None
@@ -258,6 +262,7 @@ class NativeDesktop:
             msg.desktop_unavailable,
         )
         if not same or msg.desktop_unavailable:
+            self._document = None
             self._invalidate_inventory()
         if msg.desktop_unavailable:
             # A display filter may be unavailable on an otherwise clear
@@ -306,6 +311,7 @@ class NativeDesktop:
             self._surface_seq,
             controls_incomplete=bool(same and prior.controls_incomplete),
             incomplete_seq=prior.incomplete_seq if same else -1,
+            document_focus=prior.document_focus if same and not msg.image else None,
             bindings=prior.bindings if same and not msg.image else (),
             control_revision=prior.control_revision if same and not msg.image else None,
             tab_origin=prior.tab_origin if same and not msg.image else None,
@@ -342,9 +348,7 @@ class NativeDesktop:
                 receipt, _ = await future
                 self.ensure_current()
                 if receipt.result == "User active":
-                    raise Rejected(
-                        "Finish using the other app, then ask me to bring the task window forward."
-                    )
+                    raise MissingTarget("The foreground is in use.")
                 if receipt.result != "ok":
                     raise MissingTarget("Cannot access that window. Please check the target.")
                 while True:
@@ -374,6 +378,13 @@ class NativeDesktop:
         finally:
             self.pending.pop(token, None)
 
+    def _focus(self, frame: Frame, msg: Controls) -> tuple[str, int] | None:
+        if not msg.document_focus or not frame.foreground or frame.app == "com.google.Chrome":
+            self._document = None
+        elif not self._document or self._document[0] != msg.document_focus:
+            self._document = (msg.document_focus, msg.seq)
+        return self._document
+
     def labels(self, msg: Controls) -> None:
         frame = self.frame
         if not self.permitted() or not frame or frame.desktop or frame.window != msg.window:
@@ -390,8 +401,10 @@ class NativeDesktop:
             self._invalidate_inventory()
             self._clear_controls()
             self._labels_seq = msg.seq
+            focus = self._focus(frame, msg)
             self.frame = replace(
                 frame,
+                document_focus=focus,
                 controls_incomplete=True,
                 incomplete_seq=msg.seq,
                 bindings=(),
@@ -399,6 +412,10 @@ class NativeDesktop:
                 tab_origin=None,
                 wait_scan=None,
             )
+            if focus:
+                # Routing can use the independent focus probe. A caller
+                # waiting for a complete field inventory must keep waiting.
+                self._route_ready.set()
             self._controls_changed.set()
             self.changed.set()
             self.metric("scan_incomplete", 1)
@@ -441,6 +458,7 @@ class NativeDesktop:
         self.frame = replace(
             frame,
             controls_incomplete=False,
+            document_focus=self._focus(frame, msg),
             bindings=bindings if sequenced else (),
             control_revision=self.control_revision if sequenced else None,
             tab_origin=origin if sequenced else None,
@@ -467,6 +485,7 @@ class NativeDesktop:
         budget: float = 0.45,
         *,
         route_only: bool = False,
+        web_document: bool = False,
         after_buttons: set[str] | None = None,
         quiet: float = 0,
     ) -> None:
@@ -500,12 +519,18 @@ class NativeDesktop:
             self.ensure_current()
             return
         ready = self._route_ready if route_only else self._labels_ready
-        if self.frame and (not ready.is_set() or quiet):
+        if self.frame and (not ready.is_set() or quiet or web_document and not self.service):
             started = time.monotonic()
             try:
                 async with asyncio.timeout(budget):
                     while self.frame:
                         self.ensure_current()
+                        # A repaint can yield a button-only projection without
+                        # a document identity. It cannot resolve a paging target.
+                        if web_document and not self.service and not self.modal_active:
+                            self._controls_changed.clear()
+                            await self._controls_changed.wait()
+                            continue
                         if not ready.is_set():
                             await ready.wait()
                             continue
@@ -624,7 +649,7 @@ class NativeDesktop:
                     if not destinations and (
                         self._surface_seq > timing.sent_seq or not before.same_surface(current)
                     ):
-                        raise Rejected("Window changed. Control released.")
+                        raise UnverifiedReaction("Window changed. Control released.")
                     # Focus can change without changing any pixels. Only an explicit
                     # native readback on a left click permits this path. Require
                     # another live frame and retain the ordinary ownership fence.
@@ -781,6 +806,7 @@ class NativeDesktop:
         *,
         routine: bool = False,
         approval: Approval | None = None,
+        document: bool = False,
     ) -> str:
         if self.before_input:
             await self.before_input()
@@ -824,7 +850,20 @@ class NativeDesktop:
                 "scroll",
             }
         )
-        if action["op"] == "key" and (origin := action.get("origin")):
+        if document:
+            # Only the finite, native editor route binds by AX identity. All
+            # coordinate, browser and ordinary planner proposals stay pixel-bound.
+            if (
+                not routine
+                or approval is not None
+                or action["op"] not in {"type", "select_text", "style_text", "scroll", "key"}
+                or action["op"] == "key"
+                and action.get("key") not in {"pageup", "pagedown"}
+                or not frame.same_document(current)
+                or self.modal_active
+            ):
+                raise MissingTarget("The focused document changed before dispatch.")
+        elif action["op"] == "key" and (origin := action.get("origin")):
             # Recheck after the speech fence, even on identical pixels. Only
             # the structured single-gesture review can bind a fresh image.
             if (
@@ -898,6 +937,7 @@ class NativeDesktop:
                 window=frame.window,
                 seq=frame.seq,
                 **({"routine": True} if routine else {}),
+                **({"document_focus": frame.document_focus[0]} if document else {}),
                 **({"approval": approval} if approval else {}),
             )
             async with asyncio.timeout(39):
@@ -936,6 +976,8 @@ class NativeDesktop:
                     raise UnverifiedReaction(
                         "Input may have started. Check for partial changes before continuing."
                     )
+                if document:
+                    raise MissingTarget("The editor no longer owns the input.")
                 raise InputRefused(receipt.reason, _REFUSALS[receipt.reason])
             if failure := _REVIEW_FAILURES.get(receipt.result) or _TEXT_FAILURES.get(receipt.result):
                 signal, message = failure
@@ -947,6 +989,8 @@ class NativeDesktop:
                     self.metric("receipt_failed", 1)
                 else:
                     self.metric("receipt_stale", 1)
+                if document:
+                    raise MissingTarget("The document target could not be verified.")
                 raise Rejected(message)
             if receipt.result == "Text target unavailable before input" and receipt.posted_at_ns is None:
                 self.metric("binding_failed", 1)
@@ -973,8 +1017,17 @@ class NativeDesktop:
                     1,
                 )
                 self.metric("receipt_failed", 1)
+                if document:
+                    raise MissingTarget("The passage could not be uniquely verified.")
                 raise Rejected(_RECEIPT_ERRORS[receipt.result])
-            if receipt.result == "Text effect unconfirmed":
+            if receipt.result in {
+                "Text effect unconfirmed",
+                "Control activation unconfirmed",
+                "Window changed",
+                "View changed",
+                "View changed before dispatch",
+                "Typing interrupted",
+            }:
                 self.metric("receipt_failed", 1)
                 raise UnverifiedReaction(_RECEIPT_ERRORS[receipt.result])
             if receipt.result == "Editor focus changed before the shortcut":
@@ -1014,6 +1067,8 @@ class NativeDesktop:
                     # Only this fixed native result establishes that every chunk
                     # was posted with focus maintained. Never treat it as success.
                     raise UnconfirmedInsertion(current.seq, receipt_seq)
+                if name == "field_readback_failed":
+                    raise UnverifiedReaction("Field readback was inconclusive.")
             if receipt.result == "Declined or expired":
                 self.metric("receipt_declined", 1)
             elif any(word in receipt.result.lower() for word in ("stale", "changed", "expired")):

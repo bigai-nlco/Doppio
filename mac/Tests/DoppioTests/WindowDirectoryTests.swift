@@ -44,6 +44,24 @@ final class WindowDirectoryTests: XCTestCase {
     XCTAssertNil(WindowDirectory.resolve(original.identity, in: [original]))
   }
 
+  func testTargetGrantNeverIncludesEmptyOrProtectedOwners() {
+    for bundle in [
+      "", "com.apple.SecurityAgent", "dev.doppio.companion", "com.apple.keychainaccess",
+    ] {
+      XCTAssertFalse(DesktopAccess.canControl(bundle))
+    }
+  }
+
+  func testReferenceSurvivesResizeWithoutGrantingInput() {
+    let original = window(7)
+    let reference = WindowDirectory.reference(original)
+    XCTAssertEqual(reference, WindowDirectory.reference(window(7, offset: 24)))
+    XCTAssertNil(WindowDirectory.resolve(reference, in: [original]))
+    for other in [window(8), window(7, pid: 900_012), window(7, app: "example.another")] {
+      XCTAssertNotEqual(reference, WindowDirectory.reference(other))
+    }
+  }
+
   func testDirectoryRetainsCoveredWindowsAndCapsMetadataInZOrder() {
     let windows = (1...22).map { window(CGWindowID($0)) }
     var rows = windows.map(row)

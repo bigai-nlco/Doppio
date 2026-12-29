@@ -34,6 +34,7 @@ class Control(Message):
 
 class WindowEntry(Strict):
     key: WindowKey
+    reference: WindowKey | None = None
     name: str = Field(min_length=1, max_length=64)
     front: bool
 
@@ -76,7 +77,9 @@ class Observation(Message):
 
 
 class Element(Strict):
+    window_action: Literal["close", "minimize", "zoom"] | None = None
     tab_origin: bool | None = None
+    listing_peer: bool | None = None
     modal: bool | None = None
     enabled: bool | None = None
     id: str = Field(pattern="^[0-9a-f]{16}$")
@@ -93,9 +96,15 @@ class Controls(Message):
     editor: bool = False
     shortcut_scope: Literal["timeline", "drawing"] | None = None
     incomplete: bool = False
+    document_focus: str | None = Field(default=None, pattern="^[0-9a-f]{16}$")
 
     @model_validator(mode="after")
     def check_coverage(self):
+        if any(
+            item.listing_peer and (item.role != "AXLink" or self.seq is None or not self.service)
+            for item in self.items
+        ):
+            raise ValueError("Listing hints require a document-bound link")
         origins = [item for item in self.items if item.tab_origin]
         if origins and (
             self.seq is None
@@ -110,6 +119,19 @@ class Controls(Message):
             or any(item.modal for item in self.items)
         ):
             raise ValueError("Navigation requires one focused field in a current, non-modal scan")
+        if self.document_focus and not self.incomplete:
+            fields = [item for item in self.items if item.role.endswith("Field")]
+            if (
+                self.seq is None
+                or self.service
+                or self.editor
+                or self.shortcut_scope
+                or any(item.modal for item in self.items)
+                or len(fields) != 1
+                or fields[0].role != "AXFocusedField"
+                or fields[0].enabled is False
+            ):
+                raise ValueError("A native focus probe requires a single focused document")
         if self.incomplete and (
             self.seq is None or self.items or self.service or self.editor or self.shortcut_scope
         ):
@@ -202,6 +224,9 @@ class Timing(Message):
         "visible_ms",
         "stop_ms",
         "playback_ms",
+        "first_audible_ms",
+        "first_applied_ms",
+        "link_arrived_ms",
         "review_ms",
         "approved_ms",
         "review_open_ms",

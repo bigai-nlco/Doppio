@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>AXHost</string>
+  <key>CFBundleIdentifier</key><string>org.doppio.tests.AXHost</string>
+  <key>CFBundleName</key><string>Doppio AX Tests</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>NSAccessibilityUsageDescription</key><string>Read and operate disposable controls in Doppio AX Fixture to verify cross-process input.</string>
+</dict>
+</plist>
