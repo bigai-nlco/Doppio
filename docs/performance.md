@@ -2,7 +2,11 @@
 
 A voice request can spend time in speech detection, transcription, model calls, native validation and the target application. Pick an observable start and finish before comparing runs. Use a monotonic clock within each process. Never subtract a Python timestamp from a Mac timestamp.
 
+For an action request, time the first successful native receipt and every subsequent input. Report the fraction of tasks with a verified result, a first action within two seconds and no subsequent action gap over two seconds. Measure gaps from the paired native post times (`input_gap_ms`) or independent application observations. Flag unmeasured intervals. A proposal, an audio block or a permission grant cannot satisfy an action deadline. For a spoken question, measure the actual answer separately.
+
 For SGLang-Omni, `asr_ready_ms` measures socket setup through the server acknowledgement. `asr_first_partial_ms` runs from the server's speech-start event to the first nonempty hypothesis. `asr_finalize_ms` runs from the speech-stop event to the final transcript. This last metric excludes the server's end pause. To measure perceived delay, replay identical 16 kHz clips at their native rate, timestamp the final input sample and the client's committed utterance, and count split, empty and missing results. Separate time to first PCM from audible device playback.
+
+For streaming runs, distinguish `stream_first_action_ms` (first typed action from the provider), `first_output_ms` (first service output), and `first_applied_ms` (native input). Count `stream_speculated`, `stream_adopted` and `stream_abandoned` separately. Count abandoned requests in the model budget. Use `stream_reobserve` to locate stale batches and verify application state independently of `stream_completed`.
 
 ## Comparing desktop controller revisions
 
@@ -101,3 +105,11 @@ Track `gesture_done` separately from `goal_act`, `goal_wait`, `goal_done`, `goal
 If recognition is slow, compare detected silence, local turn scoring and ASR completion. If a choice is slow, separate Jev from a new Terra request. Check model effort, network latency and observation freshness before changing policy. For delayed desktop input, examine confirmation time, frame changes and native focus checks. For speech, separate first audio from final playback. Batch TTS must finish one phrase before the player can start.
 
 The target is low interaction latency while retaining cancellation and ownership checks. Report results for the exact release and task set. No reference system’s performance or benchmark score is implied.
+
+## Consecutive input checks
+
+Use `DOPPIO_AX_FORM=1 make live-ax-host` on an unlocked Mac with permission for the signed test host to control its disposable child. It focuses a verified empty native field, types a synthetic value, presses Tab, types another value, and checks both exact ranges. The run prints three native event intervals. `DOPPIO_AX_FORM=pointer make live-ax-host` exercises the previous pointer path with the same evidence requirements. A missing focus proof ends that trial before typing. These two local runs use no models, desktop capture or microphone.
+
+For a live form run add `DOPPIO_AX_LIVE=1` and point `DOPPIO_AX_APP` at a verified signed application with `DOPPIO_AX_FORM=1`. The service receives the disposable fixture's own initial and final drawings through the test host. Each of the four provider proposals must match the expected operation, surface and preceding receipt before the scoped test driver may execute it. The driver checks the native readback of both fields. This exercise uses the production service and input primitives but does not exercise the app's screen-capture gate, ASR or audio. Check `stream_completed` separately from the two verified values. An idle service can still have an unconfirmed outcome.
+
+Run `.venv/bin/python -m unittest tests.test_action_stream` for deterministic scheduling, history, cancellation and completion checks. Distinguish simulated receipts, real host effects and complete live sessions when reporting success. `stream_field_continued` counts consumed field continuations. `stream_native_completed` counts exact direct edits that needed no final model request. `task_recalled` counts committed references to earlier tasks. These counters carry no field contents.

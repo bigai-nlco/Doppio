@@ -274,21 +274,26 @@ struct ExactText {
     let selection: ExactText
     let turn: Int
     let focus: String
+    let generation: Int
 
     static func permits(
       after prior: Int, turn: Int, expected: String, focus: String,
-      expires: TimeInterval, now: TimeInterval
+      expires: TimeInterval, now: TimeInterval, sameGeneration: Bool = false
     ) -> Bool {
-      turn > 0 && turn - 1 == prior && focus == expected && now < expires
+      turn > 0 && (turn - 1 == prior || (turn == prior && sameGeneration))
+        && focus == expected && now < expires
     }
 
-    func bind(_ data: Message, on surface: Surface, turn: Int, focus: String, now: TimeInterval)
+    func bind(
+      _ data: Message, on surface: Surface, turn: Int, focus: String, now: TimeInterval,
+      generation: Int
+    )
       async throws -> ExactText
     {
       guard
         Self.permits(
           after: self.turn, turn: turn, expected: self.focus, focus: focus,
-          expires: selection.expires, now: now),
+          expires: selection.expires, now: now, sameGeneration: self.generation == generation),
         selection.intended == nil, !selection.styling
       else { throw Failure("Exact text unavailable") }
       let bound = ExactText(

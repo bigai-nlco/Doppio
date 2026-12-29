@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from ...domain.context import Conversation, Settings
-from ..ports import Desktop, Policy, Presenter
+from ..ports import ComputerUse, Desktop, Policy, Presenter
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,3 +18,4 @@ class Work:
     max_steps: int
     submitted_at: float | None = None
     visibility: str = ""
+    computer: ComputerUse | None = None

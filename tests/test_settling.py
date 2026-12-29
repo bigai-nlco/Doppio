@@ -60,6 +60,28 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         for _ in range(8):
             await asyncio.sleep(0)
 
+    async def test_native_post_intervals_are_per_turn_and_exclude_receipt_delivery_time(self):
+        async def post(timestamp):
+            work = self.session.start(
+                "work", self.session.desktop.dispatch({"op": "key", "key": "left"}, self.session.frame)
+            )
+            await self.drain()
+            self.send("receipt", id=self.output("action")[-1]["id"], result="ok", posted_at_ns=timestamp)
+            await work
+
+        await post(1_000_000_000)
+        await post(3_125_000_000)
+        self.send("cancel")
+        await post(7_000_000_000)
+        self.assertEqual(
+            [
+                call.args[1]
+                for call in self.policy.metric.call_args_list
+                if call.args[0] == "input_gap_ms"
+            ],
+            [2125],
+        )
+
     async def test_obsolete_reads_cancel_only_on_new_evidence(self):
         desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
         frame = Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="a")

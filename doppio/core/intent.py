@@ -56,6 +56,7 @@ async def classify(
     windows=None,
     direct=None,
     non_editing_page=False,
+    lookup=None,
 ):
     routes = {
         "command": "An instruction, question or correction, including a request to type text into a field",
@@ -273,6 +274,19 @@ async def classify(
         if windows.prior_move:
             move = windows.prior_move
             context["prior_viewport"] = move.page or {"lines_positive_up": move.lines}
+    if lookup and lookup.choices and continuous and not play:
+        questions["look_back"] = question(
+            "Does the current request refer to one earlier task in session_memory.tasks.recent? "
+            "Resolve pronouns, corrections and supplied details by meaning, even across intervening apps. "
+            "Use new for independent requests. Prior effects never authorize replay.",
+            {"new": "Independent request"} | {key: "Refer to task " + key for key in lookup.choices},
+        )
+        if windows:
+            questions["window"]["instructions"] = (
+                "For a referenced task use its live window choice in session_memory.tasks.recent, "
+                "even if another task intervened. A null choice is unavailable. "
+                "An explicit new destination takes precedence. " + questions["window"]["instructions"]
+            )
     try:
         if len(routes) == 1 and source == "typed":
             questions.pop("intent")
@@ -286,6 +300,8 @@ async def classify(
         # still need independent board verification before any input.
         if result["intent"] in {"left", "right", "up", "down", "stop", "ignore", "cancel"}:
             return result["intent"]
+        if "look_back" in questions and result.get("look_back") in lookup.choices:
+            lookup.choice = result["look_back"]
         if windows:
             windows.choice = windows.aliases.get(result["window"], result["window"])
             if "reference" in questions and result.get("reference") != "new":
@@ -298,11 +314,20 @@ async def classify(
             windows
             and result["intent"] == "command"
             and result.get("routing") == "window"
-            and result.get("window_action") in windows.buttons
-            and windows.choice == context["front_choice"]
-            and windows.frame.foreground
+            and result.get("window_action") in {"close", "minimize", "zoom"}
+            and (
+                result.get("window_action") in windows.buttons
+                and windows.choice == context["front_choice"]
+                and windows.frame.foreground
+                or windows.historical_window
+                and lookup
+                and lookup.choice != "new"
+                and windows.choice not in {"ask", "none", context["front_choice"]}
+            )
         ):
             windows.operation = result["window_action"]
+            if windows.choice != context["front_choice"]:
+                windows.visibility = "present"
             return "command"
         if (
             windows
@@ -420,6 +445,7 @@ async def interpret(
     windows=None,
     direct=None,
     non_editing_page=False,
+    lookup=None,
 ) -> str:
     """Resolve a direct operation when possible. General typed requests need no classification."""
     manual = state.delegation == "play"
@@ -442,6 +468,7 @@ async def interpret(
             continuous=continuous,
             windows=windows,
             direct=direct,
+            lookup=lookup,
         )
     return await classify(
         models,
@@ -453,5 +480,6 @@ async def interpret(
         continuous=continuous,
         windows=windows,
         direct=direct,
+        lookup=lookup,
         non_editing_page=non_editing_page,
     )

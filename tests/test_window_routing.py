@@ -297,6 +297,49 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         for _ in range(10):
             await asyncio.sleep(0)
 
+    async def test_observed_launch_replaces_old_subject_for_spoken_followup(self):
+        self.session.state.subject = WindowSubject(WINDOWS[0], time.monotonic() + 90)
+        self.models.ask.return_value.update(
+            window="none", routing="launch", direct_target="d0", direct_scope="single"
+        )
+        self.send("say", text="Open Preview")
+        await self.drain()
+        (action,) = self.emitted("action")
+        self.assertEqual(action["action"], {"op": "open", "target": "preview"})
+        self.send("receipt", id=action["id"], result="ok", posted_at_ns=100)
+        windows = [
+            WindowEntry(key=B, reference=C, name="Preview", front=True),
+            WindowEntry(key=A, name="TextEdit", front=False),
+        ]
+        self.session.accept(
+            frame(2, B, windows=windows).model_copy(
+                update={"app": "com.apple.Preview", "captured_at_ns": 200}
+            )
+        )
+        await self.drain()
+        self.assertEqual(self.session.state.task_window, B)
+        self.send(
+            "controls",
+            seq=2,
+            window="window-" + B,
+            items=[
+                dict(id=A, role="AXButton", label="Settings"),
+            ],
+        )
+        self.models.ask.return_value = dict(
+            intent="command", routing="general", window="w0", visibility="present"
+        )
+        self.session.submit("打开它的设置界面", "speech")
+        await asyncio.wait_for(self.session.jobs["work"], 1)
+        self.assertEqual(self.models.ask.await_count, 2)
+        context = self.models.ask.await_args.args[0]
+        self.assertEqual(context["last_task_choice"], "w0")
+        self.assertEqual(context["last_discussed_window"]["application"], "Preview")
+        self.assertEqual(context["last_requested_destination"], "preview")
+        self.assertNotIn(C, str(context))
+        self.assertEqual(self.models.reason.await_args.args[0]["selected_window"], "Preview")
+        self.assertFalse(self.emitted("question") or self.emitted("target_window"))
+
     async def test_speculation_cannot_raise_and_interruption_retires_selection(self):
         self.models.ask.return_value["visibility"] = "present"
         self.session.intents.prepare("Circle the icon in Preview")

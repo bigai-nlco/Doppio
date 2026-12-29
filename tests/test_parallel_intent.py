@@ -92,23 +92,12 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         await self.models.select(proposal, state | {"app": "com.google.Chrome"}, "view")
         self.assertIsNone(proposal._routine)
 
-    async def test_jev_disagreement_requires_independent_decision_and_cannot_veto(self):
+    async def test_binding_denial_cannot_trigger_a_second_opinion(self):
         proposal = await self.proposed(key="tab")
         self.models._decision.ask.return_value = {"check_a0": "deny", "scope_a0": "unverified"}
-        for verdict in ("routine", "purchase", "admin", "unverified"):
-            self.models._reasoning.resolve.return_value = {"check_a0": "allow", "scope_a0": verdict}
-            if verdict == "unverified":
-                with self.assertRaises(NeedsEvidence):
-                    await self.models.select(proposal, STEP, "view")
-            else:
-                await self.models.select(proposal, STEP, "view")
-            self.assertEqual(proposal._routine is not None, verdict == "routine")
-            outstanding = self.models._reasoning.resolve.await_args.args[1]
-            self.assertEqual(set(outstanding), {"check_a0", "scope_a0"})
-            self.assertIn("unverified", outstanding["scope_a0"]["criteria"])
-        self.models._reasoning.resolve.return_value = {"check_a0": "deny", "scope_a0": "routine"}
         with self.assertRaises(Rejected):
             await self.models.select(proposal, STEP, "view")
+        self.models._reasoning.resolve.assert_not_awaited()
         self.assertIsNone(proposal._routine)
 
     async def test_review_failure_sends_nothing_and_only_resolves_disputed_fields(self):
@@ -159,7 +148,7 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         self.assertIs(chosen, proposal._routine)
         self.models._reasoning.resolve.assert_not_awaited()
 
-    async def test_disagreement_on_followup_preserves_the_planners_requested_work(self):
+    async def test_explicit_stop_cannot_be_overturned_by_another_resolution(self):
         proposal = await self.proposed("search", query="weather")
         proposal.more = True
         self.models._decision.ask.return_value = {
@@ -170,8 +159,8 @@ class ProposalChecks(unittest.IsolatedAsyncioTestCase):
         }
         self.models._reasoning.resolve.return_value = {"inspect_results": "inspect"}
         await self.models.select(proposal, STEP)
-        self.assertTrue(proposal.more)
-        self.assertEqual(set(self.models._reasoning.resolve.await_args.args[1]), {"inspect_results"})
+        self.assertFalse(proposal.more)
+        self.models._reasoning.resolve.assert_not_awaited()
 
     async def test_silent_single_observation_only(self):
         proposal = await self.proposed("wait", ms=100)
@@ -502,7 +491,13 @@ class BatchedIntent(unittest.IsolatedAsyncioTestCase):
         self.models.ask.assert_awaited_once()
         self.models.reason.assert_awaited_once()
         state, image = self.models.reason.await_args.args
-        self.assertEqual((state["available_ops"], image), (["ask", "open"], ""))
+        self.assertEqual((state["available_ops"], image), (["fail", "open"], ""))
+        self.models.select.assert_not_awaited()
+        self.assertIsNone(self.session.state.clarification)
+        self.assertFalse(any(e["event"] in {"question", "error"} for e in self.events))
+        replies = [e["text"] for e in self.events if e["event"] == "reply"]
+        self.assertEqual(len(replies), 1)
+        self.assertNotIn("?", replies[0])
 
     async def test_stale_control_can_only_trigger_fresh_planning(self):
         async def change(*_):

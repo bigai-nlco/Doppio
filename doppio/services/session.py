@@ -4,14 +4,14 @@ import asyncio
 import errno
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
 from dataclasses import dataclass
 
 from ..adapters.desktop import NativeDesktop
 from ..config import SERVICES, Config
 from ..core.agent import execute
 from ..core.intent import interruption
-from ..core.ports import Policy, Voice
+from ..core.ports import ComputerUse, Policy, Voice
+from ..core.workflows.computer import Batch, speculate
 from ..core.workflows.context import Work
 from ..core.workflows.feedback import status
 from ..domain import events
@@ -75,6 +75,7 @@ class SessionController:
         record: Callable[[str, float], None],
     ):
         self.models = policy
+        self.computer: ComputerUse | None = None
         self.cfg = config
         self.speech = voice
         self.output = output
@@ -136,8 +137,6 @@ class SessionController:
     def emit(self, event: str, **fields) -> None:
         if event in {"target_window", "action", "reply", "overlay", "question"}:
             self._undispatched = None
-        if event == "status" and "voice_elapsed_ms" in fields:
-            fields["progress_voice"] = self.settings.voice and not self.state.captions.text_only
         if event == "pcm" and self.confirmation:
             fields["confirmation"] = self.confirmation.id
         if event in {"listening", "question", "reply"}:
@@ -207,6 +206,7 @@ class SessionController:
         self._spoken_review = None
         if "work" in self.jobs and not self.jobs["work"].done():
             self.record("work_cancelled", 1)
+            self.state.tasks.end(self.turn, "interrupted", uncertain=self.desktop.awaiting_evidence)
         self.scheduler.cancel("work")
         self.scheduler.cancel("tts")
         self.scheduler.cancel("interruption")
@@ -469,6 +469,9 @@ class SessionController:
         if request.mode != "start":
             return
         self.settings = Settings.start(request)
+        self.state.preferences = tuple(
+            v[:320] for v in (self.cfg.runtime.instructions, self.settings.instructions) if v
+        )
         # Launch and public search are impossible with an empty app registry.
         # Window selection, voice intent and input authority remain independent.
         self.intents.route_applications = self.settings.continuous and bool(self.settings.applications)
@@ -641,15 +644,10 @@ class SessionController:
                 self.record("pending_answer", 1)
             # This event is private to the current client. Never write it to metrics.
             self.emit("utterance", text=text)
-        self.emit(
-            "status",
-            message="Thinking…",
-            **(
-                {"voice_elapsed_ms": int((self.last_activity - boundary) * 1000)}
-                if boundary is not None
-                else {"progress_voice": self.settings.voice and not self.state.captions.text_only}
-            ),
-        )
+        timing = {}
+        if boundary is not None:
+            timing["voice_elapsed_ms"] = int((self.last_activity - boundary) * 1000)
+        self.emit("status", message="Thinking…", **timing)
         if self.settings.continuous and source in {"speech", "typed"}:
             self._undispatched = (text, source)
         self.scheduler.start("work", self.run(text, source))
@@ -691,15 +689,20 @@ class SessionController:
             instructions=self.cfg.runtime.instructions,
             max_steps=self.cfg.runtime.max_steps,
             submitted_at=self.first_output,
+            computer=self.computer,
         )
 
     async def run(self, text: str, source: str) -> None:
         self.check_current()
         work = self._work()
+        async with speculate(work, text, source) as candidate:
+            await self._route(work, text, source, candidate)
+
+    async def _route(self, work: Work, text: str, source: str, candidate: Batch | None) -> None:
         started = time.monotonic()
         origin = self.frame
         awaiting_controls = not self.desktop.controls and not self.desktop.shortcut_scope
-        intent, route, direct = await self.intents.resolve_turn(text, source)
+        intent, route, direct, look_back = await self.intents.resolve_routing(text, source)
         self.check_current()
         if (
             awaiting_controls
@@ -716,7 +719,7 @@ class SessionController:
             # window once with the new evidence. Never redirect a bound turn.
             self.record("routing_refreshed", 1)
             guidance = intent == "guide"
-            intent, route, direct = await self.intents.resolve_turn(text, source)
+            intent, route, direct, look_back = await self.intents.resolve_routing(text, source)
             self.check_current()
             if not origin.same_surface(self.frame):
                 raise Rejected("Window changed while identifying the task.")
@@ -749,9 +752,55 @@ class SessionController:
             or (route and not route.frame.same_surface(origin))
         ):
             raise Rejected("Window changed before the move. No key was sent.")
-        review = direct.prepared_review if direct else None
-        with review or nullcontext():
-            await execute(work, text, source, intent, route, direct=direct)
+        if candidate:
+            if (
+                intent == "command"
+                and route
+                and route.choice not in {"none", "ask", ""}
+                and route.choice == route.routing_context()["front_choice"]
+                and not (route.page_intent or route.document_intent or route.operation)
+                and not (direct and direct.action)
+                and look_back == "new"
+                and candidate.matches(work)
+            ):
+                self.record("stream_adopted", 1)
+            else:
+                self.record("stream_abandoned", 1)
+                await candidate.close()
+                candidate = None
+        track = (
+            self.computer
+            and self.settings.continuous
+            and source in {"typed", "speech"}
+            and intent
+            in {"command", "chat", "read", "guide", "navigate", "launch", "clarify", "content"}
+        )
+        turn = self.turn
+        if track:
+            tasks = self.state.tasks
+            tasks.start(turn, text, look_back, self.state.clarification)
+            if tasks.referenced:
+                self.record("task_recalled", 1)
+            if intent != "content":
+                self.state.memory = ""
+        try:
+            await execute(work, text, source, intent, route, direct=direct, candidate=candidate)
+        finally:
+            if track and tasks.active and tasks.active.turn == turn:
+                span = (
+                    self.state.spans[-1]
+                    if self.state.spans and self.state.spans[-1]["turn"] == turn
+                    else {}
+                )
+                uncertain = bool(span.get("unconfirmed_operation"))
+                result = (
+                    "uncertain"
+                    if uncertain
+                    else "awaiting_details"
+                    if self.state.clarification
+                    else span.get("outcome", "blocked")
+                )
+                tasks.end(turn, result, uncertain=uncertain, reply=span.get("reply", ""))
 
     def overlay(self, action: Overlay) -> None:
         self.emit("overlay", marks=self.state.update(action))

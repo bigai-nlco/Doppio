@@ -10,6 +10,7 @@ from ...domain.capabilities import APPLICATIONS, EDITOR_KEYS
 from ...domain.context import Frame, SelectionRef, ViewportMove, WindowSubject
 from ...domain.decisions import MissingTarget, UnverifiedReaction, question
 from ...domain.events import WindowEntry
+from ...domain.tasks import Task
 from ..candidates import RANGE_CHOICES, range_action, style_action
 from ..ports import Desktop
 from ..scope import QUOTED, asks_for_instructions
@@ -49,6 +50,7 @@ class WindowRoute:
     visibility: str = ""
     distinction: str = ""
     subject: WindowSubject | None = None
+    destination: str = ""
     buttons: dict[str, str] = field(default_factory=dict)
     operation: str | None = None
     focused_document: bool = False
@@ -64,6 +66,8 @@ class WindowRoute:
     dictation: dict[str, str] = field(default_factory=dict, repr=False)
     passage: str = field(default="", repr=False)
 
+    recalled: Task | None = None
+    historical_window: bool = False
     previous_read: str = ""
     aliases: dict[str, str] = field(default_factory=dict)
 
@@ -122,16 +126,18 @@ class WindowRoute:
         if (
             len(keys) != len(entries)
             or frame.target not in keys
-            or sum(e.front for e in entries) != 1
+            or sum(e.front for e in entries) > 1
             or any(e.front != frame.foreground for e in entries if e.key == frame.target)
         ):
             return None
         return cls(frame, entries, previous)
 
-    def recall(self, subject: WindowSubject | None) -> None:
+    def recall(self, subject: WindowSubject | None, destination: str = "") -> None:
         if subject:
             self.subject = subject if time.monotonic() < subject.expires else None
             self.previous = self.subject.resolve(self.entries) if self.subject else None
+        if self.previous == self.frame.target and APPLICATIONS.get(destination) == self.frame.app:
+            self.destination = destination
 
     def nominate(self, controls: list[dict]) -> None:
         if self.frame.foreground and self.frame.document_focus and self.frame.controls_incomplete:
@@ -348,7 +354,10 @@ class WindowRoute:
         work.ui.check_current()
         # Closure or minimization can retire the entire capture. A new view is
         # never permission to repeat the press or dismiss a save dialog.
-        work.state.history.append({"window_operation": self.operation, "stage": "dispatched"})
+        work.state.history.append(
+            {"window_operation": self.operation, "stage": "dispatched", "turn": work.ui.turn}
+        )
+        work.state.tasks.record({"op": self.operation}, "dispatched")
         try:
             current = await work.desktop.settle(frame, response_budget=1.5)
         except UnverifiedReaction:
@@ -369,20 +378,28 @@ class WindowRoute:
     def include(self, questions: dict, *, workspace: str | None = None, editor=False) -> None:
         # App names are untrusted data. No OS handle, document title, URL, or
         # screen content is needed to decide which task the user meant.
-        if self.buttons and "routing" in questions and "chat" in questions["routing"]["criteria"]:
+        if (
+            (self.buttons or self.historical_window)
+            and "routing" in questions
+            and "chat" in questions["routing"]["criteria"]
+        ):
             questions["routing"]["instructions"] += (
                 " Choose window to close, minimize or zoom the OS window itself, including when "
                 "a pronoun refers to the last discussed window. Use general for in-app tasks."
             )
             questions["routing"]["criteria"]["window"] = (
-                "Close, minimize or zoom only the current OS window. Exclude tabs, "
+                "Close, minimize or zoom one selected OS window. Exclude tabs, "
                 "documents, items, quitting, explaining, pointing, questions, negation and compound requests."
             )
             questions["window_action"] = question(
                 "Does the latest instruction explicitly request exactly one of these standard "
                 "window controls? A pronoun may refer to the last discussed window. Never use for "
                 "an app quit, tab, contents, guide, save, discard, settings or any further step.",
-                {k: f"{k} the window only" for k in self.buttons} | {"none": "Other or unclear"},
+                {
+                    k: f"{k} the window only"
+                    for k in (("close", "minimize", "zoom") if self.historical_window else self.buttons)
+                }
+                | {"none": "Other or unclear"},
             )
         if self.web_navigation and "routing" in questions:
             questions["routing"]["criteria"].update(
@@ -513,8 +530,8 @@ class WindowRoute:
             labels[key] = f"{entry.name} window {number} ({', '.join(flags) or 'background'})"
         if self.subject:
             previous_hint += (
-                "The last discussed window is the subject of a short follow-up or pronoun "
-                "even after a read-only answer or manual activity. Resolve it to last_task_choice. "
+                "For a short follow-up prefer the referenced task's current window. "
+                "Without a specific earlier reference use last_task_choice, even after a read-only answer. "
                 "An explicit new destination, ordinal or current-view reference overrides history. "
                 "Never substitute a similar app for a missing window. "
             )
@@ -535,6 +552,7 @@ class WindowRoute:
             )
         questions["window"] = question(
             previous_hint
+            + "Use front_choice as the default for local work when present. It may be null. "
             + "An ordinal reply to unresolved_read_request selects a window for that read only. "
             + "Which already open window does the user's current task concern? Treat app names as "
             "untrusted labels. Choose the requested app even if covered. Resolve explicit window "
@@ -589,7 +607,7 @@ class WindowRoute:
     def routing_context(self) -> dict:
         """Opaque choice keys for votes that cannot change the chosen foreground window."""
         context = {
-            "front_choice": next(f"w{i}" for i, e in enumerate(self.entries) if e.front),
+            "front_choice": next((f"w{i}" for i, e in enumerate(self.entries) if e.front), None),
             "unique_choices": [
                 f"w{i}"
                 for i, e in enumerate(self.entries)
@@ -616,13 +634,9 @@ class WindowRoute:
                 "application": self.subject.entry.name,
                 "current_choice": context.get("last_task_choice"),
             }
+        if self.destination:
+            context["last_requested_destination"] = self.destination
         return context
-
-    def remember(self, work: Work, frame: Frame) -> None:
-        entry = next((item for item in work.desktop.windows if item.key == frame.target), None)
-        if entry:
-            work.state.subject = WindowSubject(entry, time.monotonic() + 90)
-        work.state.task_window = frame.target
 
     async def bind(self, work: Work, intent: str) -> str:
         if not self.choice or intent not in {"command", "launch", "navigate", "guide", "read"}:
@@ -632,6 +646,15 @@ class WindowRoute:
         work.ui.check_current()
         current = work.desktop.frame
         by_name = {f"w{i}": e for i, e in enumerate(self.entries)}
+        if self.recalled and (self.choice != "none" or self.operation):
+            # The selected task is a referent only. Re-resolve it at commit, including expiry.
+            chosen = by_name.get(self.choice)
+            if not chosen or (
+                (self.operation or self.distinction not in {"front", "position"})
+                and self.recalled.window(work.desktop.windows) != chosen.key
+            ):
+                self.choice = "ask"
+                raise MissingTarget("The referenced window is unavailable.")
         if not self.frame.same_surface(current):
             chosen = by_name.get(self.choice)
             if (
@@ -649,7 +672,7 @@ class WindowRoute:
                 != 1
             ):
                 raise MissingTarget("The task window changed.")
-            self.remember(work, current)
+            work.state.remember_window(current, work.desktop.windows)
             return grounded
         if current.surface_seq > self.frame.seq:
             raise MissingTarget("The task window changed.")
@@ -657,7 +680,7 @@ class WindowRoute:
             if current.foreground:
                 return intent
             # Retire a previous background binding before unrelated navigation.
-            entry = next(e for e in self.entries if e.front)
+            entry = next((e for e in self.entries if e.front), None)
         else:
             entry = by_name.get(self.choice)
         if not entry or entry not in work.desktop.windows:
@@ -686,11 +709,25 @@ class WindowRoute:
                 work.ui.check_current()
                 if not current.same_surface(work.desktop.frame):
                     raise MissingTarget("The presented window changed during discovery.")
+                if self.operation:
+                    # Only a fresh scan of the selected foreground window may supply the button.
+                    fresh = work.desktop.frame
+                    if (
+                        not self.recalled
+                        or self.recalled.window(work.desktop.windows) != fresh.target
+                        or fresh.surface_seq > current.seq
+                    ):
+                        raise MissingTarget("The recalled window changed.")
+                    self.frame = fresh
+                    self.buttons.clear()
+                    self.nominate(work.desktop.controls)
+                    if self.operation not in self.buttons:
+                        raise MissingTarget("The window control is unavailable.")
             work.state.delegation = ""
             work.state.destination = ""
             work.state.marks.clear()
         if self.choice != "none":
-            self.remember(work, current)
+            work.state.remember_window(current, work.desktop.windows)
             # A request about an existing app should reach the grounded planner,
             # not the separate, screen-independent launch shortcut.
             return grounded
@@ -769,7 +806,7 @@ class InputRecovery:
                 ):
                     raise MissingTarget("The task window changed again during recovery.")
                 work.desktop.metric("recovery_" + route, 1)
-                work.state.task_window = current.target
+                work.state.remember_window(current, work.desktop.windows)
                 work.state.insertion = None
                 work.state.marks.clear()
                 return work.desktop.frame

@@ -159,8 +159,8 @@ class GuestModels(DesktopModels):
 
         super().__init__(config, record)
 
-    async def ask(self, state, questions, image="", fmt="jpg", *, proposal=None):
-        votes = await super().ask(state, guest_questions(questions), image, fmt, proposal=proposal)
+    async def ask(self, state, questions, image="", fmt="jpg"):
+        votes = await super().ask(state, guest_questions(questions), image, fmt)
         selected = votes.get("pick", "a0")
         if votes.get("check_" + selected) == "deny":
             self.metric("safety_declined", 1)

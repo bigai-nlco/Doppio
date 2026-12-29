@@ -1290,6 +1290,13 @@
     "Observation": {
       "additionalProperties": false,
       "properties": {
+        "additional_windows": {
+          "items": {
+            "$ref": "#/$defs/WindowEntry"
+          },
+          "title": "Additional Windows",
+          "type": "array"
+        },
         "app": {
           "maxLength": 512,
           "minLength": 1,
@@ -1646,6 +1653,53 @@
         {
           "if": {
             "properties": {
+              "continue_from": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "continue_from"
+            ]
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "key": {
+                    "const": "tab"
+                  },
+                  "modifiers": {
+                    "maxItems": 0
+                  },
+                  "op": {
+                    "enum": [
+                      "key",
+                      "type"
+                    ]
+                  },
+                  "origin": {
+                    "type": "null"
+                  }
+                }
+              },
+              "approval": {
+                "type": "null"
+              },
+              "document_focus": {
+                "type": "null"
+              },
+              "routine": {
+                "const": true
+              }
+            },
+            "required": [
+              "routine"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
               "document_focus": {
                 "type": "string"
               }
@@ -1830,6 +1884,20 @@
           "default": null,
           "title": "Approval"
         },
+        "continue_from": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Continue From"
+        },
         "document_focus": {
           "anyOf": [
             {
@@ -1972,6 +2040,16 @@
     },
     "Receipt": {
       "additionalProperties": false,
+      "if": {
+        "properties": {
+          "next_input": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "next_input"
+        ]
+      },
       "properties": {
         "completed_fields": {
           "anyOf": [
@@ -2039,6 +2117,22 @@
           "title": "Info",
           "type": "string"
         },
+        "next_input": {
+          "anyOf": [
+            {
+              "enum": [
+                "type",
+                "tab"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Input"
+        },
         "posted_at_ns": {
           "anyOf": [
             {
@@ -2089,6 +2183,19 @@
         "id",
         "result"
       ],
+      "then": {
+        "properties": {
+          "posted_at_ns": {
+            "type": "integer"
+          },
+          "result": {
+            "const": "ok"
+          }
+        },
+        "required": [
+          "posted_at_ns"
+        ]
+      },
       "title": "Receipt",
       "type": "object"
     },

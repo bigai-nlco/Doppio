@@ -96,7 +96,7 @@ def remember_insertion(work: Work, frame: Frame | None, action, info: str) -> No
         and frame.same_surface(work.desktop.frame)
     ):
         work.state.insertion = InsertionProof(
-            frame.window, frame.target, action.id, action.text, time.monotonic() + 60
+            frame.window, frame.target, action.id, action.text, time.monotonic() + 60, work.ui.turn
         )
 
 

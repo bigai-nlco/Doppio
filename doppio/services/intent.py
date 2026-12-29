@@ -2,8 +2,6 @@
 
 import asyncio
 import time
-from collections.abc import Callable, Coroutine
-from contextlib import AbstractContextManager
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -17,9 +15,10 @@ from ..core.workflows.direct_edits import literals
 from ..core.workflows.windows import WindowRoute, supports_paging
 from ..domain.context import Conversation, Frame
 from ..domain.decisions import Rejected
+from ..domain.tasks import TaskLookup
 from .jobs import Jobs
 
-Prediction = tuple[str, WindowRoute | None, DirectChoices | None]
+Prediction = tuple[str, WindowRoute | None, DirectChoices | None, str]
 
 
 @dataclass(slots=True, repr=False)
@@ -33,6 +32,7 @@ class Candidate:
     committed: asyncio.Event = field(default_factory=asyncio.Event)
     finished: float | None = None
     context: tuple | None = None
+    preview: bool = False
 
     def completed(self, _task) -> None:
         self.finished = time.monotonic()
@@ -58,14 +58,13 @@ class IntentCache:
         self.continuous_windows = False
         self.applications: frozenset[str] = frozenset()
         self._current: Candidate | None = None
-        self.prepare_review: Callable[[str], Coroutine[None, None, AbstractContextManager]] | None = None
 
     def cancel(self) -> None:
         # Once resolve_turn claims a prediction, its awaiting work owns cancellation.
         # Discarding speculative speech must not cancel that committed request.
         if self._current is not None:
             self.metric("prediction_discarded", self._current.hypothesis)
-            if self._current.context is None:
+            if not self._current.preview:
                 self.scheduler.cancel("intent")
             else:
                 self._current.prediction.cancel()
@@ -131,7 +130,15 @@ class IntentCache:
                 self.desktop.frame, self.desktop.windows, self.state.task_window
             )
             if route:
-                route.recall(self.state.subject)
+                route.recall(self.state.subject, self.state.destination)
+                route.historical_window = bool(
+                    self.continuous_windows
+                    and not self.state.clarification
+                    and any(
+                        t.window(route.entries) not in (None, route.frame.target)
+                        for t in self.state.tasks.recent
+                    )
+                )
                 if last := self.state.unresolved_read:
                     if route.entries == last[1] and time.monotonic() < last[2]:
                         route.previous_read = last[0]
@@ -215,62 +222,43 @@ class IntentCache:
                 await wait_for_commit()
             self.metric("field_menu", len(direct.table.fields))
         revision = self.desktop.control_revision
-        paint = self.desktop.image_revision
-        preparation = None
-        if (
-            self.prepare_review
-            and direct
-            and (direct.button or direct.menu)
-            and not direct.table
-            and not direct.frame.controls_incomplete
-            # Leave tiny frames and structured field decisions on their ordinary paths.
-            and 64 * 1024 <= len(direct.frame.image) <= 3_000_000
-        ):
-            preparation = self.scheduler.speculate(self.prepare_review(direct.frame.image))
-            self.metric("review_image_started", 1)
-        try:
-            intent = await interpret(
-                self.models,
-                self.state,
-                text,
-                source,
-                continuous=self.route_applications
-                or bool(route and self.continuous_windows and not self.applications),
-                windows=route,
-                direct=direct,
-                non_editing_page=(
-                    self.desktop.service == "other"
-                    and self.desktop.frame is not None
-                    and self.desktop.frame.foreground
-                    and not self.desktop.editor
-                    and not any(item["role"].endswith("Field") for item in self.desktop.controls)
-                ),
-            )
-        finally:
-            # No wait on the critical path. Jobs observes failures and retires cancellation.
-            if preparation and not preparation.done():
-                preparation.cancel()
-        if (
-            preparation
-            and not preparation.cancelled()
-            and preparation.done()
-            and not preparation.exception()
-            and intent == "command"
-            and direct
-            and direct.attempted
-            and direct.frame.same_view(self.desktop.frame)
-            and paint == self.desktop.image_revision
-            and revision == self.desktop.control_revision
-        ):
-            direct.prepared_review = preparation.result()
+        lookup = TaskLookup(tuple(t.key for t in self.state.tasks.recent))
+        intent = await interpret(
+            self.models,
+            self.state,
+            text,
+            source,
+            continuous=self.route_applications
+            or bool(route and self.continuous_windows and not self.applications),
+            windows=route,
+            direct=direct,
+            lookup=lookup,
+            non_editing_page=(
+                self.desktop.service == "other"
+                and self.desktop.frame is not None
+                and self.desktop.frame.foreground
+                and not self.desktop.editor
+                and not any(item["role"].endswith("Field") for item in self.desktop.controls)
+            ),
+        )
         if intent in {"ignore", "cancel", "stop", "clarify"}:
-            return intent, None, None
+            return intent, None, None, lookup.choice
         if direct and direct.attempted and direct.table and direct.table.pending_focus:
             if direct.action:
                 direct.focus_revision = revision
             else:
                 direct.table = None
-        return intent, route, direct if direct and direct.attempted else None
+        if route and (task := self.state.tasks.find(lookup.choice)) and task.subject:
+            route.recalled = task
+            route.recall(task.subject)
+        if (
+            route
+            and route.operation
+            and route.choice != route.routing_context()["front_choice"]
+            and not route.recalled
+        ):
+            route.choice = "ask"
+        return intent, route, direct if direct and direct.attempted else None, lookup.choice
 
     async def _predict(
         self, text: str, hypothesis: int, gate: asyncio.Event, *, delay: bool
@@ -306,7 +294,7 @@ class IntentCache:
     def _context(self) -> tuple:
         state = self.state
         return (
-            state.memory,
+            state.decision_memory(self.desktop.frame, self.desktop.windows),
             state.task_window,
             state.subject,
             state.unresolved_read,
@@ -334,6 +322,7 @@ class IntentCache:
             hypothesis=index,
             committed=gate,
             context=deepcopy(self._context()),
+            preview=True,
         )
         candidate.prediction.add_done_callback(candidate.completed)
         return candidate
@@ -363,7 +352,7 @@ class IntentCache:
             and not task.cancelled()
             and task.exception() is None
         ):
-            intent, route, direct = task.result()
+            intent, route, direct, _ = task.result()
             if (
                 intent == "command"
                 and not direct
@@ -390,6 +379,7 @@ class IntentCache:
             time.monotonic(),
             hypothesis=index,
             committed=gate,
+            context=deepcopy(self._context()),
         )
         self._current.prediction.add_done_callback(self._current.completed)
 
@@ -417,7 +407,7 @@ class IntentCache:
             or current.prediction.exception() is not None
         ):
             return False
-        intent, route, _ = current.prediction.result()
+        intent, route, _, _ = current.prediction.result()
         return intent in {"left", "right", "up", "down"} and (
             route is None or route.frame.same_surface(frame)
         )
@@ -426,11 +416,16 @@ class IntentCache:
         intent, route, _ = await self.resolve_turn(text, source)
         return intent, route
 
-    async def resolve_turn(self, text: str, source: str) -> Prediction:
+    async def resolve_turn(
+        self, text: str, source: str
+    ) -> tuple[str, WindowRoute | None, DirectChoices | None]:
+        return (await self.resolve_routing(text, source))[:3]
+
+    async def resolve_routing(self, text: str, source: str) -> Prediction:
         candidate = self._current
         if source == "speech" and candidate and candidate.text == text:
             if not self._current_view(candidate) or (
-                candidate.context is not None
+                candidate.preview
                 and candidate.prediction.done()
                 and (candidate.prediction.cancelled() or candidate.prediction.exception() is not None)
             ):
@@ -452,7 +447,7 @@ class IntentCache:
                 self.metric("intent_invalidated", 1)
                 self.metric("prediction_late_change", candidate.hypothesis)
                 if prediction[0] in {"ignore", "cancel", "stop", "clarify"}:
-                    return prediction[0], None, None
+                    return prediction[0], None, None, "new"
                 return await self._interpret(text, source)
             self.metric("intent_reused", 1)
             return prediction

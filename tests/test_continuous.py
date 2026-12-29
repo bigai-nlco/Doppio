@@ -442,9 +442,10 @@ class ContinuousSession(unittest.IsolatedAsyncioTestCase):
         self.session.heard("start", "")
         self.session.heard("final", "Open that")
         await self.settle()
-        self.assertEqual(self.models.reason.await_args.args[0]["available_ops"], ["ask", "open"])
+        self.assertEqual(self.models.reason.await_args.args[0]["available_ops"], ["fail", "open"])
         self.assertEqual(self.models.reason.await_args.args[1], "")
         self.assertFalse(self.output("action"))
+        self.assertFalse(self.output("question") or self.output("error"))
 
     async def test_takeover_revokes_pending_but_preserves_question_and_utterance(self):
         self.send("say", text="Move to next field")

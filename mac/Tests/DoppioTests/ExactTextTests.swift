@@ -102,6 +102,14 @@ final class ExactTextTests: XCTestCase {
     }
     XCTAssertTrue(permits(5))
     XCTAssertFalse(permits(4))
+    XCTAssertTrue(
+      ExactText.FollowUp.permits(
+        after: 4, turn: 4, expected: "editor",
+        focus: "editor", expires: 15, now: 14, sameGeneration: true))
+    XCTAssertFalse(
+      ExactText.FollowUp.permits(
+        after: 4, turn: 4, expected: "editor",
+        focus: "other", expires: 15, now: 14, sameGeneration: true))
     XCTAssertFalse(permits(6))
     XCTAssertFalse(permits(5, "other"))
     XCTAssertFalse(permits(5, "editor", 15))

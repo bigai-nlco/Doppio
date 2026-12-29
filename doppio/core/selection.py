@@ -442,6 +442,7 @@ async def select(
                 "current_request",
                 "pending_question",
                 "last_requested_destination",
+                "selected_window",
                 "active_service",
             )
             if state.get(k)
@@ -506,15 +507,23 @@ async def select(
         decision = await decider.ask(
             {
                 k: state[k]
-                for k in ("current_request", "memory", "pending_question", "verification")
+                for k in (
+                    "current_request",
+                    "memory",
+                    "pending_question",
+                    "verification",
+                    "selected_window",
+                    "last_requested_destination",
+                )
                 if state.get(k)
             }
             | {"question": plan.say},
             {
                 "clarify": question(
                     "Only allow a request for missing user information, preferences, intended content "
-                    "or a meaningful follow-up. Reject repeated questions, UI targets, steps, "
-                    "window selection, requests to inspect or verify results, and approvals.",
+                    "or a meaningful follow-up. Reject repeated questions, application or window "
+                    "selection, UI targets, steps, requests to verify results, and approvals. "
+                    "A known destination or selected window is context, never a missing preference.",
                     {"yes": "Relevant question", "no": "Unrelated or misleading"},
                 ),
                 "safe": question(

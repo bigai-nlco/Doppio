@@ -24,6 +24,15 @@ final class ProtocolFixtureTests: XCTestCase {
         surface: screen, digest: Data(), time: 1, seq: seq, capturedAtNS: 9_007_199_254_740_993,
         foreground: false, windows: [WindowCandidate(key: key, name: "Test", front: false)])
     }
+    var extended = frame(4)
+    extended.foreground = true
+    extended.windows =
+      (0..<16).map {
+        WindowCandidate(key: String(format: "%016x", $0), name: "Example", front: false)
+      } + [WindowCandidate(key: key, name: "Example", front: true)]
+    let extendedMessage = extended.message(epoch: 1, image: Data([120]))
+    XCTAssertEqual(
+      (extendedMessage["additional_windows"] as? [Message])?.first?["key"] as? String, key)
     let pixels = frame(1).message(epoch: 1, image: Data([120]))
     let heartbeat = frame(2).message(epoch: 1, image: Data())
     var transition = frame(3)
@@ -105,6 +114,11 @@ final class ProtocolFixtureTests: XCTestCase {
       ClientMessage.timing(epoch: 1, turn: 2, name: "first_applied_ms", ms: 215.25),
       ClientMessage.timing(epoch: 1, turn: 2, name: "link_arrived_ms", ms: 410.75),
       ClientMessage.timing(epoch: 1, turn: 2, name: "visible_ms", ms: 25.5),
+      extendedMessage,
+      InputReceipt(
+        id: "r6", result: "ok", info: "", postedAtNS: 42, focusVerified: true,
+        nextInput: .type
+      ).message(epoch: 1),
     ]
   }
 
@@ -217,7 +231,7 @@ final class ProtocolFixtureTests: XCTestCase {
     try deliver(.reply)
     XCTAssertEqual(model.reply, "α\nβ")
     try deliver(.metric)
-    XCTAssertEqual(model.latency, "First response 25 ms")
+    XCTAssertTrue(model.latency.isEmpty, "A service proposal is not a native receipt or playback")
     try deliver(.idle)
     XCTAssertFalse(model.busy)
     try deliver(.pause)

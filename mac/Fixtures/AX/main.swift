@@ -1,14 +1,29 @@
 import AppKit
 
 /// Disposable target for the opt-in AX test. Never linked into Doppio.
-final class Fixture: NSObject {
+final class Fixture: NSObject, NSTextFieldDelegate {
   private(set) var windows: [NSWindow] = []
 
   @objc func advance(_ sender: NSButton) {
     sender.title = "Updated"
+    if let panel = sender.window?.contentView { render(panel) }
+  }
+
+  func controlTextDidChange(_ notification: Notification) {
+    guard let text = notification.object as? NSTextField, let window = text.window else { return }
+    renderForm(window)
+  }
+
+  func renderForm(_ window: NSWindow) {
+    guard let group = window.contentView, let panel = group.superview else { return }
+    let values = group.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+    guard values == ["", ""] || values == ["Aster", "Birch"] else { return }
+    render(panel)
+  }
+
+  private func render(_ panel: NSView) {
     guard let name = ProcessInfo.processInfo.environment["DOPPIO_AX_RENDER"],
-      let token = UUID(uuidString: name),
-      let panel = sender.window?.contentView
+      let token = UUID(uuidString: name)
     else { return }
     // The fixture publishes its own synthetic drawing only. A private, one-use
     // board keeps pixels off disk and never accesses the general pasteboard.
@@ -38,9 +53,17 @@ final class Fixture: NSObject {
     for i in 0..<count {
       let rect = NSRect(x: 12 + 150 * (i % 4), y: 300 - 35 * (i / 4), width: 135, height: 30)
       let view: NSView
-      if count == 4 && i == 1 {
+      if count == 4
+        && (i == 1 || i == 2 && ProcessInfo.processInfo.environment["DOPPIO_AX_FORM"] == "1")
+      {
         let text = NSTextField(frame: rect)
-        text.placeholderString = "主题"
+        if ProcessInfo.processInfo.environment["DOPPIO_AX_FORM"] == "1" {
+          text.delegate = self
+          text.placeholderString = i == 1 ? "Project" : "Label"
+        } else {
+          text.placeholderString = "主题"
+        }
+        if i == 2 { group.subviews[1].nextKeyView = text }
         view = text
       } else if count == 4 && i == 2 {
         let secure = NSSecureTextField(frame: rect)
@@ -70,14 +93,22 @@ let app = NSApplication.shared
 app.setActivationPolicy(
   ProcessInfo.processInfo.environment["DOPPIO_AX_RENDER"] == nil ? .accessory : .regular)
 let fixture = Fixture()
-fixture.show(32, title: "Full")
-fixture.show(33, title: "Overflow")
+if ProcessInfo.processInfo.environment["DOPPIO_AX_FORM"] != "1" {
+  fixture.show(32, title: "Full")
+  fixture.show(33, title: "Overflow")
+}
 fixture.show(4, title: "Fields")
 DispatchQueue.main.asyncAfter(deadline: .now() + 90) { app.terminate(nil) }
 if ProcessInfo.processInfo.environment["DOPPIO_AX_RENDER"] != nil {
   DispatchQueue.main.async {
     app.activate()
     fixture.windows.last?.makeKeyAndOrderFront(nil)
+    if ProcessInfo.processInfo.environment["DOPPIO_AX_FORM"] == "1",
+      let window = fixture.windows.last
+    {
+      window.makeFirstResponder(nil)
+      fixture.renderForm(window)
+    }
   }
 }
 app.run()

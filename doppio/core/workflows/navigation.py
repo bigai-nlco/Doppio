@@ -145,7 +145,8 @@ async def page_navigation(work: Work, request: str, original: Frame, intent: str
         data = action.model_dump()
         await desktop.dispatch(data, frame, routine=True)
         work.ui.check_current()
-        work.state.history.append({"action": data, "receipt": "dispatched"})
+        work.state.history.append({"action": data, "receipt": "dispatched", "turn": work.ui.turn})
+        work.state.tasks.record(data, "dispatched")
         after = await desktop.settle(frame, response_budget=1.5)
         work.ui.check_current()
         if not frame.same_surface(after) or frame.same_view(after):
@@ -174,7 +175,7 @@ async def landing_frame(work: Work, action: Open | Search, before: Frame, pace: 
         # Wait for page controls or a quiet pair of observations. Animated sites
         # remain bounded. Do not carry the old window through a second switch.
         current = await ready_page(work, current)
-    work.state.task_window = current.target
+    work.state.remember_window(current, work.desktop.windows)
     return current
 
 
@@ -888,7 +889,7 @@ async def open_editor(work: Work, text: str, action: Open, before: Frame, *, ini
     work.state.history.append({"action": press.model_dump(), "receipt": info})
     await verify_editor(work, frame, parent, had_editor, fields, require_controls=initialize)
     work.state.destination = action.target
-    work.state.task_window = frame.target
+    work.state.remember_window(frame, work.desktop.windows)
 
 
 async def launch_only(work: Work, text: str) -> bool:
@@ -1049,5 +1050,5 @@ async def open_result(work: Work, text: str, source: str, search: Search, curren
     # Never ground the next move in the old search results.
     landed = await work.desktop.settle(fresh, response_budget=8)
     destination = await result_page(work, landed, origin=origin, request=text)
-    work.state.task_window = destination.target
+    work.state.remember_window(destination, work.desktop.windows)
     return True

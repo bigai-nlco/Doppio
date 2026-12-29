@@ -10,6 +10,7 @@ from .annotations import resolve_overlay
 from .capabilities import APPLICATIONS, PARENT_SERVICE
 from .captions import CaptionMark, CaptionSurface
 from .events import Control, WindowEntry
+from .tasks import Tasks
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -152,6 +153,8 @@ class DispatchTiming:
     posted_at_ns: int | None
     focus_verified: bool = False
     selection_unchanged: bool = False
+    next_input: str | None = None
+    continuation_id: str | None = None
 
     def elapsed_ms(self, frame: Frame) -> int | None:
         """Age of these exact pixels relative to the last input on the same native clock."""
@@ -228,6 +231,7 @@ class InsertionProof:
     id: str
     text: str
     expires: float
+    turn: int = 0
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -328,6 +332,96 @@ class Conversation:
     captions: CaptionSurface = field(default_factory=CaptionSurface)
     scores: dict[str, int] = field(default_factory=dict)
     insertion: InsertionProof | None = None
+    tasks: Tasks = field(default_factory=Tasks)
+    preferences: tuple[str, ...] = ()
+
+    def decision_memory(
+        self, frame: Frame | None, entries: tuple[WindowEntry, ...], *, planner=False
+    ) -> dict:
+        """Resolve references against this observation. Never export native authority or handles."""
+        choices = {entry.key: f"w{i}" for i, entry in enumerate(entries)}
+        subject = self.subject
+        target = subject.resolve(entries) if subject and subject.expires > time.monotonic() else None
+        memory = {
+            "focus": next((choices[e.key] for e in entries if e.front), None),
+            "windows": [{"choice": choices[e.key], "app": e.name} for e in entries],
+            "task_window": choices.get(target),
+            "active_editor": bool(frame and frame.foreground and frame.document_focus),
+            "input": "verified insertion"
+            if self.insertion
+            and frame
+            and self.insertion.window == frame.window
+            and self.insertion.target == frame.target
+            and self.insertion.expires > time.monotonic()
+            else None,
+            "destination": self.destination,
+        }
+        active = self.tasks.active
+        turns = {t.turn for t in (active, self.tasks.referenced) if t}
+        conversation = {
+            "preferences": list(self.preferences),
+            "recent_turns": [
+                {
+                    k: v[:320] if isinstance(v, str) else v
+                    for k, v in span.items()
+                    if k in {"turn", "text", "source", "reply", "interrupted", "unconfirmed_operation"}
+                }
+                for span in list(self.spans)[-5:]
+                if not planner or span["turn"] in turns
+            ],
+        }
+        if self.clarification:
+            conversation["pending"] = self.clarification
+        if self.memory and (not planner or active):
+            conversation["context"] = self.memory[:320]
+        effects = [
+            {
+                "op": item.get("window_operation") or item.get("action", {}).get("op"),
+                "result": "uncertain"
+                if item.get("unconfirmed_operation")
+                else item.get("outcome", "attempted"),
+                **({"readback": item["readback"]} if item.get("readback") else {}),
+            }
+            for item in list(self.history)[-6:]
+            if not planner or item.get("turn") in turns
+        ]
+        if (
+            active
+            and active.steps
+            and frame
+            and frame.target
+            and active.window(entries) == frame.target
+            and frame.foreground
+        ):
+            last = active.steps[-1]["result"]
+            if last in {"field focused", "caret advanced", "insertion verified"}:
+                memory["input"] = last
+        if frame and self.selection and self.selection.current(frame):
+            memory["selection"] = "verified in focused editor"
+        if self.viewport and self.viewport.current(frame):
+            memory["viewport"] = self.viewport.page or self.viewport.lines
+        if self.screen_answer and (answer := self.screen_answer.resolve(frame)):
+            memory["screen_answer"] = answer
+        if planner and not self.tasks.referenced:
+            memory.pop("destination", None)
+            memory.pop("screen_answer", None)
+        return {
+            "conversation": conversation,
+            "tasks": self.tasks.snapshot(entries, planner=planner),
+            "workspace": memory,
+            "execution": {"recent_effects": effects},
+        }
+
+    def remember_window(self, frame: Frame, entries: tuple[WindowEntry, ...]) -> None:
+        """Keep a single referent for both explicit window selection and observed navigation."""
+        self.task_window = frame.target
+        self.subject = None
+        if frame.target:
+            entry = next((e for e in entries if e.key == frame.target), None)
+            if entry:
+                self.subject = WindowSubject(entry, time.monotonic() + 90)
+        if self.tasks.active:
+            self.tasks.active.subject = self.subject
 
     def ask(self, request: str, question: str, previous: Clarification | None) -> None:
         """Keep earlier missing details in order without turning answers into permissions."""
@@ -338,6 +432,7 @@ class Conversation:
         self.clarification = current
 
     def interrupt(self, turn: int, *, awaiting_evidence: bool) -> None:
+        self.tasks.end(turn, "interrupted", uncertain=awaiting_evidence)
         if not self.spans or self.spans[-1]["turn"] != turn:
             return
         self.spans[-1] = {
@@ -364,6 +459,8 @@ class Conversation:
         return self.visible()
 
     def suspend(self) -> None:
+        self.tasks.suspend()
+        self.preferences = ()
         self.selection = None
         self.insertion = None
         self.task_window = None
@@ -380,6 +477,7 @@ class Conversation:
 
     def forget(self) -> None:
         self.suspend()
+        self.tasks.recent.clear()
         self.clarification = None
         self.history.clear()
         self.spans.clear()

@@ -10,14 +10,14 @@ The parent launches exactly one service with inherited stdin and stdout. Each re
 |---|---|---|
 | Service → Mac | `ready`, `fatal` | Model IDs, destinations, missing roles and time budget, or a sanitized configuration failure |
 | Mac → Service | `control` | Strictly increasing epoch, start/pause/stop mode, sensor choices, app availability, pace and preferences |
-| Mac → Service | `frame` | Epoch, sequence, bundle, local window identity, JPEG base64 and optional `captured_at_ns`. `target` is an opaque key. `foreground` describes the selected surface. `windows` carries up to 16 `{key,name,front}` entries with an optional opaque `reference` for local subject matching. |
+| Mac → Service | `frame` | Epoch, sequence, bundle, local window identity, JPEG base64 and optional `captured_at_ns`. `target` is an opaque key. `foreground` describes the selected surface. `windows` carries the first 16 eligible `{key,name,front}` entries with an optional opaque `reference` for local subject matching. Optional `additional_windows` continues the same ordered directory in the same frame. |
 | Mac → Service | `view_changed` | Revoke the old binding, interrupt outstanding work and clear its annotations before streaming a user-selected view. |
 | Service → Mac | `frame_ack` | Releases one outstanding frame slot |
 | Service → Mac | `target_window` | Committed target key, presentation flag, source window, reviewed sequence, epoch, turn and a one-use receipt ID. [Window contract](windows.md) |
 | Mac → Service | `controls`, `audio` | Visible labels bound to the window and observed frame sequence, or 16 kHz PCM16 base64 |
 | Mac → Service | `say`, `cancel` | Explicit submitted text or local task cancellation |
 | Mac → Service | `takeover` | Increasing positive `serial` within an epoch. Revoke actions and delegation while preserving an in-progress utterance and pending question. |
-| Service → Mac | `invalidate` | New turn barrier. Cancel pending review, timer and playback. A physical takeover echoes its serial in `takeover`. |
+| Service → Mac | `invalidate` | New turn barrier. Cancel pending review and playback. A physical takeover echoes its serial in `takeover`. |
 | Service → Mac | `release` | The user canceled the current activity. Drop the remaining lease and keep listening. |
 | Service → Mac | `listening`, `partial`, `status`, `idle`, `reply` | Transport readiness and presentation only. The `spoken` flag on `reply` indicates scheduled synthesis. Wait for PCM and device completion to measure playback. |
 | Service → Mac | `question` | Expand the last reviewed reply and wait for a new user turn, without a pending desktop action |
@@ -135,6 +135,12 @@ A routine `action` envelope can echo this 16-digit hexadecimal host token for an
 
 A complete Chrome scan can mark an `AXLink` with `listing_peer` when the current HTTPS path and host match and the query differs. This Boolean is a navigation hint. URLs and query values remain local. A distinct, unambiguous label can identify a page transition without another image. Duplicate labels, ambiguous links or changed evidence cannot select a destination. Only the Mac can check the actual hit and URL at dispatch.
 
+## Adjacent field operations
+
+A successful timed receipt may carry `next_input` set to `type` or `tab`. For one routine operation in the same stream, the controller can echo that receipt ID in the `continue_from` envelope field. Both fields are optional in protocol v3. They are absent from generated actions, model state and metrics. Deploy the peers together. A receipt without the hint requires the normal observation path for a dependent field action.
+
+The Mac consumes the proof on the very next proposal. It expires within two seconds and is scoped to one turn, document, foreground surface, AX field, length and collapsed caret. A verified field click permits typing. The correct UTF-16 length and caret deltas after typing permit plain Tab. Only a move to another empty eligible field in the same document permits typing after Tab. The gate checks focus and authority again. Modified keys, protected fields, modal changes and mismatched receipts cannot inherit that proof. Revocation retires it immediately. The hint describes a precondition for the next action. It makes no assertion about task success.
+
 ## Named fields and revisions
 
 Fields expose an opaque ID and a label. Discovery excludes field values. A complete document walk determines field ancestry. In a single modeless web application dialog, only the panel's fields can be offered for named entry. The local ID includes the panel identity. Buttons and Tab bindings stay unavailable in that panel. The Mac asks Chrome to resolve the field location, then uses a fresh system-wide hit to detect covering windows. It matches the element, label and point and rechecks the document, ancestry and modality before dispatch. These probes are read-only. No input event is retried. Blocking prompts and native sheets retain their modal scope. After an insertion the Mac may read the range it just wrote.
@@ -192,7 +198,7 @@ The optional `detector_ready_ms` metric measures successful detector prewarming,
 
 ## First response timing
 
-A committed turn emits a `status` with optional `progress_voice`. The Mac targets the first effect or audible feedback within two seconds. It reserves time for playback and speech segmentation. If work is still pending, a short local spoken notice can play through the interruptible audio queue. It is omitted in silent and text-only modes. A progress notice carries no transcript, action authority or completion claim. Cancellation also retires queued audio. Measure first feedback, first model audio and verified task completion separately.
+The Mac waits silently for an actual reply or desktop action. It never schedules local speech or a notice based on elapsed time. Older version 3 peers can send the optional `progress_voice` flag. The client validates its type and ignores its value. New services omit it.
 
 ## Screen evidence after input
 
@@ -210,7 +216,7 @@ After the matching successful receipt, the controller checks the latest image an
 | Application launch | Wait up to eight seconds for the registered destination. Web searches and named Chrome pages also require different pixels. A selected result must leave the previous view. |
 | Send, camera and assisted integrations | Check the specific request and retain the operation's dispatch and readback rules. A visual change cannot confirm delivery. |
 
-Takeover, cancellation and view revocation invalidate a wait. A timeout stops the operation without replaying it. During continuous control an ordinary user turn can then generate one reviewed, text-only `ask` about the observed outcome. The conversation flags the attempted action as unconfirmed. An unrelated animation can still change pixels. Check the requested outcome independently. Numeric `settle_ms` includes pacing and waiting. `settle_timeout` counts exhausted response budgets. The additional signals `settle_no_frames`, `settle_unchanged` and `settle_wrong_view` distinguish a stalled stream, unchanged pixels and missing qualifying evidence. For nested views `editor_verified_ms` starts after the click receipt and includes the screen-change wait. `editor_unconfirmed` records an expired or ineffective attempt.
+Takeover, cancellation and view revocation invalidate a wait. A timeout stops the operation without replaying it. During native continuous control the service reports an inconclusive outcome without asking the user to verify the operation. The conversation flags the attempted action as unconfirmed. An unrelated animation can still change pixels. Check the requested outcome independently. Numeric `settle_ms` includes pacing and waiting. `settle_timeout` counts exhausted response budgets. The additional signals `settle_no_frames`, `settle_unchanged` and `settle_wrong_view` distinguish a stalled stream, unchanged pixels and missing qualifying evidence. For nested views `editor_verified_ms` starts after the click receipt and includes the screen-change wait. `editor_unconfirmed` records an expired or ineffective attempt.
 
 ## State transitions
 
@@ -227,12 +233,12 @@ Takeover, cancellation and view revocation invalidate a wait. A timeout stops th
 
 ## Playback and response timing
 
-A `status` may carry `playback` with `hold`, `resume` or `discard`. These instructions apply only to the current turn. Revocation clears the hold. The optional `voice_elapsed_ms` is the elapsed time since the acoustic boundary. A matching `invalidate.voice_commit` transfers the provisional deadline to the committed speech turn. Continued speech retracts the provisional deadline. A typed request starts its own timer. `progress_voice` respects session voice and caption preferences.
+A `status` may carry `playback` with `hold`, `resume` or `discard`. These instructions apply only to the current turn. Revocation clears the hold. A committed speech turn reports `voice_elapsed_ms` when the acoustic boundary is known. The Mac uses this duration to include recognition and turn detection in its measurements. Provisional pauses never trigger speech or input.
 
-The Mac reports the first of `first_audible_ms` and `first_applied_ms` once per armed deadline. The former includes local progress audio. The latter requires a successful native receipt. Neither establishes task success. For an activated link, `link_arrived_ms` measures time from the click to a changed foreground frame with the exact expected destination on the original surface. The destination stays on the Mac. No extra scan or repeat click is requested.
+The Mac reports `first_applied_ms` on the first successful native receipt and `first_audible_ms` on the first non-silent playback block independently. Both can occur on the same turn. The service computes `input_gap_ms` between successive successful, timestamped inputs within a turn. Missing host timestamps break the series. Verify the intended result separately. For an activated link, `link_arrived_ms` measures the time from the click to a changed foreground frame with the exact expected destination on the original surface. The destination stays on the Mac.
 
 ## Backpressure and recovery
 
-One active planning task, one ASR task, one intent prediction and one playback task can run concurrently per session. Realtime ASR upload and download are separate coroutines. For request-based ASR the turn segmenter processes 32 ms frames while transcription and turn scoring run concurrently. The recognition queue holds 120 blocks and the Mac bounds queued media writes. Audio overflow pauses and reports an error. The player caps scheduled audio at 12 seconds. The controller retains the latest frame, 20 committed input spans, 12 recent operation records, compact memory and up to 24 marks. The Mac stores recent digests, without a screen recording.
+One active planning task, one ASR task, one intent prediction and one playback task can run concurrently per session. Realtime ASR upload and download are separate coroutines. For request-based ASR the turn segmenter processes 32 ms frames while transcription and turn scoring run concurrently. The recognition queue holds 120 blocks and the Mac bounds queued media writes. Audio overflow pauses and reports an error. The player caps scheduled audio at 12 seconds. The controller retains the latest frame, 20 committed input spans, 12 recent operation records, eight folded task summaries and up to 24 marks. The Mac stores recent digests, without a screen recording.
 
 A closed response stream or malformed action stops that step. Provider errors produce a local diagnostic. A stale decision cannot grant authority on another window. A receipt means dispatch or adapter readback as specified by the operation. App-level completion and external delivery require independent evidence. See [backend development](backend.md) for the job lifecycle and [safety](safety.md) for the native authority checks.

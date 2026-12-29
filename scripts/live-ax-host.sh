@@ -20,6 +20,9 @@ xcrun swiftc -F "$developer/Library/Frameworks" -L "$developer/usr/lib" \
     -Xlinker -rpath -Xlinker "$developer/usr/lib" \
     mac/Fixtures/AXHost/main.swift -o "$contents/MacOS/AXHost"
 launch=()
+if [[ ${DOPPIO_AX_FORM:-0} == 1 || ${DOPPIO_AX_FORM:-0} == pointer ]]; then
+    launch+=(--env "DOPPIO_AX_FORM=$DOPPIO_AX_FORM")
+fi
 if [[ ${DOPPIO_AX_LIVE:-0} == 1 ]]; then
     app="${DOPPIO_AX_APP:-$PWD/.build/Doppio.app}"
     codesign --verify --deep --strict "$app"

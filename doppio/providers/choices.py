@@ -3,8 +3,6 @@
 import asyncio
 import time
 import uuid
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 
 from ..config import Decider
@@ -21,36 +19,6 @@ def routing_options(criteria) -> bool:
         {"launch", "navigate", "general", "guide"},
         {"launch", "navigate", "general", "guide", "chat", "read"},
     )
-
-
-@dataclass(slots=True, repr=False)
-class _ReviewImage:
-    source: str
-    normalized: tuple[str, str]
-
-    def clear(self):
-        self.source = ""
-        self.normalized = ("", "")
-
-
-_prepared: ContextVar[_ReviewImage | None] = ContextVar("prepared_image", default=None)
-
-
-@contextmanager
-def _use_image(prepared: _ReviewImage):
-    token = _prepared.set(prepared)
-    try:
-        yield
-    finally:
-        # Child jobs can outlive this turn and inherit a copy of its context.
-        prepared.clear()
-        _prepared.reset(token)
-
-
-async def prepare_review(image: str):
-    """Local work only. A later review still has to request these exact pixels."""
-    result = await asyncio.to_thread(decision_image, image, preview=True)
-    return _use_image(_ReviewImage(image, result))
 
 
 class Abstained(Uncertain):
@@ -73,13 +41,7 @@ class Choices(JsonProvider[Decider]):
         headers = {}
         body = {"model": cfg.wire_model, "state": state, "questions": questions}
         if image and cfg.images:
-            prepared = _prepared.get()
-            if prepared and prepared.source is image:
-                image, fmt = prepared.normalized
-                prepared.clear()
-                self.metric("review_image_reused", 1)
-            else:
-                image, fmt = await asyncio.to_thread(decision_image, image)
+            image, fmt = await asyncio.to_thread(decision_image, image)
             ref = str(uuid.uuid4())
             headers["TypeSafe-Danger-Zone-Images"] = "true"
             body["assets"] = {ref: {"type": "image", "format": fmt, "data_base64": image}}

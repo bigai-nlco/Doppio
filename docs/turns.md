@@ -46,7 +46,7 @@ New configurations default to `runtime.speech_interruption: selective`. An exist
 
 For an eligible active turn, speech onset blocks new desktop proposals, assistant window changes and outgoing audio. The Mac pauses the player so the buffered tail can resume on the same turn. Stop, takeover, an accepted redirect or a stale observation discards that tail. Planning, text replies and annotations may continue while output is held.
 
-For batch recognition, the first candidate pause starts the response clock from the last voiced frame. A continuation retracts that candidate. The final transcript inherits its deadline. An eligible interruption waits for its classification before giving feedback, so a listening cue cannot trigger a separate acknowledgement. The two-second target refers to the first applied action or non-silent playback, including a short progress notice when necessary. A progress notice says nothing about task completion.
+Batch recognition tracks the last voiced frame. Continued speech discards the provisional boundary. The final transcript carries the elapsed time from the committed boundary. A pause, a slow provider and a resumed hold produce no local acknowledgement. Measure action receipts and actual answer audio independently.
 
 During a hold, `runtime.interruption_prefetch` (default `true`) starts the interruption vote and ordinary intent prediction together on a batch candidate or after 85 ms of stable realtime text. With no usable candidate both start at commit. Resumed speech, changed text or changed task memory discards the preview. Only a matching final can release output. Normal intent is consumed only on handoff, with fresh context and desktop checks. A native confirmation stays on its separate path.
 

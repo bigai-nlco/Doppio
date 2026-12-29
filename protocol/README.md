@@ -4,6 +4,8 @@ Run `make setup` and then `make test-protocol` on macOS. For a Python-only check
 `.venv/bin/python -m unittest tests.test_protocol -v`. Both use synthetic data and work
 offline after setup. They need no credentials, desktop permissions or live model calls.
 
+The shared examples include a successful field receipt with `next_input` and the following scoped `continue_from` proposal. Both peers must ship together. The Mac retains all AX ownership evidence locally.
+
 ## What the checks cover
 
 The [v3 schema](doppio-protocol.v3.json) describes one JSON record on either inherited
@@ -12,6 +14,8 @@ pipe. Its `$defs.client` and `$defs.service` entries select the direction. The
 the [action types](../doppio/domain/actions.py) and the input size limit from the
 [stdio adapter](../doppio/adapters/stdio.py). The outbound declarations describe
 the service dictionaries, including the four operations delegated under a native lease.
+A frame can append `additional_windows` to a full 16-entry `windows` list.
+The service validates the combined directory before choosing any target.
 The version identifies a checked-in contract. There is no version field on the pipe.
 Version 3 extends `Key.key` with `pageup` and `pagedown` and `Timing.name` with
 `first_audible_ms`, `first_applied_ms` and `link_arrived_ms`. The original

@@ -6,44 +6,6 @@ import XCTest
 
 /// Drive only disposable AppKit windows. No screen capture, global events or microphone.
 final class WindowContinuityLiveTests: XCTestCase {
-  @MainActor func testBoundaryAndFinalShareOneDeadline() async throws {
-    let feedback = TurnFeedback()
-    let before = ProcessInfo.processInfo.systemUptime
-    feedback.arm(chinese: false, spoken: false, elapsed: 0.4) { _, _ in XCTFail() }
-    let start = try XCTUnwrap(feedback.origin)
-    XCTAssertLessThan(start, before - 0.35)
-    feedback.arm(chinese: true, spoken: false) { _, _ in XCTFail() }
-    XCTAssertEqual(feedback.origin, start)
-    XCTAssertEqual(feedback.effect(), start)
-    XCTAssertNil(feedback.effect())
-    feedback.cancel()
-    XCTAssertNil(feedback.origin)
-    XCTAssertFalse(feedback.responded)
-  }
-
-  @MainActor func testLocalFeedback() async throws {
-    try XCTSkipUnless(
-      ProcessInfo.processInfo.environment["DOPPIO_WINDOW_LIVE"] == "1", "Local voices")
-    let cue = TurnFeedback()
-    for chinese in [true, false] {
-      cue.cancel()
-      let notice = expectation(description: "Turn deadline")
-      let output = MutedOutput()
-      try output.start(mic: false, voice: true) { _ in }
-      let start = ProcessInfo.processInfo.systemUptime
-      cue.arm(chinese: chinese, spoken: true) { _, block in
-        XCTAssertFalse(block.isEmpty)
-        for pcm in block { XCTAssertTrue(output.play(pcm)) }
-        notice.fulfill()
-      }
-      await fulfillment(of: [notice], timeout: 2)
-      try await Task.sleep(for: .milliseconds(760))
-      XCTAssertLessThan(try XCTUnwrap(output.rendered) - start, 2)
-      print("LOCAL_CUE", chinese, output.rendered.map { Int(($0 - start) * 1000) } ?? -1)
-      output.stop()
-    }
-  }
-
   @MainActor func testReadThenAct() async throws {
     let env = ProcessInfo.processInfo.environment
     try XCTSkipUnless(
@@ -332,11 +294,11 @@ final class WindowContinuityLiveTests: XCTestCase {
       passed =
         passed && complete && neighbor.isVisible && questions == 0 && errors == 0 && refused == 0
       func ms(_ t: Double?) -> Int { t.map { Int(($0 - start) * 1000) } ?? -1 }
-      let firstEffect = [audio.rendered, applied].compactMap { $0 }.min()
       if !legacy {
+        let requiredEffect = try XCTUnwrap(answering ? audio.rendered : applied)
         XCTAssertTrue(
-          (firstEffect ?? .infinity) - (endOfClip ?? start) <= TurnFeedback.budget,
-          "First effect late")
+          (0...2).contains(requiredEffect - (endOfClip ?? start)),
+          answering ? "Late spoken answer" : "Late window closure")
       }
       print(
         "CONTINUITY \(scenario) \(step) \(complete ? 1 : 0) \(ms(firstReply)) \(ms(audio.rendered)) \(ms(applied)) \(questions) \(errors) \(refused) \(neighbor.isVisible ? 1 : 0) \(ms(firstSpeechPacket)) \(endOfClip == nil ? 0 : -ms(endOfClip))"

@@ -30,7 +30,16 @@ async def answer(work: Work, text: str, source: str, *, screen: bool, previous_r
         "recent_user_spans": list(work.state.spans)[-3:],
         "preferences": [work.instructions, work.settings.instructions],
     }
-    if frame and work.state.screen_answer and (prior := work.state.screen_answer.resolve(frame)):
+    if work.state.tasks.active:
+        memory = work.state.decision_memory(work.desktop.frame, work.desktop.windows, planner=True)
+        state["recent_user_spans"] = memory["conversation"]["recent_turns"]
+        state["task_context"] = memory["tasks"]
+    if (
+        frame
+        and (not work.state.tasks.active or work.state.tasks.referenced)
+        and work.state.screen_answer
+        and (prior := work.state.screen_answer.resolve(frame))
+    ):
         state["screen_answer"] = prior
     if previous_read:
         state["resolved_window_selection"] = text
@@ -68,6 +77,8 @@ async def answer(work: Work, text: str, source: str, *, screen: bool, previous_r
         ScreenAnswer.remember(frame, plan.say) if frame and item.op == "done" else None
     )
     respond(work, plan.say, read_window=frame.window if work.state.screen_answer else None)
+    if item.op == "done":
+        work.state.spans[-1]["outcome"] = "done"
     if not screen and item.op == "done":
         work.state.spans[-1]["reply"] = plan.say
     if item.op == "ask":

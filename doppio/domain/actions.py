@@ -435,6 +435,32 @@ Action = Annotated[
 ]
 
 
+class ActionSequence(Strict):
+    """Ordered operations, never alternatives. A navigation ends this observation's scope."""
+
+    actions: list[Action] = Field(min_length=1, max_length=6)
+    say: str = Field(default="", max_length=500)
+    memory: str = Field(default="", max_length=1100)
+
+    @model_validator(mode="after")
+    def structure(self):
+        for index, action in enumerate(self.actions):
+            if isinstance(action, (Finish, Captions, Overlay)) and len(self.actions) != 1:
+                raise ValueError("A terminal response cannot accompany input")
+            if isinstance(action, Key) and action.origin:
+                raise ValueError("Only the host can bind keyboard focus")
+            if (
+                isinstance(action, (Open, Search, Revise, Captions, Overlay))
+                and index != len(self.actions) - 1
+            ):
+                raise ValueError("Obtain a new observation before continuing")
+            if action.op == "ask" and not self.say.strip():
+                raise ValueError("Missing question")
+            if isinstance(action, SelectText) and action.then:
+                raise ValueError("List selection and formatting as separate steps")
+        return self
+
+
 class Plan(Strict):
     # Origin and authority are separate. Neither is accepted in model JSON.
     _reasoned: bool = PrivateAttr(default=False)

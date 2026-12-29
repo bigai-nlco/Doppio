@@ -72,7 +72,6 @@ enum WindowDirectory {
         seen.insert(item.id).inserted
       else { continue }
       results.append(item)
-      if results.count == 16 { break }
     }
     return results
   }
@@ -88,7 +87,7 @@ enum WindowDirectory {
   }
 
   /// AX positions and Quartz bounds use desktop points. Reject coincident
-  /// windows even if only one appeared in the bounded model-facing list.
+  /// windows even if only one appeared in the model-facing list.
   static func matches(_ a: CGRect, _ b: CGRect) -> Bool {
     abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1
       && abs(a.maxX - b.maxX) <= 1 && abs(a.maxY - b.maxY) <= 1

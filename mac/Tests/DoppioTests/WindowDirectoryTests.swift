@@ -62,7 +62,7 @@ final class WindowDirectoryTests: XCTestCase {
     }
   }
 
-  func testDirectoryRetainsCoveredWindowsAndCapsMetadataInZOrder() {
+  func testDirectoryIncludesAllEligibleWindowsInZOrder() {
     let windows = (1...22).map { window(CGWindowID($0)) }
     var rows = windows.map(row)
     rows.insert(rows[1], at: 2)
@@ -70,7 +70,10 @@ final class WindowDirectoryTests: XCTestCase {
       guard let id = row[kCGWindowNumber as String] as? CGWindowID else { return nil }
       return self.window(id, pid: pid)
     }
-    XCTAssertEqual(result, Array(windows.prefix(16)))
+    XCTAssertEqual(result, windows)
+    let candidates = WindowCandidate.describe(result, front: windows[19])
+    XCTAssertEqual(candidates.count, 22)
+    XCTAssertTrue(candidates[19].front)
   }
 
   func testHiddenProtectedAndDifferentlyOwnedWindowsCannotBeOffered() {

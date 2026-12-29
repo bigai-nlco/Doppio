@@ -123,7 +123,7 @@ struct WindowCandidate {
   }
 
   static func describe(_ windows: [Surface], front: Surface) -> [WindowCandidate] {
-    windows.prefix(16).map {
+    windows.map {
       WindowCandidate(
         key: WindowDirectory.key($0), name: WindowDirectory.applicationName($0),
         front: $0 == front, reference: WindowDirectory.reference($0))

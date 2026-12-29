@@ -152,7 +152,6 @@ class FixedDecisions:
         goal = "gesture" if self.case == "gesture" else "outcome"
         answers = dict(
             intent="command",
-            surface="resolve" if self.transition == "resolve" else "here",
             window="w0",
             visibility="inspect",
             distinction="front",
@@ -194,9 +193,8 @@ class FixedDecisions:
         if self.redraw and "next_button" in questions:
             self.redraw()
             self.redraw = None
-        if self.transition in {"local", "resolve"} and "distinction" in questions:
+        if self.transition == "resolve" and "distinction" in questions:
             # The full duplicate-window menu has an unresolved distinction.
-            # The smaller positive foreground question can be answered locally.
             del result["distinction"]
             raise Abstained(result)
         return result

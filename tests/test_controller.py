@@ -157,7 +157,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.session.heard("start", "")
         return work
 
-    async def test_voice_deadline_survives_final_but_not_resume_or_typed_supersession(self):
+    async def test_voice_timing_survives_final_but_not_resume_or_typed_supersession(self):
         self.session.heard("start", "")
         self.session.heard("boundary", "416")
         self.assertEqual(self.events[-1]["voice_elapsed_ms"], 416)
@@ -179,6 +179,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.session.microphone.boundary)
         self.assertNotIn("voice_commit", [e for e in self.events if e["event"] == "invalidate"][-1])
         self.assertNotIn(640, [e.get("voice_elapsed_ms") for e in self.events])
+        self.assertFalse(any("progress_voice" in e for e in self.events))
 
     async def test_speech_hold_cannot_resume_after_takeover(self):
         self.models.ask.return_value = {"interruption": "backchannel"}
@@ -667,7 +668,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.spans)
 
     async def test_speech_during_tts_corrects_same_mark_without_restarting_work(self):
-        intents = iter(("command", "blue"))
+        intents = iter(("command", "blue", "blue"))
 
         async def classify(state, questions):
             if "interruption" in questions:

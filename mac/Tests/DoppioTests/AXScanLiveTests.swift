@@ -315,6 +315,103 @@ final class AXScanLiveTests: XCTestCase {
     return AXIsProcessTrusted()
   }
 
+  @MainActor private func exerciseForm(
+    _ fixture: NSRunningApplication, bounds: CGRect, form: AXUIElement, board: NSPasteboard?
+  ) async throws {
+    let bundle = "org.doppio.tests.AXFixture"
+    let pid = fixture.processIdentifier
+    let reader = AXReader.native(pid: pid, deadline: ProcessInfo.processInfo.systemUptime + 2)
+    if !fixture.isActive {
+      NSApp.yieldActivation(to: fixture)
+      fixture.activate(options: [])
+      try await Task.sleep(for: .milliseconds(250))
+    }
+    let target = try XCTUnwrap(Surface.front())
+    guard fixture.isActive, target.pid == pid, target.app == bundle,
+      target.bounds == bounds
+    else { return XCTFail("Disposable window not in front") }
+    let nodes = try reader.children(form, 6).filter {
+      Accessibility.attribute($0, kAXRoleAttribute) as? String == "AXTextField"
+    }.sorted {
+      (BrowserFields.bounds(of: $0)?.midX ?? 0) < (BrowserFields.bounds(of: $1)?.midX ?? 0)
+    }
+    guard nodes.count == 2, nodes.allSatisfy({ FieldWriter.empty($0) }) else {
+      return XCTFail("Expected two empty fixture fields")
+    }
+    let rect = try XCTUnwrap(BrowserFields.bounds(of: nodes[0]))
+    let actions: [Message] = [
+      [
+        "op": "click", "button": "left",
+        "x": Double((rect.midX - target.bounds.minX) / (target.bounds.width - 1)),
+        "y": Double((rect.midY - target.bounds.minY) / (target.bounds.height - 1)),
+      ],
+      ["op": "type", "text": "Aster"], ["op": "key", "key": "tab", "modifiers": [String]()],
+      ["op": "type", "text": "Birch"],
+    ]
+    var previous: FieldContinuation.Field?
+    var timestamps = [UInt64]()
+    func valid() -> Bool {
+      !fixture.isTerminated && fixture.isActive && Surface.front() == target
+        && !InputEvidence.held && DesktopAccess.canControl(bundle)
+    }
+    let stream = board.map { FormStream(target, $0) }
+    defer { stream?.bridge.stop(waitForCleanup: true) }
+    try await stream?.start()
+    for (index, expected) in actions.enumerated() {
+      let action = try await stream?.proposal(expected: expected, first: rect) ?? expected
+      guard valid(),
+        RoutineInput.allows(
+          action, app: bundle, target: RoutineInput.inspect(target, at: target.point(action)))
+      else {
+        return XCTFail("Fixture no longer eligible at step \(index)")
+      }
+      if let previous {
+        let focus = try XCTUnwrap(FieldContinuation.Field.focused(on: target))
+        guard previous.same(as: focus) else { return XCTFail("Fixture focus changed") }
+      }
+      let stamp: UInt64
+      do {
+        switch index {
+        case 0:
+          if ProcessInfo.processInfo.environment["DOPPIO_AX_FORM"] == "pointer" {
+            stamp = try Input.pointer(action, target)
+            break
+          }
+          let point = try XCTUnwrap(target.point(action))
+          let control = try XCTUnwrap(FieldWriter.clickTarget(at: point, on: target))
+          guard CFEqual(control.element, nodes[0]) else { return XCTFail("Empty input changed") }
+          let posted = try await FieldWriter.focus(control, target: target, valid: valid)
+          stamp = try XCTUnwrap(posted)
+        case 2: stamp = try Input.key("tab", [], target)
+        default:
+          let field = nodes[index == 1 ? 0 : 1]
+          stamp = try await Input.text(try XCTUnwrap(action["text"] as? String), target) {
+            valid() && FieldWriter.focused(field, target: target)
+          }
+        }
+      } catch let error as Failure {
+        return XCTFail("Native form step \(index) failed: \(error.message)")
+      }
+      timestamps.append(stamp)
+      let proof = try await FieldContinuation.confirm(
+        action, on: target, origin: previous, valid: valid)
+      let (field, next) = try XCTUnwrap(proof, "Missing evidence after step \(index)")
+      XCTAssertEqual(next, index.isMultiple(of: 2) ? .type : .tab)
+      XCTAssertTrue(CFEqual(field.element, nodes[index < 2 ? 0 : 1]))
+      previous = field
+      stream?.acknowledge(stamp, next: next, click: index == 0)
+    }
+    for (node, expected) in zip(nodes, ["Aster", "Birch"]) {
+      let span = try XCTUnwrap(FieldRevision.Span(start: 0, text: expected))
+      guard span.matches(FieldRevision.read(span.range, from: node) ?? "") else {
+        return XCTFail("Unexpected fixture field value")
+      }
+    }
+    try await stream?.finish()
+    print(
+      "AX form gaps ms", zip(timestamps, timestamps.dropFirst()).map { Double($1 - $0) / 1e6 })
+  }
+
   @MainActor func testDisposableProcess() async throws {
     let environment = ProcessInfo.processInfo.environment
     guard let path = environment["DOPPIO_AX_FIXTURE"] else { throw XCTSkip("Run make live-ax") }
@@ -329,7 +426,9 @@ final class AXScanLiveTests: XCTestCase {
     let board = live ? NSPasteboard(name: .init("org.doppio.tests." + token)) : nil
     defer { board?.releaseGlobally() }
     if live { config.environment = ["DOPPIO_AX_RENDER": token] }
-    config.activates = live
+    let formTest = ["1", "pointer"].contains(environment["DOPPIO_AX_FORM"] ?? "")
+    if formTest { config.environment = ["DOPPIO_AX_RENDER": token, "DOPPIO_AX_FORM": "1"] }
+    config.activates = live || formTest
     config.createsNewApplicationInstance = true
     config.addsToRecentItems = false
     let fixture = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
@@ -358,7 +457,25 @@ final class AXScanLiveTests: XCTestCase {
     XCTAssertEqual(status, .success)
     XCTAssertTrue(DesktopAccess.canControl(bundle))
     let windows = try XCTUnwrap(raw as? [AXUIElement])
-    XCTAssertEqual(windows.count, 3)
+    XCTAssertEqual(windows.count, formTest ? 1 : 3)
+    if formTest {
+      let window = try XCTUnwrap(windows.first)
+      guard let bounds = BrowserFields.bounds(of: window) else {
+        var p: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &p)
+        let size = AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &p)
+        return XCTFail(
+          "No fixture geometry, AX status \(err.rawValue), \(size.rawValue), active \(fixture.isActive)"
+        )
+      }
+      let children = try reader.children(window, 33)
+      let form = try XCTUnwrap(
+        children.first {
+          Accessibility.attribute($0, kAXIdentifierAttribute) as? String == "fixture"
+        })
+      try await exerciseForm(fixture, bounds: bounds, form: form, board: board)
+      return
+    }
     var cases = [String: (Surface, AXUIElement)]()
     for window in windows {
       let info = try reader.attributes(
@@ -376,7 +493,6 @@ final class AXScanLiveTests: XCTestCase {
     let (full, root) = try XCTUnwrap(cases["Full"])
     let (overflow, wide) = try XCTUnwrap(cases["Overflow"])
     let (fields, form) = try XCTUnwrap(cases["Fields"])
-
     func scan(_ surface: Surface, _ node: AXUIElement, batched: Bool = true) -> AXScan {
       let deadline = ProcessInfo.processInfo.systemUptime + 0.25
       let native = AXReader.native(pid: pid, deadline: deadline)
@@ -511,7 +627,7 @@ final class AXScanLiveTests: XCTestCase {
         if let receipt, let start {
           let elapsed = ProcessInfo.processInfo.systemUptime - start
           print("AX live closure ms", Int(elapsed * 1000))
-          XCTAssertLessThanOrEqual(elapsed, TurnFeedback.budget)
+          XCTAssertLessThanOrEqual(elapsed, 2)
           service?.send([
             "event": "receipt", "epoch": 1, "id": receipt, "result": "ok", "info": "Closed",
           ])
@@ -522,5 +638,119 @@ final class AXScanLiveTests: XCTestCase {
       }
     }
     XCTFail("Unexpected disposable window state after a single press")
+  }
+}
+
+/// Optional live provider for the same four fixture events. No desktop capture or hardware audio.
+/// A proposal that differs from the exact fixture task is never dispatched.
+@MainActor private final class FormStream {
+  let bridge = Bridge()
+  private let target: Surface
+  private let board: NSPasteboard
+  private var inbox = [Message]()
+  private var startNS: UInt64 = 0
+  private var turn = 0
+  private var id = ""
+  private var binding: FieldContinuation.Binding?
+  private var revision = -1
+  private var elapsed = [Int]()
+
+  init(_ target: Surface, _ board: NSPasteboard) {
+    self.target = target
+    self.board = board
+    bridge.onMessage = { [weak self] message in
+      if let event = message["event"] as? String,
+        ["ready", "idle", "action", "error", "fatal", "question", "pause", "target_window"]
+          .contains(event)
+      {
+        self?.inbox.append(message)
+      }
+    }
+  }
+
+  private func receive(_ name: String) async throws -> Message {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(35))
+    while inbox.isEmpty && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(3))
+    }
+    guard let head = inbox.first, head["event"] as? String == name else {
+      throw Failure("Unexpected service event at fixture step \(elapsed.count)")
+    }
+    return inbox.removeFirst()
+  }
+
+  private func observe(_ seq: Int) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+    let jpeg = NSPasteboard.PasteboardType("public.jpeg")
+    while board.changeCount == revision || board.data(forType: jpeg) == nil {
+      guard ContinuousClock.now < deadline else { throw Failure("Fixture did not redraw") }
+      try await Task.sleep(for: .milliseconds(8))
+    }
+    revision = board.changeCount
+    let data = try XCTUnwrap(board.data(forType: jpeg))
+    let frame = Snapshot(
+      surface: target, digest: Data(), time: ProcessInfo.processInfo.systemUptime,
+      seq: seq, capturedAtNS: HostClock.nowNS,
+      windows: WindowCandidate.describe([target], front: target))
+    bridge.send(frame.message(epoch: 1, image: data))
+    bridge.send(ClientMessage.controls(epoch: 1, window: target.identity, seq: seq, items: []))
+  }
+
+  func start() async throws {
+    try bridge.launch()
+    _ = try await receive("ready")
+    bridge.send([
+      "event": "control", "epoch": 1, "mode": "start", "control": true,
+      "continuous": true, "voice": false, "mic": false, "apps": ["notes"],
+    ])
+    _ = try await receive("idle")
+    try await observe(1)
+    startNS = HostClock.nowNS
+    bridge.send(
+      ClientMessage.say(
+        epoch: 1,
+        text:
+          "Click the Project field, type “Aster”, press Tab and type “Birch” in Label. Use those four actions in that order, without submitting."
+      ))
+  }
+
+  func proposal(expected: Message, first: CGRect) async throws -> Message {
+    let message = try await receive("action")
+    guard message["window"] as? String == target.identity, message["seq"] as? Int == 1,
+      message["routine"] as? Bool == true, message["approval"] == nil,
+      let action = message["action"] as? Message, let token = message["id"] as? String,
+      let round = message["turn"] as? Int
+    else { throw Failure("Unbound form proposal") }
+    if let binding {
+      guard binding.accepts(message, on: target, now: ProcessInfo.processInfo.systemUptime),
+        (action as NSDictionary).isEqual(to: expected)
+      else { throw Failure("Unexpected form continuation at step \(elapsed.count)") }
+    } else {
+      guard elapsed.isEmpty, message["continue_from"] == nil,
+        action["op"] as? String == "click", action["button"] as? String == "left",
+        let point = target.point(action), first.contains(point)
+      else { throw Failure("Expected a click inside the first field") }
+    }
+    id = token
+    turn = round
+    return action
+  }
+
+  func acknowledge(_ stamp: UInt64, next: FieldContinuation.Next, click: Bool) {
+    elapsed.append(Int((stamp - startNS) / 1_000_000))
+    binding = .init(
+      receipt: id, turn: turn, target: target,
+      expires: ProcessInfo.processInfo.systemUptime + 2, next: next)
+    bridge.send(
+      InputReceipt(
+        id: id, result: "ok", info: "", postedAtNS: stamp,
+        focusVerified: click, nextInput: next
+      ).message(epoch: 1))
+  }
+
+  func finish() async throws {
+    print("AX form readback events ms", elapsed)
+    try await observe(2)
+    _ = try await receive("idle")
   }
 }

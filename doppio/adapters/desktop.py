@@ -169,6 +169,7 @@ class NativeDesktop:
         self.changed = asyncio.Event()
         self.pending: dict[str, asyncio.Future[tuple[Receipt, int]]] = {}
         self._timing: DispatchTiming | None = None
+        self._previous_post_ns: int | None = None
         self._attempt = 0
         self._settling = False
         self._surface_seq = -1
@@ -204,6 +205,7 @@ class NativeDesktop:
     def revoke(self) -> None:
         self._invalidated.set()
         self._timing = None
+        self._previous_post_ns = None
         self._settling = False
         self.changed.set()
         self._controls_changed.set()
@@ -243,8 +245,8 @@ class NativeDesktop:
                 not prior
                 or msg.rebound_from != prior.target
                 or msg.app != prior.app
-                or sum(w.key == msg.target and w.front == msg.foreground for w in msg.windows) != 1
-                or sum(w.front for w in msg.windows) != 1
+                or sum(w.key == msg.target and w.front == msg.foreground for w in msg.directory) != 1
+                or sum(w.front for w in msg.directory) != 1
             ):
                 raise ValueError("Task transition does not match the previous window")
             transition = (msg.binding_turn, msg.rebound_from, prior.surface_seq)
@@ -294,7 +296,7 @@ class NativeDesktop:
         else:
             self._clear_controls()
             raise ValueError("Missing first image for this surface")
-        self.windows = tuple(msg.windows)
+        self.windows = tuple(msg.directory)
         if not same:
             self._controls_changed.set()
         self.frame = Frame(
@@ -807,6 +809,7 @@ class NativeDesktop:
         routine: bool = False,
         approval: Approval | None = None,
         document: bool = False,
+        continue_from: str | None = None,
     ) -> str:
         if self.before_input:
             await self.before_input()
@@ -850,7 +853,28 @@ class NativeDesktop:
                 "scroll",
             }
         )
-        if document:
+        if continue_from is not None:
+            previous = self._timing
+            if not (
+                routine
+                and not approval
+                and not document
+                and current.foreground
+                and not self.modal_active
+                and previous
+                and previous.continuation_id == continue_from
+                and (
+                    previous.next_input == "type"
+                    and action["op"] == "type"
+                    or previous.next_input == "tab"
+                    and action["op"] == "key"
+                    and action["key"] == "tab"
+                    and not action.get("modifiers")
+                    and not action.get("origin")
+                )
+            ):
+                raise MissingTarget("The field continuation is no longer current.")
+        elif document:
             # Only the finite, native editor route binds by AX identity. All
             # coordinate, browser and ordinary planner proposals stay pixel-bound.
             if (
@@ -938,6 +962,7 @@ class NativeDesktop:
                 seq=frame.seq,
                 **({"routine": True} if routine else {}),
                 **({"document_focus": frame.document_focus[0]} if document else {}),
+                **({"continue_from": continue_from} if continue_from else {}),
                 **({"approval": approval} if approval else {}),
             )
             async with asyncio.timeout(39):
@@ -1083,6 +1108,10 @@ class NativeDesktop:
                 )
             )
         self.metric("receipt_ok", 1)
+        # Both times are from the native input clock. Never bridge an untimed adapter.
+        previous, self._previous_post_ns = self._previous_post_ns, receipt.posted_at_ns
+        if previous is not None and receipt.posted_at_ns is not None and receipt.posted_at_ns > previous:
+            self.metric("input_gap_ms", (receipt.posted_at_ns - previous) / 1_000_000)
         if action["op"] == "select_text" and receipt.info == "Exact selection verified.":
             self.metric("text_selected", 1)
         if action["op"] == "style_text" and receipt.info in {"Style verified.", "Style already set."}:
@@ -1113,7 +1142,26 @@ class NativeDesktop:
             and receipt.info == "Exact selection verified."
             and receipt.posted_at_ns is None
         )
+        next_input = None
+        if routine and not document and current.foreground and receipt.next_input:
+            if action["op"] == "type" and receipt.next_input == "tab":
+                next_input = "tab"
+            elif receipt.next_input == "type" and (
+                action["op"] == "click"
+                and action.get("button") == "left"
+                and receipt.focus_verified
+                or action["op"] == "key"
+                and action.get("key") == "tab"
+                and not action.get("modifiers")
+            ):
+                next_input = "type"
         self._timing = DispatchTiming(
-            current.seq, receipt_seq, receipt.posted_at_ns, focus, selection_unchanged
+            current.seq,
+            receipt_seq,
+            receipt.posted_at_ns,
+            focus,
+            selection_unchanged,
+            next_input,
+            token if next_input else None,
         )
         return receipt.info[:1200]

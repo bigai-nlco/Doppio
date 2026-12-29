@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import ConfigDict, Field, TypeAdapter, model_validator
 
 from .schema import Strict
 
@@ -49,6 +49,12 @@ class Observation(Message):
     target: WindowKey | None = None
     foreground: bool = True
     windows: list[WindowEntry] = Field(default_factory=list, max_length=16)
+    additional_windows: list[WindowEntry] = Field(default_factory=list)
+
+    @property
+    def directory(self) -> list[WindowEntry]:
+        return self.windows + self.additional_windows
+
     rebound_from: WindowKey | None = None
     binding_turn: Epoch | None = None
     desktop: bool = False
@@ -56,6 +62,12 @@ class Observation(Message):
 
     @model_validator(mode="after")
     def check_desktop(self):
+        if self.additional_windows and (
+            len(self.windows) != 16
+            or len({w.key for w in self.directory}) != len(self.directory)
+            or sum(w.front for w in self.directory) > 1
+        ):
+            raise ValueError("Invalid window directory extension")
         if (self.rebound_from is None) != (self.binding_turn is None) or (
             self.rebound_from and (not self.target or not self.image or self.desktop)
         ):
@@ -163,12 +175,22 @@ class ViewChanged(Message):
 
 
 class Receipt(Message):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "if": {"required": ["next_input"], "properties": {"next_input": {"type": "string"}}},
+            "then": {
+                "required": ["posted_at_ns"],
+                "properties": {"posted_at_ns": {"type": "integer"}, "result": {"const": "ok"}},
+            },
+        }
+    )
     event: Literal["receipt"]
     id: str = Field(min_length=1, max_length=128)
     result: str = Field(min_length=1, max_length=2048)
     info: str = Field(default="", max_length=65536)
     posted_at_ns: HostTime | None = None
     focus_verified: bool | None = None
+    next_input: Literal["type", "tab"] | None = None
     reason: (
         Literal[
             "repaint",
@@ -188,6 +210,8 @@ class Receipt(Message):
 
     @model_validator(mode="after")
     def check_delivery(self):
+        if self.next_input and (self.result != "ok" or not self.posted_at_ns):
+            raise ValueError("A field continuation requires successful delivery.")
         if self.completed_fields is not None and self.delivery != "started":
             raise ValueError("Partial form requires started delivery")
         if self.reason or self.delivery or self.result == "Input refused":

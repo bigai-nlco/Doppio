@@ -7,8 +7,8 @@ import sys
 
 from ..domain.events import MESSAGES, Observation
 from ..metrics import Metrics
-from ..providers.gateway import Models
-from ..runtime import Session
+from ..providers.desktop import DesktopModels
+from ..runtime import NativeSession
 
 MAX_LINE = 4 * 1024 * 1024
 
@@ -17,8 +17,8 @@ def write(message: dict) -> None:
     print(json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(",", ":")), flush=True)
 
 
-async def serve(models: Models) -> int:
-    session = Session(models, write)
+async def serve(models: DesktopModels) -> int:
+    session = NativeSession(models, write)
     override = os.getenv("DOPPIO_METRICS_PATH", "")
     models.metric = Metrics(
         lambda name, ms: session.emit("metric", name=name, ms=ms),

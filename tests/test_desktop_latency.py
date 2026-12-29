@@ -19,7 +19,6 @@ from doppio.domain.actions import Wait
 from doppio.domain.context import DispatchTiming, Frame
 from doppio.domain.decisions import PolicyDenied, Rejected
 from doppio.domain.events import Controls, Observation
-from doppio.providers.choices import prepare_review
 from doppio.providers.desktop import DesktopModels
 from doppio.providers.prompts import instructions
 from doppio.runtime import Session
@@ -262,39 +261,13 @@ class RegressionGates(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result["decisions"], result["plans"], result["resolutions"]), (4, 0, 0))
 
 
-class PreparedReview(unittest.IsolatedAsyncioTestCase):
+class IntentOnly(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.metric = Mock()
         self.config = config()
         self.config.decision.images = True
         self.local = LocalChoices(None, self.config.decision, 1, self.metric, 0.82)
         self.local.delay = 0
-
-    async def ask(self, image):
-        return await self.local.ask({}, {"pick": {"criteria": {"a0": "Match", "none": "None"}}}, image)
-
-    async def test_normalization_only_matches_the_exact_image_once(self):
-        with await prepare_review(SCREENS[0]):
-            await self.ask(SCREENS[1])
-            self.assertNotIn(call("review_image_reused", 1), self.metric.call_args_list)
-            await self.ask(SCREENS[0])
-            await self.ask(SCREENS[0])
-        await self.ask(SCREENS[0])
-        self.assertEqual(self.metric.call_args_list.count(call("review_image_reused", 1)), 1)
-        self.assertEqual(self.metric.call_args_list.count(call("decision_visual", 1)), 4)
-
-    async def test_child_cannot_keep_a_cancelled_turns_image(self):
-        gate = asyncio.Event()
-
-        async def late():
-            await gate.wait()
-            await self.ask(SCREENS[0])
-
-        with await prepare_review(SCREENS[0]):
-            job = asyncio.create_task(late())
-        gate.set()
-        await job
-        self.assertNotIn(call("review_image_reused", 1), self.metric.call_args_list)
 
     async def test_partial_only_sends_text_then_discards_a_repainted_preview(self):
         policy = DesktopModels(self.config, self.metric)
@@ -313,7 +286,7 @@ class PreparedReview(unittest.IsolatedAsyncioTestCase):
         session.intents.delay = 0
         session.intents.prepare("Convert the document")
         await asyncio.wait_for(session.jobs["intent"], 2)
-        self.metric.assert_any_call("review_image_started", 1)
+        self.assertNotIn(call("review_image_started", 1), self.metric.call_args_list)
         self.metric.assert_any_call("decision_structured", 1)
         self.assertNotIn(call("decision_visual", 1), self.metric.call_args_list)
         self.assertFalse(any(event["event"] == "action" for event in output))
@@ -321,7 +294,7 @@ class PreparedReview(unittest.IsolatedAsyncioTestCase):
         send("controls", window="w", seq=2, items=[PARENT])
         _, _, direct = await session.intents.resolve_turn("Convert the document", "speech")
         self.metric.assert_any_call("intent_invalidated", 1)
-        self.assertIsNone(direct.prepared_review)
+        self.assertIsNotNone(direct)
 
     async def test_bad_or_unfinished_preview_does_not_delay_or_escalate_intent(self):
         policy = DesktopModels(self.config, self.metric)
@@ -335,16 +308,11 @@ class PreparedReview(unittest.IsolatedAsyncioTestCase):
         session.accept(dict(event="controls", epoch=1, window="w", seq=1, items=[PARENT]))
         self.local.delay = 0.02
 
-        async def blocked(_):
-            await asyncio.Event().wait()
-
-        for prepare in (prepare_review, blocked):
-            session.intents.prepare_review = prepare
-            intent, _, direct = await asyncio.wait_for(
-                session.intents.resolve_turn("Convert the document", "typed"), 1
-            )
-            self.assertEqual(intent, "command")
-            self.assertIsNone(direct.prepared_review)
+        intent, _, direct = await asyncio.wait_for(
+            session.intents.resolve_turn("Convert the document", "typed"), 1
+        )
+        self.assertEqual(intent, "command")
+        self.assertIsNotNone(direct)
         self.assertNotIn(call("reasoning_escalation", 1), self.metric.call_args_list)
 
 
