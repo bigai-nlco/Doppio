@@ -13,7 +13,7 @@ from doppio.domain.events import MESSAGES, Epoch, Window, WindowKey
 from doppio.domain.schema import Strict
 
 ROOT = Path(__file__).resolve().parent
-VERSION = 2
+VERSION = 3
 SPEC = ROOT / f"doppio-protocol.v{VERSION}.json"
 Counter = Annotated[int, Field(ge=0, le=2**63 - 1)]
 

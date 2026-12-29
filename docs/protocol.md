@@ -1,6 +1,6 @@
 # Session and wire protocol
 
-The [versioned schema](../protocol/doppio-protocol.v2.json) and [shared examples](../protocol/fixtures/messages.json) cover both directions. Version 2 adds exact text operations, observation hints and review timers. [Version 1](../protocol/doppio-protocol.v1.json) is retained for compatibility checks. Upgrade both peers together. After `make setup`, run `make test-protocol` on macOS to exchange synthetic records. See the [fixture guide](../protocol/README.md) for the Python checks, regeneration and CI compatibility rules.
+The [v3 schema](../protocol/doppio-protocol.v3.json) and [shared examples](../protocol/fixtures/messages.json) cover both directions. Version 3 adds unmodified Page Up and Page Down keys, timing events for first playback, first applied input and link arrival, and window and editor bindings. [Version 2](../protocol/doppio-protocol.v2.json) and [version 1](../protocol/doppio-protocol.v1.json) remain available for compatibility checks. Upgrade both peers together. After `make setup`, run `make test-protocol` on macOS to exchange synthetic records. See the [fixture guide](../protocol/README.md) for the Python checks, regeneration and CI compatibility rules.
 
 ## Trust and lifetime
 
@@ -69,7 +69,7 @@ A live scope decision distinguishes a single gesture from a requested outcome. F
 
 `controls.items` may carry `enabled` and `modal` flags. A modal scan excludes covered parent controls. Disabled controls cannot be selected. The optional `shortcut_scope` value (`timeline` or `drawing`) can nominate commands from a bounded list. The host checks the live workspace again before input. These hints confer no authority.
 
-An unfinished walk sends `controls` with `incomplete: true`, the observed `window` and `seq`, and empty `items`. It cannot carry a service, editor or shortcut hint. The service clears earlier bindings even on identical pixels. A heartbeat, a delayed scan or an unsequenced legacy record cannot restore them. Only a newer complete scan on the current surface can restore named actions. A normal empty scan omits `incomplete` and can clear the failure. The optional field stays in v2. Deploy the two peers together because older strict validators reject unknown keys.
+An unfinished walk sends `controls` with `incomplete: true`, the observed `window` and `seq`, and empty `items`. It cannot carry a service, editor or shortcut hint. The service clears earlier bindings even on identical pixels. A heartbeat, a delayed scan or an unsequenced legacy record cannot restore them. Only a newer complete scan on the current surface can restore named actions. A normal empty scan omits `incomplete` and can clear the failure. The optional `incomplete` field was introduced in v2. Deploy the two peers together because older strict validators reject unknown keys.
 
 An unfinished scan cannot establish label uniqueness, rule out a dialog or confirm a goal. The controller checks coverage again when a comparison returns. A fresh image alone does not resolve a known scan failure on the same surface. A new surface starts with no inherited bindings. The optional numeric `scan_incomplete` metric counts accepted invalidations.
 

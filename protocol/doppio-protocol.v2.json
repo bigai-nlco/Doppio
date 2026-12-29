@@ -428,19 +428,6 @@
     "Controls": {
       "additionalProperties": false,
       "properties": {
-        "document_focus": {
-          "anyOf": [
-            {
-              "pattern": "^[0-9a-f]{16}$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Document Focus"
-        },
         "editor": {
           "default": false,
           "title": "Editor",
@@ -591,18 +578,6 @@
           "title": "Label",
           "type": "string"
         },
-        "listing_peer": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Listing Peer"
-        },
         "modal": {
           "anyOf": [
             {
@@ -632,23 +607,6 @@
           ],
           "default": null,
           "title": "Tab Origin"
-        },
-        "window_action": {
-          "anyOf": [
-            {
-              "enum": [
-                "close",
-                "minimize",
-                "zoom"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Window Action"
         }
       },
       "required": [
@@ -855,18 +813,6 @@
           "minimum": 0,
           "title": "Turn",
           "type": "integer"
-        },
-        "voice_commit": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Voice Commit"
         }
       },
       "required": [
@@ -881,7 +827,7 @@
       "additionalProperties": false,
       "properties": {
         "key": {
-          "pattern": "^([a-z0-9]|left|right|up|down|tab|enter|escape|space|backspace|delete|home|end|pageup|pagedown|minus|plus|comma|period|slash|backslash)$",
+          "pattern": "^([a-z0-9]|left|right|up|down|tab|enter|escape|space|backspace|delete|home|end|minus|plus|comma|period|slash|backslash)$",
           "title": "Key",
           "type": "string"
         },
@@ -1229,53 +1175,11 @@
           "title": "Message",
           "type": "string"
         },
-        "playback": {
-          "anyOf": [
-            {
-              "enum": [
-                "hold",
-                "resume",
-                "discard"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Playback"
-        },
-        "progress_voice": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Progress Voice"
-        },
         "turn": {
           "maximum": 9223372036854775807,
           "minimum": 0,
           "title": "Turn",
           "type": "integer"
-        },
-        "voice_elapsed_ms": {
-          "anyOf": [
-            {
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Voice Elapsed Ms"
         }
       },
       "required": [
@@ -1642,49 +1546,6 @@
     },
     "Proposal": {
       "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "document_focus": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "document_focus"
-            ]
-          },
-          "then": {
-            "properties": {
-              "action": {
-                "properties": {
-                  "key": {
-                    "enum": [
-                      "pageup",
-                      "pagedown"
-                    ]
-                  },
-                  "op": {
-                    "enum": [
-                      "scroll",
-                      "key",
-                      "type",
-                      "select_text",
-                      "style_text"
-                    ]
-                  }
-                }
-              },
-              "routine": {
-                "const": true
-              }
-            },
-            "required": [
-              "routine"
-            ]
-          }
-        }
-      ],
       "if": {
         "properties": {
           "approval": {
@@ -1829,19 +1690,6 @@
           ],
           "default": null,
           "title": "Approval"
-        },
-        "document_focus": {
-          "anyOf": [
-            {
-              "pattern": "^[0-9a-f]{16}$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Document Focus"
         },
         "epoch": {
           "maximum": 9223372036854775807,
@@ -2105,18 +1953,6 @@
           "const": "reply",
           "title": "Event",
           "type": "string"
-        },
-        "read_window": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Read Window"
         },
         "spoken": {
           "title": "Spoken",
@@ -2760,9 +2596,6 @@
             "visible_ms",
             "stop_ms",
             "playback_ms",
-            "first_audible_ms",
-            "first_applied_ms",
-            "link_arrived_ms",
             "review_ms",
             "approved_ms",
             "review_open_ms",
@@ -2916,19 +2749,6 @@
           "minLength": 1,
           "title": "Name",
           "type": "string"
-        },
-        "reference": {
-          "anyOf": [
-            {
-              "pattern": "^[0-9a-f]{16}$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Reference"
         }
       },
       "required": [
