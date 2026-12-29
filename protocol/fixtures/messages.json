@@ -30,6 +30,9 @@
     {"event":"receipt","epoch":1,"id":"r4","result":"Input refused","info":"","reason":"interrupted","delivery":"unknown"},
     {"event":"receipt","epoch":1,"id":"r5","result":"Input refused","info":"","reason":"interrupted","delivery":"started","completed_fields":1},
     {"event":"timing","epoch":1,"turn":2,"name":"review_clarify_ms","ms":11.25},
+    {"event":"timing","epoch":1,"turn":2,"name":"first_audible_ms","ms":150.5},
+    {"event":"timing","epoch":1,"turn":2,"name":"first_applied_ms","ms":215.25},
+    {"event":"timing","epoch":1,"turn":2,"name":"link_arrived_ms","ms":410.75},
     {"event":"timing","epoch":1,"turn":2,"name":"visible_ms","ms":25.5}
   ],
   "invalid_client": [
@@ -58,6 +61,8 @@
     {"event":"receipt","epoch":1,"id":"r","result":"Input refused","reason":"stale","delivery":"none"},
     {"event":"receipt","epoch":1,"id":"r","result":"Input refused","reason":"foreground","delivery":"retry"},
     {"event":"receipt","epoch":1,"id":"r","result":"Input refused","reason":"interrupted","delivery":"started","completed_fields":4},
+    {"event":"timing","epoch":1,"turn":2,"name":"first_applied_ms","ms":-1},
+    {"event":"timing","epoch":1,"turn":2,"name":"first_unknown_ms","ms":12},
     {"event":"timing","epoch":1,"name":"visible_ms","ms":"25.5"}
   ],
   "service": [
@@ -95,6 +100,8 @@
     {"event":"action","epoch":1,"turn":1,"id":"label","window":"A","seq":1,"routine":true,"action":{"op":"canvas_text","x":0.33,"y":0.6,"text":"Cosmos","color":"green"}},
     {"event":"action","epoch":1,"turn":1,"id":"a3","window":"A","seq":1,"action":{"op":"scroll","x":0.5,"y":0.5,"lines":-2}},
     {"event":"action","epoch":1,"turn":1,"id":"doc","window":"A","seq":1,"routine":true,"document_focus":"0123456789abcdef","action":{"op":"scroll","x":0.5,"y":0.5,"lines":-4}},
+    {"event":"action","epoch":1,"turn":1,"id":"up","window":"A","seq":1,"routine":true,"document_focus":"0123456789abcdef","action":{"op":"key","key":"pageup","modifiers":[]}},
+    {"event":"action","epoch":1,"turn":1,"id":"down","window":"A","seq":1,"routine":true,"action":{"op":"key","key":"pagedown","modifiers":[]}},
     {"event":"action","epoch":1,"turn":1,"id":"a4","window":"A","seq":1,"routine":true,"action":{"op":"key","key":"tab","modifiers":[],"origin":"0123456789abcdef"}},
     {"event":"action","epoch":1,"turn":1,"id":"a5","window":"A","seq":1,"action":{"op":"type","text":"Test"}},
     {"event":"action","epoch":1,"turn":1,"id":"a6","window":"A","seq":1,"action":{"op":"fill","fields":[{"id":"123456789abcdef0","text":"Test"}]}},

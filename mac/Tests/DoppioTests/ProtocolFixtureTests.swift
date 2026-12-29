@@ -101,6 +101,9 @@ final class ProtocolFixtureTests: XCTestCase {
       InputReceipt.refused("r4", .interrupted, .unknown).message(epoch: 1),
       InputReceipt.refused("r5", .interrupted, .started, completedFields: 1).message(epoch: 1),
       ClientMessage.timing(epoch: 1, turn: 2, name: "review_clarify_ms", ms: 11.25),
+      ClientMessage.timing(epoch: 1, turn: 2, name: "first_audible_ms", ms: 150.5),
+      ClientMessage.timing(epoch: 1, turn: 2, name: "first_applied_ms", ms: 215.25),
+      ClientMessage.timing(epoch: 1, turn: 2, name: "link_arrived_ms", ms: 410.75),
       ClientMessage.timing(epoch: 1, turn: 2, name: "visible_ms", ms: 25.5),
     ]
   }

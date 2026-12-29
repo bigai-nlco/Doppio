@@ -80,6 +80,21 @@ class ProtocolContract(unittest.TestCase):
         self.assertEqual(SPEC.read_text(encoding="utf-8"), render(), "Run make protocol-schema")
         Draft202012Validator.check_schema(DOC)
 
+    def test_v3_keeps_page_keys_and_new_timing_names_out_of_v2(self):
+        v2 = json.loads((ROOT / "doppio-protocol.v2.json").read_text(encoding="utf-8"))
+        v3 = json.loads((ROOT / "doppio-protocol.v3.json").read_text(encoding="utf-8"))
+        self.assertCountEqual(incompatible(v2, v3), ["Key.key", "Timing.name"])
+        for model, field, additions in (
+            ("Key", "key", ("pageup", "pagedown")),
+            ("Timing", "name", ("first_audible_ms", "first_applied_ms", "link_arrived_ms")),
+        ):
+            old = Draft202012Validator(v2["$defs"][model]["properties"][field])
+            current = Draft202012Validator(v3["$defs"][model]["properties"][field])
+            for value in additions:
+                with self.subTest(value=value):
+                    self.assertFalse(old.is_valid(value))
+                    current.validate(value)
+
     def test_version_guard_distinguishes_optional_additions_from_breaking_edits(self):
         revised = deepcopy(DOC)
         fields = revised["$defs"]["Observation"]["properties"]
