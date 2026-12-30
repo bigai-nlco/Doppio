@@ -69,6 +69,8 @@ schema starts the history.
 Run `make test-protocol` locally on macOS to exercise the Swift exchange. The
 [release checks](../docs/acceptance.md) also cover native tests and packaging.
 
+The optional positive `submission` on `say`, `status` and `invalidate` pairs a typed hold or replacement with its client request. Ship the two peers together. See the [interaction contract](../docs/protocol.md).
+
 An optional new property can stay in the current version. Removing or renaming a
 field or event, changing required keys, field constraints, defaults, types or the
 client record limit requires advancing `VERSION` by one and retaining the previous

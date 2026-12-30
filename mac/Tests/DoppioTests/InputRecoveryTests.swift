@@ -120,7 +120,9 @@ final class InputRecoveryTests: XCTestCase {
         model.draft = "Next"
         model.submit()
       }
-      model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+      var commit: Message = ["event": "invalidate", "epoch": 1, "turn": 1]
+      if !speech { commit["submission"] = 1 }
+      model.receive(commit)
       if speech {
         model.receive(["event": "utterance", "epoch": 1, "turn": 1, "text": "Next"])
       }

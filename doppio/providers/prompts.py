@@ -333,6 +333,12 @@ step is available. Use done alone only for an answer requiring no input.
 Keep memory brief and limited to the remaining goal. Never include private data or controls.""",
         UI,
     ]
+    if state.get("resuming"):
+        parts.append(
+            "This is a fresh plan after manual handback. Inspect what is already complete, "
+            "including work done by the user. Propose only a distinct unfinished step. "
+            "Never replay a prior effect. Use fail for uncertain progress or document identity."
+        )
     if "captions" in state["available_ops"]:
         parts.append(
             "Use captions(enabled,silent) alone to change your own subtitles with a reply in say."

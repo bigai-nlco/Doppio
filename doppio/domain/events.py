@@ -157,6 +157,7 @@ class Audio(Message):
 
 
 class Submit(Message):
+    submission: Epoch | None = None
     event: Literal["say"]
     text: str = Field(max_length=65536)
 

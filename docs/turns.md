@@ -42,7 +42,7 @@ For a short opening (up to 1.4 seconds including pre-roll), `opening_pause_ms` d
 
 ## Selective interruption
 
-New configurations default to `runtime.speech_interruption: selective`. An existing explicit setting stays in effect. Use `immediate` to cancel work and playback at every onset.
+New configurations default to `runtime.speech_interruption: selective`. An existing explicit setting stays in effect. Use `immediate` to cancel work and playback at every onset or typed submission. In selective mode an eligible typed submission uses the same interruption decision as committed speech, without provisional prediction or a background-conversation choice. This can add one text decision and an optional reasoning review while busy. Idle submissions take the normal route.
 
 For an eligible active turn, speech onset blocks new desktop proposals, assistant window changes and outgoing audio. The Mac pauses the player so the buffered tail can resume on the same turn. Stop, takeover, an accepted redirect or a stale observation discards that tail. Planning, text replies and annotations may continue while output is held.
 
@@ -52,7 +52,7 @@ During a hold, `runtime.interruption_prefetch` (default `true`) starts the inter
 
 Set `runtime.interruption_prefetch` to `false` to wait for final text and resolve ordinary intent only on handoff. The reasoner reviews uncertain votes on demand. Discarded provider calls can still incur charges.
 
-The interruption classifier uses a separate text-only request. The decision service receives the utterance, up to 500 characters of task memory and two flags describing work and speech activity. The usual confidence threshold and reasoning fallback apply. This adds a decision request and can add latency and provider cost. The classifier receives no screenshot or raw audio. Ordinary intent prediction can also include window and control context. Partial and discarded predictions may reach the configured model services.
+The interruption classifier uses a separate text-only request. The decision service receives the input, source, up to 500 characters of task memory and two flags describing work and speech activity. Native desktop decisions also include the bounded session memory described in [the backend guide](backend.md#native-streaming-control). The usual confidence threshold and reasoning fallback apply. This adds a decision request and can add latency and provider cost. The classifier receives no screenshot or raw audio. Ordinary intent prediction can also include window and control context. Partial and discarded predictions may reach the configured model services.
 
 | Decision | Result |
 |---|---|
@@ -83,3 +83,5 @@ On a paired headset, Doppio waits for at least three stable input callbacks acro
 macOS can invalidate a graph during startup. A single recovery is permitted on the same devices. After launch, recovery is limited to the first two seconds before any input or queued playback. A later failure pauses the companion. A callback from a previous graph cannot enqueue samples or change the new avatar. Closing the control pipe gives the service a chance to shut down its detector worker.
 
 The [device guide](hardware.md) separates local microphone and playback measurements from an opt-in human interruption check. The API checks above never open the microphone.
+
+A temporary pause of an active, bound desktop task can be distinguished from stopping the session or cancelling the task. The service stops its current job and narration and retains the goal in this session. Returning control requires an explicit request and [fresh progress checks](backend.md#pausing-a-desktop-task-and-returning-control). A pending native confirmation stays on its own path.

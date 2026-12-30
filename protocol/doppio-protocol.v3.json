@@ -836,6 +836,20 @@
           "title": "Event",
           "type": "string"
         },
+        "submission": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Submission"
+        },
         "takeover": {
           "anyOf": [
             {
@@ -1257,6 +1271,20 @@
           ],
           "default": null,
           "title": "Progress Voice"
+        },
+        "submission": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Submission"
         },
         "turn": {
           "maximum": 9223372036854775807,
@@ -2700,6 +2728,20 @@
           "const": "say",
           "title": "Event",
           "type": "string"
+        },
+        "submission": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Submission"
         },
         "text": {
           "maxLength": 65536,

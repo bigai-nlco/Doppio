@@ -42,6 +42,7 @@ from .context import Work
 from .continuations import choices as continuation_choices
 from .direct_edits import remember_insertion, revision_for
 from .feedback import respond, status
+from .handback import review_remaining
 from .navigation import landing_frame, page_navigation
 from .operations import Progress, snapshot, verify
 from .windows import WindowRoute
@@ -75,6 +76,13 @@ def operations(work: Work, source: str, frame: Frame) -> set[str]:
     roles = {item["role"] for item in work.desktop.controls}
     if "AXEmptyField" in roles:
         allowed.add("fill")
+    if (task := work.state.tasks.active) and task.original_turn:
+        if not task.editor:
+            return allowed & {"fill", "fail"}
+        allowed &= {"type", "select_text", "scroll", "key", "fail"}
+        if "select_text" in allowed:
+            allowed.add("style_text")
+        return allowed
     if "AXInsertField" in roles:
         allowed.add("insert")
     prior = work.state.tasks.referenced
@@ -112,6 +120,8 @@ class Batch:
         state["applications"] = sorted(work.settings.applications.difference(PARENT_SERVICE))
         memory = work.state.decision_memory(frame, self.windows, planner=True)
         state["session_memory"] = memory
+        if work.state.tasks.active and work.state.tasks.active.original_turn:
+            state["resuming"] = True
         # Do not reintroduce the unfiltered legacy history or old control IDs.
         for key in (
             "recent_operations",
@@ -123,6 +133,8 @@ class Batch:
             state.pop(key, None)
         if "revise" in permitted:
             state["revisable"] = revision_for(work, frame)
+        if state.get("resuming") and not work.state.tasks.active.editor:
+            state["controls"] = work.desktop.controls
         if not image:
             state.pop("controls", None)
         # Freeze the view and history once. Later receipts belong to the consumer.
@@ -349,6 +361,9 @@ async def dispatch(
     continue_from: str | None = None,
 ):
     live = current(work, frame)
+    if (task := work.state.tasks.active) and task.original_turn:
+        await review_remaining(work, task, frame, action)
+        live = current(work, frame)
     verify(action, operations(work, source, live), work, frame)
     if isinstance(action, Open) and action.target in PARENT_SERVICE:
         raise InvalidPlan("A nested view is not a launch target.")
@@ -371,6 +386,7 @@ async def dispatch(
             and action.key in {"pageup", "pagedown"}
         )
     )
+    attempt = work.desktop.dispatch_attempt if task and task.original_turn else None
     try:
         info = await work.desktop.dispatch(
             data,
@@ -383,6 +399,15 @@ async def dispatch(
         work.state.history.append({"action": data, "turn": work.ui.turn, "unconfirmed_operation": True})
         work.state.tasks.record(data, "uncertain")
         raise UnverifiedReaction("Insertion not confirmed.") from None
+    except ViewNotPosted:
+        raise
+    except (Rejected, TimeoutError) as error:
+        if attempt is not None and work.desktop.dispatch_attempt != attempt:
+            # Batch cleanup can yield to takeover before the outer handler sees this failure.
+            work.ui.check_current()
+            work.state.tasks.record(data, "uncertain")
+            raise UnverifiedReaction("Resumed input could not be confirmed.") from error
+        raise
     work.ui.check_current()
     record(work, frame, action, info)
     work.desktop.metric("stream_action", 1)
@@ -490,6 +515,10 @@ def exact_result(work: Work, action: Action, frame: Frame) -> bool:
 
 def finish(work: Work, text: str, plan: ActionSequence):
     item = plan.actions[-1]
+    if (task := work.state.tasks.active) and task.original_turn:
+        # Only the progress reviewer can declare completion. A new clarification
+        # would move the next answer outside the verified handback scope.
+        raise MissingTarget("No verified remaining operation.")
     if isinstance(item, Finish):
         if item.op == "ask":
             work.state.ask(text, plan.say, work.state.clarification)
@@ -535,6 +564,8 @@ async def run_computer(
     original = desktop.frame
     if not original:
         raise MissingTarget("No approved surface.")
+    if (task := work.state.tasks.active) and not task.original_turn:
+        task.bind(original)
     if route and intent == "command" and not work.state.clarification:
         if route.page_intent:
             await page_navigation(work, text, route.frame, route.page_intent)

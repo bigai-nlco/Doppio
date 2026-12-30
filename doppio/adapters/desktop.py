@@ -170,7 +170,7 @@ class NativeDesktop:
         self.pending: dict[str, asyncio.Future[tuple[Receipt, int]]] = {}
         self._timing: DispatchTiming | None = None
         self._previous_post_ns: int | None = None
-        self._attempt = 0
+        self.dispatch_attempt = 0
         self._settling = False
         self._surface_seq = -1
         self._last_change: tuple[int, int | None] = (-1, None)
@@ -589,14 +589,19 @@ class NativeDesktop:
             current()
             return False
 
-    async def next_frame(self, after: int, window: str | None = None) -> Frame:
+    async def next_frame(
+        self, after: int, window: str | None = None, *, require_scan: bool = False
+    ) -> Frame:
         async with asyncio.timeout(4):
-            while not self.frame or self.frame.seq <= after:
+            while True:
+                if self.frame and self.frame.seq > after:
+                    if window and self.frame.window != window:
+                        raise Rejected("Window changed. Control released.")
+                    # Heartbeats retain the previous bindings, even after a takeover.
+                    if not require_scan or self._labels_seq > after:
+                        return self.frame
                 self.changed.clear()
                 await self.changed.wait()
-            if window and self.frame.window != window:
-                raise Rejected("Window changed. Control released.")
-            return self.frame
 
     def edit_evidence(self, before: Frame, pending: UnconfirmedInsertion) -> Frame | None:
         """A live post-receipt observation and changed pixels since the named edit."""
@@ -934,10 +939,10 @@ class NativeDesktop:
             # Keep the original 12s deadline even if a later frame is a byte-for-byte match.
             # A repainted insertion uses the original Mac snapshot for its local caret proof.
             frame = current
-        self._attempt += 1
+        self.dispatch_attempt += 1
         if action["op"] in {"fill", "insert"} and self._changed_at:
             self.metric("field_view_age_ms", (sent - self._changed_at) * 1000)
-        self.metric("dispatch_attempt", self._attempt)
+        self.metric("dispatch_attempt", self.dispatch_attempt)
         token = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
         self.pending[token] = future

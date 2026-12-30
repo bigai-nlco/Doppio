@@ -1,4 +1,11 @@
 {
+  "typed_hold": {
+    "submission":7,
+    "events":[
+      {"event":"status","epoch":1,"turn":1,"message":"Thinking…","playback":"hold","submission":7},
+      {"event":"status","epoch":1,"turn":1,"message":"Thinking…","playback":"resume"}
+    ]
+  },
   "coverage": [
     {"event":"controls","epoch":1,"window":"A","seq":1,"items":[{"id":"0123456789abcdef","role":"AXButton","label":"Next"}]},
     {"event":"controls","epoch":1,"window":"A","seq":1,"items":[],"incomplete":true},
