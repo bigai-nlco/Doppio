@@ -15,6 +15,7 @@ from ...domain.actions import (
     Key,
     Open,
     Overlay,
+    Plan,
     Press,
     Revise,
     Scroll,
@@ -214,7 +215,11 @@ def direct_action(work: Work, direct: DirectChoices | None, intent: str) -> Acti
         return None
     action = direct.action
     if isinstance(action, Open):
+        if intent == "launch" and work.desktop.frame.surface_seq > direct.frame.seq:
+            raise MissingTarget("The launch window changed.")
         return action if intent == "launch" else None
+    if intent == "command" and isinstance(action, Press) and not direct.button_current(work.desktop):
+        raise MissingTarget("The requested button's window changed.")
     if intent != "command" or work.desktop.modal_active:
         return None
     if isinstance(action, Press):
@@ -653,6 +658,19 @@ async def run_computer(
                         await asyncio.sleep(action.ms / 1000)
                     current(work, frame)
                     break
+                if isinstance(action, Search):
+                    # A streamed navigation can disclose text outside the shared window.
+                    # Review only the exact query, without sending another screenshot.
+                    live = current(work, frame)
+                    allowed = operations(work, source, live)
+                    verify(action, allowed, work, frame)
+                    proposal = Plan(alternatives=[action])
+                    state = snapshot(work, text, source, live, allowed)
+                    reviewed = await work.models.select(proposal, state)
+                    if reviewed is not action or proposal._routine is not action:
+                        raise MissingTarget("The search could not be verified.")
+                    if batch and batch.producer.done() and batch.producer.exception():
+                        await batch.producer
                 await dispatch(work, source, frame, action, progress, continue_from=continue_from)
                 if continue_from:
                     desktop.metric("stream_field_continued", 1)

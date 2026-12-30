@@ -1263,6 +1263,30 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.assertEqual(self.desktop.dispatch.await_count, 1)
 
+    async def test_direct_button_cannot_survive_reentry_or_new_overlay(self):
+        for mode in ("reentry", "overlay", "incomplete"):
+            self.work.state.clarification = None
+            self.desktop.frame = replace(
+                self.frame,
+                seq=3,
+                surface_seq=2 if mode == "reentry" else 1,
+                incomplete_seq=2 if mode == "incomplete" else self.frame.incomplete_seq,
+            )
+            self.desktop.modal_active = mode == "overlay"
+            direct = self.direct("single", button_goal="gesture")
+            for computer in (None, AsyncMock()):
+                self.desktop.metric.reset_mock()
+                self.work.ui.reply.reset_mock()
+                with self.subTest(mode=mode, stream=bool(computer)):
+                    work = replace(self.work, computer=computer)
+                    await execute(work, self.request, "typed", "command", direct=direct)
+                    self.desktop.metric.assert_any_call("goal_blocked", 1)
+                    self.work.ui.reply.assert_called_once()
+                    self.models.reason.assert_not_awaited()
+                    self.desktop.dispatch.assert_not_awaited()
+                    if computer:
+                        computer.sequence.assert_not_awaited()
+
     async def test_explicit_gesture_overrides_more_and_does_not_act_on_dialog(self):
         self.goal = "gesture"
         self.models.reason.return_value = Plan(

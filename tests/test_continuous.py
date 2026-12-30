@@ -195,6 +195,32 @@ class ContinuousPolicy(unittest.IsolatedAsyncioTestCase):
             await select(policy, proposal, state, "frame")
         self.assertIsNone(proposal._routine)
 
+    async def test_search_needs_web_intent_even_outside_continuous_mode(self):
+        policy = AsyncMock()
+        context = dict(source="typed", current_request="Reset this workspace", continuous=False)
+        for vote in (None, "no", "yes"):
+            proposal = plan("search", query="example")
+            policy.ask.return_value = dict(matches="yes", safe="allow", web_task=vote)
+            if vote == "yes":
+                self.assertIs(await select(policy, proposal, context), proposal.alternatives[0])
+            else:
+                with self.assertRaises(MissingTarget):
+                    await select(policy, proposal, context)
+            self.assertIn("web_task", policy.ask.await_args.args[1])
+            self.assertNotIn("inspect_results", policy.ask.await_args.args[1])
+            self.assertIsNone(proposal._routine)
+
+    async def test_generic_pick_cannot_authorize_a_search_among_alternatives(self):
+        policy = AsyncMock()
+        context = dict(source="speech", current_request="Reset the board", continuous=True)
+        proposal = Plan(alternatives=[Key(op="key", key="tab"), Search(op="search", query="board")])
+        policy.ask.return_value = dict(pick="a1", check_a1="allow")
+        with self.assertRaises(MissingTarget):
+            await select(policy, proposal, context, "view")
+        self.assertIsNone(proposal._routine)
+        policy.ask.return_value = dict(pick="a0", check_a0="allow", scope_a0="routine")
+        self.assertIs(await select(policy, proposal, context, "view"), proposal.alternatives[0])
+
     async def test_optional_result_inspection_cannot_override_a_denied_query(self):
         policy = AsyncMock()
         context = {"continuous": True, "source": "speech", "current_request": "open the site"}

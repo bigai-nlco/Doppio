@@ -329,6 +329,19 @@ class DirectChoices:
         desktop.metric("table_refreshed", 1)
         return fresh
 
+    def button_current(self, desktop: Desktop) -> bool:
+        """A matching name cannot restore a retired button nomination."""
+        frame = desktop.frame
+        return bool(
+            self.button
+            and self.frame.same_surface(frame)
+            and frame.surface_seq <= self.frame.seq
+            and not frame.controls_incomplete
+            and frame.incomplete_seq == self.frame.incomplete_seq
+            and time.monotonic() - self.frame.received < 12
+            and (desktop.modal_active is not True or self.button.get("modal"))
+        )
+
     def current(self, desktop: Desktop) -> bool:
         if self.inspect_buttons:
             return bool(

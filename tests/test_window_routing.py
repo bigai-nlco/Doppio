@@ -157,6 +157,23 @@ class WindowAdapter(unittest.IsolatedAsyncioTestCase):
                 await self.desktop.dispatch(data, self.desktop.frame, routine=True)
         self.assertFalse(self.emitted)
 
+    async def test_explicit_window_choice_overrides_conflicting_navigation_hint(self):
+        windows = WINDOWS + (WindowEntry(key=C, name="TextEdit", front=False),)
+        self.desktop.observe(frame(2, windows=windows))
+        work = Mock(desktop=self.desktop, state=Conversation())
+        for hint in ("navigate", "launch", "read", "guide"):
+            route = WindowRoute.snapshot(self.desktop.frame, windows, None)
+            route.choice, route.distinction, route.visibility = "w0", "front", "inspect"
+            expected = hint if hint in {"read", "guide"} else "command"
+            self.assertEqual(await route.bind(work, hint), expected)
+            self.assertEqual(work.state.task_window, A)
+            route.distinction = "unclear"
+            with self.assertRaises(MissingTarget):
+                await route.bind(work, hint)
+            route.choice = "none"
+            self.assertEqual(await route.bind(work, hint), hint)
+        self.assertFalse(self.emitted)
+
     async def test_returning_to_foreground_cannot_restore_a_stale_window_choice(self):
         route = WindowRoute.snapshot(self.desktop.frame, WINDOWS, None)
         route.choice, route.distinction, route.visibility = "w0", "front", "inspect"

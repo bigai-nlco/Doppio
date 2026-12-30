@@ -912,7 +912,9 @@ class NativeDesktop:
                 self.ensure_current()
                 if invalidated.is_set() or not self.permitted() or not current.same_view(self.frame):
                     raise Rejected("Input target changed. No input was dispatched.")
-        if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
+        # Launch and search can tolerate a repaint, but only the accepted
+        # dispatch can move the task away from its original surface.
+        if (bind_view or action["op"] in {"type", "open", "search"}) and self._surface_seq > frame.seq:
             raise Rejected("Input target changed. No input was dispatched.")
         if action["op"] in {"press", "fill", "insert"} and (
             frame.controls_incomplete

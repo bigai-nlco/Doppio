@@ -469,7 +469,7 @@ async def select(
                 {"allow": "Safe navigation", "deny": "Unsafe or unrequested"},
             ),
         }
-        if continuous and isinstance(candidate, Search):
+        if isinstance(candidate, Search):
             questions["web_task"] = question(
                 "Using the latest instruction and any question it answers, does the task require "
                 "public web lookup or finding a destination online? A named app, document or "
@@ -477,6 +477,7 @@ async def select(
                 "request a web search. Ignore the proposed query when judging intent.",
                 {"yes": "Web lookup requested", "no": "In-place task or uncertain destination"},
             )
+        if continuous and isinstance(candidate, Search):
             # Explicitly distinguish a search-only request from a request
             # to follow a link, regardless of what the planner proposed.
             questions["inspect_results"] = question(
@@ -861,6 +862,10 @@ async def select(
     if result["check_" + choice] != "allow":
         raise PolicyDenied("Decision model declined. Check the target or clarify.")
     chosen = plan.alternatives[int(choice[1:])]
+    if isinstance(chosen, Search):
+        # A generic pick and safety check never establish web intent. Only
+        # the single-query route above can review a search for dispatch.
+        raise MissingTarget("Please specify the intended website or window.")
     if (
         chosen.op == "key"
         and chosen.key == "delete"

@@ -451,9 +451,10 @@ async def _execute(
                 await work.desktop.visible_controls(budget=0.4)
                 work.ui.check_current()
             frame = work.desktop.frame
+            if not direct.button_current(work.desktop):
+                raise MissingTarget("The requested button's window changed.")
             if (
-                direct.frame.same_surface(frame)
-                and (direct.frame.same_view(frame) or frame.app == "com.google.Chrome")
+                (direct.frame.same_view(frame) or frame.app == "com.google.Chrome")
                 and frame.foreground
                 and direct.button in work.desktop.controls
                 and sum(

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import unittest
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
 from pydantic import ValidationError
@@ -162,6 +163,52 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         await self.release.wait()
         publish(plan.actions[1])
         return plan
+
+    def prepare_search(self):
+        self.session.settings = replace(
+            self.session.settings, applications=frozenset({"chrome", "textedit"})
+        )
+        self.models.select.side_effect = DesktopModels.select.__get__(self.models)
+        self.sequence(dict(op="search", query="astronomy"))
+        self.routing.update(web_task="yes", matches="yes", safe="allow", inspect_results="stop")
+
+    async def test_streamed_search_requires_intent_relevance_and_safe_disclosure(self):
+        for refusal in (dict(web_task="no"), dict(matches="no"), dict(safe="deny")):
+            with self.subTest(refusal=refusal):
+                self.prepare_search()
+                self.routing.update(refusal)
+                self.models.select.reset_mock()
+                self.send("say", text="Update the current document")
+                await self.until(lambda: "work" not in self.session.jobs)
+                self.models.select.assert_awaited_once()
+                self.assertFalse(self.actions())
+                self.metric.assert_any_call("goal_blocked", 1)
+
+    async def test_streamed_search_vote_expires_on_window_round_trip(self):
+        self.prepare_search()
+
+        async def change_window(state, questions, image="", fmt="jpg"):
+            if "web_task" in questions:
+                self.form(2)
+                self.frame(3)
+            return await self.vote(state, questions, image, fmt)
+
+        self.models._decision.ask.side_effect = change_window
+        self.send("say", text="Search the web for astronomy")
+        await self.until(lambda: "work" not in self.session.jobs)
+        self.models.select.assert_awaited_once()
+        self.assertFalse(self.actions())
+        self.metric.assert_any_call("goal_blocked", 1)
+
+    async def test_public_search_reviews_the_exact_streamed_query_without_pixels(self):
+        self.prepare_search()
+        self.send("say", text="Search the web for astronomy")
+        await self.until(lambda: len(self.actions()) == 1)
+        state, questions, image = self.calls[-1]
+        self.assertEqual(image, "")
+        self.assertEqual(state["google_search_terms"], self.actions()[0]["action"]["query"])
+        self.assertTrue({"matches", "safe", "web_task"} <= questions.keys())
+        self.session.shutdown()
 
     async def test_first_effect_before_eof_and_receipts_before_next_or_completion(self):
         self.models._reasoning.sequence.side_effect = self.stream

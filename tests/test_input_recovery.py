@@ -112,6 +112,29 @@ class RepaintTests(unittest.IsolatedAsyncioTestCase):
                             await self.desktop.dispatch(action, original, routine=True)
                         self.assertFalse(self.emitted)
 
+    async def test_launch_and_search_lose_authority_on_window_reentry_during_speech(self):
+        actions = [dict(op="open", target="preview"), dict(op="search", query="astronomy")]
+        for action in actions:
+            for reentry in (False, True):
+                self.setUp()
+                self.desktop.observe(frame())
+                original = self.desktop.frame
+
+                async def change(reentry=reentry):
+                    if reentry:
+                        self.desktop.observe(frame(2, B, foreground=False))
+                    self.desktop.observe(frame(3))
+
+                self.desktop.before_input = change
+                with self.subTest(operation=action["op"], reentry=reentry):
+                    if reentry:
+                        with self.assertRaises(Rejected):
+                            await self.desktop.dispatch(action, original, routine=True)
+                        self.assertFalse(self.emitted)
+                    else:
+                        await self.desktop.dispatch(action, original, routine=True)
+                        self.assertEqual([event["action"] for event in self.emitted], [action])
+
     async def test_unchanged_named_target_survives_unrelated_animation(self):
         for op in ("press", "fill"):
             with self.subTest(op=op):
