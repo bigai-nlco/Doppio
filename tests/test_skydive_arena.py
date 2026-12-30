@@ -301,6 +301,42 @@ class PointerTests(unittest.IsolatedAsyncioTestCase):
             event="action", epoch=1, turn=1, seq=1, window="tab", id="one", routine=True, action=CLICK
         )
 
+    async def test_failed_turn_does_not_end_a_running_round(self):
+        self.page.locator.return_value.is_visible = AsyncMock(return_value=True)
+        for event in (
+            dict(event="error", epoch=1, turn=0, message="work · invalid plan"),
+            dict(event="idle", epoch=1, turn=0),
+            self.proposal,
+            dict(event="closed"),
+        ):
+            self.client.inbox.put_nowait(event)
+        with self.assertRaisesRegex(RuntimeError, "^closed"):
+            await self.tab.actions()
+        self.page.mouse.down.assert_awaited_once()
+        self.page.mouse.up.assert_awaited_once()
+        self.assertEqual(self.tab.used, {"one"})
+
+    async def test_turn_errors_still_stop_startup_and_ordinary_waits(self):
+        self.page.locator.return_value.is_visible = AsyncMock(return_value=False)
+        error = dict(event="error", epoch=1, turn=1, message="work · failed")
+        async with asyncio.timeout(1):
+            self.client.inbox.put_nowait(error)
+            with self.assertRaises(RuntimeError):
+                await self.tab.actions()
+            self.client.inbox.put_nowait(error)
+            with self.assertRaises(RuntimeError):
+                await self.client.wait("action")
+        self.page.mouse.down.assert_not_awaited()
+
+    async def test_terminal_events_still_stop_a_running_round(self):
+        self.page.locator.return_value.is_visible = AsyncMock(return_value=True)
+        async with asyncio.timeout(1):
+            for name in ("mic_error", "fatal", "pause", "closed"):
+                self.client.inbox.put_nowait(dict(event=name))
+                with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "^" + name):
+                    await self.tab.actions()
+        self.page.mouse.down.assert_not_awaited()
+
     async def test_left_click_then_fresh_frame_without_dom_and_no_replay(self):
         await self.tab.dispatch(self.proposal)
         self.page.mouse.move.assert_awaited_once_with(640, 205)

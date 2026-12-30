@@ -65,6 +65,8 @@ The policy receives no DOM labels, transcripts from the assets, expected answers
 
 After input stops, the runner reads the page's single-round JSON from a temporary download, deletes it and prints a filtered summary. It never computes a substitute score.
 
+After Start, a failed controller turn (such as an invalid plan) leaves the game running. The adapter waits for later actions or the official result without retrying the failed step. A failure before Start, a lost recognition stream, a paused session or a service exit still makes the attempt `incomplete`.
+
 | Status | Exit | Meaning |
 | --- | --- | --- |
 | `checked` | 0 | Offline integration check completed. No model score. |

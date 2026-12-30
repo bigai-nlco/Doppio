@@ -107,7 +107,10 @@ class Controller:
                 # when the caller begins a new epoch.
                 if "epoch" in event and event["epoch"] != self.epoch:
                     continue
-                if name in ("error", "mic_error", "pause", "fatal", "closed"):
+                # Only callers that explicitly request scoped errors can handle them.
+                if name in ("mic_error", "pause", "fatal", "closed") or (
+                    name == "error" and name not in names
+                ):
                     raise RuntimeError(name + " " + event.get("message", "").split("·")[-1][:140])
                 if name in names:
                     return event

@@ -108,6 +108,7 @@ class Tab:
 
     def __init__(self, page, client):
         self.page = page
+        self.stage_or_result = page.locator("#stage, #download")
         self.url = page.url
         self.client = client
         self.lock = asyncio.Lock()
@@ -233,7 +234,13 @@ class Tab:
 
     async def actions(self):
         while True:
-            event = await self.client.wait("action", "target_window", limit_s=240)
+            event = await self.client.wait("action", "target_window", "error", limit_s=240)
+            if event["event"] == "error":
+                # A failed turn leaves Arena's clock running. Check the page directly
+                # in case Start took effect before play() observed the transition.
+                if not await self.stage_or_result.is_visible():
+                    raise RuntimeError("Controller error before Arena started")
+                continue
             async with self.lock:
                 await self.dispatch(event)
 
@@ -263,7 +270,7 @@ async def play(page, prompt, client):
             group.create_task(tab.actions()),
         ]
         try:
-            await page.locator("#stage, #download").wait_for(timeout=45_000)
+            await tab.stage_or_result.wait_for(timeout=45_000)
             workers.append(group.create_task(audio.stream(client, source)))
             await page.locator("#download").wait_for(timeout=180_000)
         finally:
