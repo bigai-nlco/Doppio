@@ -2,7 +2,29 @@
 
 A voice request can spend time in speech detection, transcription, model calls, native validation and the target application. Pick an observable start and finish before comparing runs. Use a monotonic clock within each process. Never subtract a Python timestamp from a Mac timestamp.
 
+For an action request, time the first successful native receipt and every subsequent input. Report the fraction of tasks with a verified result, a first action within two seconds and no subsequent action gap over two seconds. Measure gaps from the paired native post times (`input_gap_ms`) or independent application observations. Flag unmeasured intervals. A proposal, an audio block or a permission grant cannot satisfy an action deadline. For a spoken question, measure the actual answer separately.
+
 For SGLang-Omni, `asr_ready_ms` measures socket setup through the server acknowledgement. `asr_first_partial_ms` runs from the server's speech-start event to the first nonempty hypothesis. `asr_finalize_ms` runs from the speech-stop event to the final transcript. This last metric excludes the server's end pause. To measure perceived delay, replay identical 16 kHz clips at their native rate, timestamp the final input sample and the client's committed utterance, and count split, empty and missing results. Separate time to first PCM from audible device playback.
+
+For streaming runs, distinguish `stream_first_action_ms` (first typed action from the provider), `first_output_ms` (first service output), and `first_applied_ms` (native input). Count `stream_speculated`, `stream_adopted` and `stream_abandoned` separately. Count abandoned requests in the model budget. Use `stream_reobserve` to locate stale batches and verify application state independently of `stream_completed`.
+
+## Comparing desktop controller revisions
+
+Run the same [latency harness](../benchmark/desktop_latency.py) against both revisions from the candidate checkout. Use a fresh ignored directory for the older Python package. Install the locked environment first and use compatible dependency versions. The default suite replays nine controller scenarios. Add `--observations` to both commands for timing, conditional waits and local JPEG preparation. Repeat `--scenario` to select individual cases.
+
+```sh
+base=$(mktemp -d)
+git archive origin/main doppio | tar -x -C "$base"
+mkdir -p results
+PYTHONPATH="$base:." .venv/bin/python -P benchmark/desktop_latency.py --runs 100 > results/base.json
+.venv/bin/python -m benchmark.desktop_latency --runs 100 --baseline results/base.json > results/candidate.json
+```
+
+Compare the same delays and attempt counts. Each case reports wall time and totals for decision, planning, constrained resolution, clarification and image calls. In the controller matrix the default simulated inference delays are 40 ms and 150 ms. The script exits with a failure on an unexpected result, any added request in a category or a median increase above `--tolerance-ms` (5 ms by default). It checks p95 from 100 attempts. This tolerance accounts for timer jitter in local replays. It is not a production latency guarantee. Use paired runs on an idle host before interpreting small differences. Include safe refusals in their own category.
+
+The [observation fixtures](../benchmark/observation_replay.py) compare a 150 ms fixed delay to a simulated event 30 ms into a wait, an absent condition, an explicit delay and a timestamped input. The progress case allows 400 ms, changes the view at 30 and 110 ms and sends a heartbeat at 270 ms. Inspecting the intermediate state fails the case. These cases use two scripted planner answers without provider delays. The image cases measure through the first expected proposal with a delayed intent and real local normalization on generated JPEGs. The HTTP transport is replaced. `warm` counts actual reuse. These checks contact no services and cannot measure model accuracy or provider latency.
+
+For instrumented desktop sessions compare `review_image_started` and `review_image_reused`, `condition_wait_ms`, `condition_observed`, `condition_timeout` and `capture_after_input_ms` with submitted requests. Count all `reasoning_submitted` calls including failures. `reasoning_escalation` is a subset of reasoning work, so report it separately.
 
 ## Paired controller replay
 
@@ -20,7 +42,7 @@ Count failed turns and questions before comparing elapsed time. For a refused pr
 
 Run `.venv/bin/python -m benchmark.decision_replay --runs 10 --decision-ms 424 --reason-ms 2453` for a synthetic timing comparison. Use the same fixture, delay values and pace on both source revisions. The harness exercises the session, choice gateway, desktop adapter and receipt handling. It supplies fixed decisions, generated frames and synthetic receipts. No provider calls, microphone, screen capture or OS input are involved. Count failures, first receipt and elapsed time separately. A successful replay establishes control flow only. The fixed delays exclude real changes in request size, model quality and app response time.
 
-Run `.venv/bin/python -m benchmark.decision_replay --dialogs` for direct and planned dialog regressions. A disposable document routes each ID to a specific handler. Check the ordered actions and comparisons, the number of changes and any unrelated activations. The matrix varies modal status, rebuilt controls and scan order. Resized or re-encoded results and validation errors should stop with a question. Consecutive wizard pages with the same label should finish with one change. When a same-label modal repaints during nomination, check for a fresh stage comparison on the new pixels. Validation feedback must end with a question and no second activation. These are scripted controller tests. Verify actual button delivery and final state separately in a browser and a native app.
+Run `.venv/bin/python -m benchmark.decision_replay --dialogs` for direct and planned dialog regressions. A disposable document routes each ID to a specific handler. Check the ordered actions and comparisons, the number of changes and any unrelated activations. The matrix varies modal status, rebuilt controls and scan order. Resized or re-encoded results and validation errors should stop with a status reply. Consecutive wizard pages with the same label should finish with one change. When a same-label modal repaints during nomination, check for a fresh stage comparison on the new pixels. Validation feedback must end with a status reply and no second activation. These are scripted controller tests. Verify actual button delivery and final state separately in a browser and a native app.
 
 - `goal_pair_unavailable` records an unusable comparison. `goal_step_compare` counts additional read-only checks of adjacent steps with matching button labels. Count these separately from `goal_compare`, which compares the original view with the result.
 - `indexed_buttons`, `dialog_review_combined` and `tool_goal_combined` identify the shared decisions. `dialog_ready` counts early modal observations.
@@ -83,3 +105,11 @@ Track `gesture_done` separately from `goal_act`, `goal_wait`, `goal_done`, `goal
 If recognition is slow, compare detected silence, local turn scoring and ASR completion. If a choice is slow, separate Jev from a new Terra request. Check model effort, network latency and observation freshness before changing policy. For delayed desktop input, examine confirmation time, frame changes and native focus checks. For speech, separate first audio from final playback. Batch TTS must finish one phrase before the player can start.
 
 The target is low interaction latency while retaining cancellation and ownership checks. Report results for the exact release and task set. No reference system’s performance or benchmark score is implied.
+
+## Consecutive input checks
+
+Use `DOPPIO_AX_FORM=1 make live-ax-host` on an unlocked Mac with permission for the signed test host to control its disposable child. It focuses a verified empty native field, types a synthetic value, presses Tab, types another value, and checks both exact ranges. The run prints three native event intervals. `DOPPIO_AX_FORM=pointer make live-ax-host` exercises the previous pointer path with the same evidence requirements. A missing focus proof ends that trial before typing. These two local runs use no models, desktop capture or microphone.
+
+For a live form run add `DOPPIO_AX_LIVE=1` and point `DOPPIO_AX_APP` at a verified signed application with `DOPPIO_AX_FORM=1`. The service receives the disposable fixture's own initial and final drawings through the test host. Each of the four provider proposals must match the expected operation, surface and preceding receipt before the scoped test driver may execute it. The driver checks the native readback of both fields. This exercise uses the production service and input primitives but does not exercise the app's screen-capture gate, ASR or audio. Check `stream_completed` separately from the two verified values. An idle service can still have an unconfirmed outcome.
+
+Run `.venv/bin/python -m unittest tests.test_action_stream` for deterministic scheduling, history, cancellation and completion checks. Distinguish simulated receipts, real host effects and complete live sessions when reporting success. `stream_field_continued` counts consumed field continuations. `stream_native_completed` counts exact direct edits that needed no final model request. `task_recalled` counts committed references to earlier tasks. These counters carry no field contents.

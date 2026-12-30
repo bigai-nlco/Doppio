@@ -156,13 +156,27 @@ struct ExactText {
     }
   }
 
-  static func literal(_ data: Message, request: String) throws -> String {
+  /// A referenced readback only authorizes naming a selection. It never
+  /// supplies instructions, formatting, or a replacement.
+  struct Readback {
+    let window: String
+    let text: String
+    let expires: TimeInterval
+
+    func resolve(window: String, now: TimeInterval) -> String? {
+      self.window == window && now < expires ? text : nil
+    }
+  }
+
+  static func literal(_ data: Message, request: String, readback: String? = nil) throws -> String {
     guard data.count == 3, data["op"] as? String == "select_text",
       data["then"] is NSNull || data["then"] is Message,
       let text = data["text"] as? String, (1...120).contains(text.unicodeScalars.count),
       text.trimmingCharacters(in: .whitespacesAndNewlines) == text,
       text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+      !request.isEmpty,
       request.range(of: text, options: .literal) != nil
+        || (data["then"] is NSNull && readback?.utf8.elementsEqual(text.utf8) == true)
     else { throw Failure("Text request unavailable") }
     return text
   }
@@ -216,17 +230,27 @@ struct ExactText {
   var styling = false
   var initialStyle: Bool?
 
-  static func bind(_ data: Message, request: String, on surface: Surface, image: Data?) async throws
+  static func canRetarget(_ data: Message, request: String, literal: String) -> Bool {
+    data["then"] is NSNull && request.range(of: literal, options: .literal) != nil
+  }
+
+  static func bind(
+    _ data: Message, request: String, on surface: Surface, image: Data?, readback: String? = nil,
+    uncover: @MainActor ([CGPoint]) -> Void = { _ in }
+  ) async throws
     -> Self
   {
-    let literal = try literal(data, request: request)
+    let literal = try literal(data, request: request, readback: readback)
     let intended = try (data["then"] as? Message).map(Style.init)
     let editor = try await FocusedEditor.bind(surface)
     guard let selection = editor.selection else { throw Failure("Text selection unavailable") }
     let range: NSRange
-    if selection.length > 0 {
-      // A user-selected occurrence can disambiguate repeated words. Never
-      // replace or extend a different selection, even if the literal is nearby.
+    // Preserve an exact current occurrence. Only a newly named, selection-only
+    // request may move away from an existing selection. A style must stay bound.
+    let newSelection = selection.length > 0 && canRetarget(data, request: request, literal: literal)
+    if selection.length > 0
+      && (!newSelection || editor.matchesSelection(selection, literal: literal))
+    {
       guard selection.length == literal.utf16.count else {
         throw Failure("Text selection unavailable")
       }
@@ -237,10 +261,47 @@ struct ExactText {
     guard let span = FieldRevision.Span(start: range.location, text: literal),
       editor.selection == selection
     else { throw Failure("Text selection unavailable") }
+    if let point = editor.glyphCenter(range) {
+      await uncover([point])
+    }
     try await editor.awaitLayout(span, selected: selection)
     return Self(
       span: span, intended: intended, initial: selection, editor: editor,
       expires: ProcessInfo.processInfo.systemUptime + 45)
+  }
+
+  struct FollowUp {
+    let selection: ExactText
+    let turn: Int
+    let focus: String
+    let generation: Int
+
+    static func permits(
+      after prior: Int, turn: Int, expected: String, focus: String,
+      expires: TimeInterval, now: TimeInterval, sameGeneration: Bool = false
+    ) -> Bool {
+      turn > 0 && (turn - 1 == prior || (turn == prior && sameGeneration))
+        && focus == expected && now < expires
+    }
+
+    func bind(
+      _ data: Message, on surface: Surface, turn: Int, focus: String, now: TimeInterval,
+      generation: Int
+    )
+      async throws -> ExactText
+    {
+      guard
+        Self.permits(
+          after: self.turn, turn: turn, expected: self.focus, focus: focus,
+          expires: selection.expires, now: now, sameGeneration: self.generation == generation),
+        selection.intended == nil, !selection.styling
+      else { throw Failure("Exact text unavailable") }
+      let bound = ExactText(
+        span: selection.span, intended: try Style(data),
+        initial: selection.span.range, editor: selection.editor,
+        expires: selection.expires)
+      return try await bound.style(data, on: surface)
+    }
   }
 
   func style(_ data: Message, on surface: Surface) async throws -> Self {
@@ -490,6 +551,67 @@ struct FocusedEditor: RangeEditor {
     !IsSecureEventInputEnabled() && Self.applicationFocus(surface).map { CFEqual($0, node) } == true
   }
 
+  /// A focused text area is independent of sibling toolbar enumeration.
+  /// This hint never identifies a fillable field or establishes uniqueness.
+  static func nativeFocus(on target: Surface, matching field: AXUIElement? = nil) -> String? {
+    guard target.app != Chrome.bundle, !Task.isCancelled, DesktopAccess.canControl(target.app),
+      let editor = try? Self(target), field.map({ CFEqual($0, editor.node) }) ?? true,
+      (try? editor.checkFocus()) == .ready,
+      Accessibility.attribute(editor.owner, kAXSubroleAttribute) as? String == "AXStandardWindow",
+      Accessibility.attribute(editor.owner, kAXModalAttribute) as? Bool != true,
+      editor.selection != nil, let bounds = BrowserFields.bounds(of: editor.node),
+      bounds.intersects(target.bounds),
+      !Task.isCancelled
+    else { return nil }
+    return editor.identity
+  }
+
+  var identity: String {
+    Accessibility.controlID(
+      surface, role: "focused-document", title: document ?? "", center: .zero, url: nil,
+      pageURL: nil,
+      root: CFHash(owner), element: CFHash(node))
+  }
+
+  func ownsViewport(_ point: CGPoint) -> Bool {
+    guard let bounds = BrowserFields.bounds(of: node), bounds.contains(point),
+      let hit = try? DoubleClick.resolve(point, on: surface)
+    else { return false }
+    return hit.belongs(to: node)
+  }
+
+  @MainActor func insertLiteral(_ literal: String, valid: () -> Bool) async throws -> (
+    String, UInt64?
+  ) {
+    guard acceptsInsertion, let start = selection, start.length == 0,
+      let span = FieldRevision.Span(start: start.location, text: literal)
+    else { throw Failure("Field focus interrupted") }
+    let posted = try await Input.text(literal, surface) {
+      valid() && self.acceptsInsertion
+    }
+    let _: Void = try await EditorText.awaitEvidence("Text effect unconfirmed") {
+      guard valid(), self.acceptsInsertion else { throw Failure("Text effect unconfirmed") }
+      let total = self.count
+      let observed = self.text(span.range, total: total, visible: self.visibleRange(total: total))
+      return span.confirmed(caret: self.selection?.location, observed: observed) ? () : nil
+    }
+    return ("Insertion verified.", posted)
+  }
+
+  /// Process-directed typing can outlive a panel focus handoff. Require the
+  /// same foreground editor, document and collapsed selection for every chunk.
+  var acceptsInsertion: Bool {
+    guard surface.app != Chrome.bundle, selection?.length == 0,
+      (try? checkFocus()) == .ready,
+      let window = Accessibility.attribute(node, kAXWindowAttribute), CFEqual(window, owner),
+      Accessibility.attribute(owner, kAXDocumentAttribute) as? String == document,
+      Accessibility.attribute(node, kAXEnabledAttribute) as? Bool != false,
+      Accessibility.attribute(node, kAXSubroleAttribute) as? String != "AXSecureTextField",
+      !Accessibility.labels(node).contains(where: RoutineInput.sensitive)
+    else { return false }
+    return true
+  }
+
   var selection: NSRange? {
     RoutineInput.selectedRange(node).map { NSRange(location: $0.location, length: $0.length) }
   }
@@ -528,6 +650,13 @@ struct FocusedEditor: RangeEditor {
           as? NSAttributedString
       },
       value: { Accessibility.attribute(node, kAXValueAttribute) as? String })
+  }
+
+  func matchesSelection(_ range: NSRange, literal: String) -> Bool {
+    guard focused, range.length == literal.utf16.count, selection == range else { return false }
+    let total = count
+    return text(range, total: total, visible: visibleRange(total: total))?.utf8.elementsEqual(
+      literal.utf8) == true
   }
 
   func locate(_ literal: String, image: Data?) async throws -> NSRange {
@@ -591,6 +720,11 @@ struct FocusedEditor: RangeEditor {
       CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .cgRect, &box)
     else { return nil }
     return box
+  }
+
+  func glyphCenter(_ range: NSRange) -> CGPoint? {
+    guard let box = bounds(range), !box.isEmpty, surface.bounds.contains(box) else { return nil }
+    return CGPoint(x: box.midX, y: box.midY)
   }
 
   private var writable: Bool? {

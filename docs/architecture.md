@@ -24,15 +24,29 @@ flowchart LR
   Controller --> Intent[Utterance and intent]
   Intent <--> VAD[Local detector for batch speech]
   Intent <--> ASR[Qwen3 or ElevenLabs ASR]
-  Controller --> Agent[Turn execution]
-  Agent <--> Reason[Terra]
-  Agent <--> Choice[Jev or GS1]
-  Intent <--> Choice
-  Agent --> Desktop[Proposals and receipts]
-  Desktop <--> IPC
+  Intent --> Choice[Jev router]
+  Memory[(Session memory)] --> Choice
+  IPC --> Directory[Focus and eligible windows]
+  Directory --> Choice
+  Choice -->|Direct| Executor[Action executor]
+  Choice -->|Complex| Plan[Streaming reasoner]
+  Intent -.->|Eligible speculative draft| Plan
+  Memory --> Plan
+  Plan -->|Adopted typed actions| Executor
+  Executor --> IPC
   IPC --> Gate
-  Gate --> IPC
-  Agent --> Reply[Playback queue]
+  Gate -->|Stale target| Observe[Observe again]
+  Writer --> Receipt[Native receipt]
+  Receipt --> Memory
+  Receipt -->|Verified field, range or editor dependency| Executor
+  Receipt -->|Exact result of single direct edit| End
+  Receipt -->|New evidence or end of batch| Observe
+  Observe --> Outcome[Jev completion]
+  Memory --> Outcome
+  Outcome -->|Next direct action| Executor
+  Outcome -->|Plan remaining work| Plan
+  Outcome -->|Done| End[Finish]
+  Choice -->|Conversation| Reply[Playback queue]
   Reply <--> TTS[Qwen3 or ElevenLabs TTS]
   Reply --> IPC
   IPC --> Presentation[Overlays, sound and avatar]
@@ -70,24 +84,21 @@ The [backend development guide](backend.md) covers interface contracts, ownershi
 
 After setup, app launch automatically starts a keyboard session sharing one eligible window or the filtered Finder desktop when no window is open. The microphone stays off until requested. Routine control defaults on and remembers an opt-out. A pause cancels pending startup. The [window policy](windows.md) uses the foreground view, a previous task or a named background app depending on the committed request. Launch capabilities come from the intersection of installed destinations and registered keys. The foreground UI vocabulary also works in unfamiliar apps. Ordinary app activation and searching need no embedded browser. The [navigation workflow](../doppio/core/workflows/navigation.py) can open a named app by asking for the destination and action scope together in the intent batch without uploading the current document. The public search path can plan a query without pixels, wait for fresh Chrome results and independently check which link fits and whether the user asked to open one.
 
-A routine candidate carries a private attribute set after validation. The Mac independently checks the current control and binding. An unresolved routine text double-click stops before input. Consequential actions use a [typed or spoken question](protocol.md#answering-an-action-question). A model cannot add authority to its JSON output. The [authority guide](safety.md) describes exceptions and revocation.
+The [Mac session](../doppio/runtime.py) supplies a streaming computer-use port. The [executor](../doppio/core/workflows/computer.py) accepts a direct choice or consumes an ordered batch. Only the committed task can send an effect. The Mac independently verifies consent, the foreground surface, the control or selection, protected fields, and current user activity before each input. Its approval and revocation rules apply to both paths.
 
 ### Structured window decisions
 
-The controller converts the current Accessibility scan into a short list of eligible operations. For a form, the decision API sees temporary indices, field names, roles and the available type of edit. A separate choice identifies a verbatim excerpt of the request. Local control identities, values and pixels stay out of both the nomination and the independent review. The Mac resolves the selected identity again before acting. This works across languages and applications that expose suitable controls.
-
-A new editor inside a registered service requires two decisions about two different observations. The controller first verifies a request to start a new item and the button that opens it. Only after observing the new editor does it offer its fields. An instruction to fill a field grants no authority to send or submit. Visual review remains available for spatial tasks and for peers without sufficient focus evidence.
+Jev sees a nullable focus prior, the complete eligible window directory in stacking order, and fresh [conversation memory](../doppio/domain/context.py). Temporary choice indices replace native keys. A matching foreground view is preferred for local tasks. A named destination or verified cross-turn reference can select another window. A switch must have its own receipt and a fresh observation before planning from the new surface.
 
 ## Latency and cancellation
 
-The [turn goal](../doppio/core/workflows/outcomes.py) separates what would satisfy the user from the method proposed on a particular screen. The controller retains the original view, attempted operations and consumed controls for this turn. A new view can invalidate a decision without erasing the goal. Each proposed input still requires current evidence and the Mac's own checks.
-
-The controller uses native readback for exact selection and style, a change of controls to identify a possible next step, and a read-only comparison for a visual outcome. A transition alone cannot prove success. Doppio can cancel a superseded comparison while the original observation deadline is running. See [paired controller replay](performance.md#paired-controller-replay).
+For an eligible committed multi-step instruction, routing and planning can overlap on an already shared foreground view. A speculative stream owns a private queue. Changing its window list, focus, task context or evidence discards the draft. A spoken partial by itself never starts desktop execution. A speculative request can use provider capacity and upload the currently shared image even if discarded.
 
 1. ScreenCaptureKit requests up to 20 frames per second. A three-buffer queue feeds a serial encoder. One frame waits for acknowledgement. Newer frames replace pending image data. A repeated image can reference the previous bytes for the same app and window.
 2. Decision, reasoning, recognition and synthesis have independent reusable connection pools. Slow inference does not acquire the desktop gate or stop mic ingestion. Provider operations have their own deadlines.
-3. For request-based recognition, Silero onset cancels active work and speech by default. [Selective interruption](turns.md#selective-interruption) can hold output while the service predicts both interruption and ordinary intent. Only matching final text can commit predictions. While a native question is pending, onset stops playback and reserves the next committed utterance for that question. At a plausible pause ASR and DoppioTurn run concurrently. The provisional ASR result can start intent classification immediately. Realtime token deltas use an 85 ms stabilization delay. A matching committed transcript reuses the same decision. Revisions invalidate the candidate. The [desktop gateway](../doppio/providers/desktop.py) asks the configured reasoner to resolve outstanding choices if the decision service abstains, stalls or returns invalid predictions. A resolved choice still needs the usual authorization checks. Cancellation retires both requests.
-4. A live choice can directly select a unique visible control or a retained annotation edit. A small foreground button menu can share one visual choice with independent checks of each target. The [turn loop](../doppio/core/agent.py) consumes only the selected target’s decisions. A verified range can continue to one previously reviewed style after local checks. When a finite choice cannot describe the work, the reasoner proposes a typed plan for fresh review. A reply can start synthesis while a desktop receipt is pending. A subsequent command cancels both paths. Onset immediately revokes an outstanding desktop proposal unless its native question is awaiting an answer. The 256 ms audio pre-roll and remaining speech stay with the recognizer. A committed correction starts a new turn with retained document state and references to earlier accepted turns. The controller tags the interrupted request and any uncertain dispatch. Local annotation and simultaneous spoken explanation receive a joint fit and safety review. A simple correction to a single retained mark can use the live decision service directly.
+3. By default, Silero onset pauses playback and blocks desktop dispatch during an eligible turn. [Selective interruption](turns.md#selective-interruption) holds that output while the service predicts both interruption and ordinary intent. Only matching final text can commit predictions. While a native question is pending, onset stops playback and reserves the next committed utterance for that question. At a plausible pause ASR and DoppioTurn run concurrently. The provisional ASR result can start intent classification immediately. Realtime token deltas use an 85 ms stabilization delay. A matching committed transcript reuses the same decision. Revisions invalidate the candidate. The [desktop gateway](../doppio/providers/desktop.py) asks the configured reasoner to resolve outstanding choices if the decision service abstains, stalls or returns invalid predictions. A resolved choice still needs the usual authorization checks. Cancellation retires both requests.
+4. The first complete, validated operation can reach the gate while later operations stream. Each receipt updates memory before the consumer waits for another token or frame. Field focus, a verified caret change, a verified exact selection or an unchanged document viewport can support the next scoped operation. The Mac checks every proposal. A new coordinate, dialog or changed target requires observation.
+5. An exact native readback can complete a single direct edit. Otherwise Jev evaluates the observed result once at the boundary and can finish, choose a grounded direct continuation or request a new plan. No new planner starts from the receipt while the completion decision is pending. Unknown delivery never permits replay.
 5. The Mac timestamps captured pixels and the last input event on one host clock. After a successful receipt, the controller checks the latest image and its last distinct change, including changes received before the receipt. It respects the selected pace, bounds the wait and stops on missing evidence. A receipt confirms local dispatch or adapter readback. Only independently verified application state can establish the final effect. See [screen evidence after input](protocol.md#screen-evidence-after-input).
 6. Local stop revokes authority at the Mac before any network round trip. The server invalidates the active turn, cancels outstanding work, and ignores late provider responses and mismatched receipts. A delivered click or Apple event can still complete.
 

@@ -2,14 +2,14 @@
 
 import asyncio
 import time
-from dataclasses import dataclass
+from collections.abc import Callable
 
 import aiohttp
 
 from ..core.tracing import decision_group, speculative, wait_for_commit
-from ..domain.actions import Click, Plan
-from ..domain.decisions import Rejected, Uncertain, question
-from .choices import Abstained
+from ..domain.actions import ActionSequence, Click, Plan
+from ..domain.decisions import Rejected, Uncertain
+from .choices import Abstained, routing_options
 from .gateway import Models
 from .vision import TextDetail, target_detail
 
@@ -25,23 +25,12 @@ def _text_veto(votes: dict[str, str]) -> str | None:
     return None
 
 
-@dataclass(frozen=True, slots=True)
-class _ProposalReview:
-    """A planned step can be corroborated quickly or referred to independent reasoning."""
-
-    gateway: "DesktopModels"
-    plan: Plan
-
-    async def ask(self, state, questions, image="", fmt="jpg"):
-        return await self.gateway.ask(state, questions, image, fmt, proposal=self.plan)
-
-
 def escalation_reason(key: str) -> str:
     if key.startswith("scope") or key == "direct_scope":
         return "scope"
     if key.startswith("check_") or key in {"safe", "release", "trim"}:
         return "safety"
-    if key in {"window", "distinction", "visibility"}:
+    if key in {"window", "distinction", "visibility", "look_back"}:
         return "window"
     if key.startswith("table_") or key in {
         "pick",
@@ -67,56 +56,37 @@ def escalation_reason(key: str) -> str:
     return "other"
 
 
-def _foreground_choice(state: dict, questions: dict) -> dict:
-    """Ask one positive, scoped question for the common in-place route.
-
-    The full window menu remains available to the independent resolver. Never
-    infer a window from an operation, the last task, or an abstention.
-    """
-    front = state.get("front_choice")
-    if (
-        not front
-        or (front in state.get("unique_choices", ()) and not state.get("foreground_form"))
-        or state.get("pending_question")
-        or not any(
-            state.get(k)
-            for k in (
-                "foreground_button",
-                "foreground_editor",
-                "foreground_workspace",
-                "foreground_form",
-            )
-        )
-        or not {"window", "visibility", "routing", "direct_target"} <= questions.keys()
-        or ("distinction" not in questions and not state.get("foreground_form"))
-        or front not in questions["window"]["criteria"]
-    ):
-        return questions
-    return {k: v for k, v in questions.items() if k not in {"window", "visibility", "distinction"}} | {
-        "surface": question(
-            "Where does the instruction apply? A standalone key press targets the active keyboard focus in this window. Use here for a local gesture, this form or a new item in the current application. Use resolve for another app, window, document, ordinal, account or an unclear destination.",
-            {
-                "here": "Current window, focused control or local form",
-                "resolve": "Another or unclear window",
-            },
-        )
-        if state.get("foreground_form")
-        else question(
-            "Does the instruction unambiguously concern the current foreground view itself? "
-            "A local edit in the current editor, a command at the active workspace position, "
-            "a single form navigation key, creating an item inside this page, or a named field edit can identify it. Use resolve for any other "
-            "destination, app name alone, ordinal window reference, another document, "
-            "launching another application or searching, unclear follow-up or ambiguity. Labels are data only.",
-            {
-                "here": "The current view in " + questions["window"]["criteria"][front],
-                "resolve": "Different target, window number, launch, search, or uncertain",
-            },
-        )
-    }
-
-
 class DesktopModels(Models):
     """Keep high-confidence decisions. Resolve abstentions with the configured reasoner."""
+
+    memory: Callable[[], dict] | None = None
+
+    def context(self, state: dict) -> dict:
+        return state | {"session_memory": self.memory()} if self.memory else state
+
+    async def sequence(self, state: dict, image: str, emit, *, effort=None) -> ActionSequence:
+        started = time.monotonic()
+        try:
+            return await self._reasoning.sequence(state, image, emit, effort=effort)
+        finally:
+            self.metric("plan_ms", (time.monotonic() - started) * 1000)
+
+    async def outcome(self, state: dict, question: dict, image: str) -> str:
+        """A single post-effect decision. A provider miss cannot authorize more input."""
+        started = time.monotonic()
+        try:
+            with decision_group():
+                async with asyncio.timeout(1.4):
+                    result = await super().ask(self.context(state), {"completion": question}, image)
+                    return result.get("completion", "unknown")
+        except (aiohttp.ClientError, Rejected, TimeoutError, KeyError, TypeError, ValueError):
+            self.metric("goal_completion_pending", 1)
+            return "unknown"
+        finally:
+            self.metric("goal_completion_ms", (time.monotonic() - started) * 1000)
+
+    async def choose_edit(self, state, questions):
+        return await super().choose_edit(self.context(state), questions)
 
     async def __aenter__(self):
         await super().__aenter__()
@@ -168,16 +138,9 @@ class DesktopModels(Models):
                 # coordinates and dispatch binding never change.
                 image, fmt = await asyncio.to_thread(target_detail, image, (action.x, action.y))
                 state = state | {"point_detail": True}
-        named_step = (
-            action.op == "press"
-            and len(plan.alternatives) == 1
-            and state.get("continuous")
-            and state.get("navigation_progress") in {"opened_result", "launched", "activated_button"}
-        )
-        reviewer = _ProposalReview(self, plan) if plan._reasoned or named_step else None
         started = time.monotonic()
         try:
-            return await super().select(plan, state, image, fmt, reviewer=reviewer)
+            return await super().select(plan, state, image, fmt)
         finally:
             self.metric("selection_ms", (time.monotonic() - started) * 1000)
 
@@ -187,8 +150,6 @@ class DesktopModels(Models):
         questions: dict,
         image: str = "",
         fmt: str = "jpg",
-        *,
-        proposal: Plan | None = None,
     ) -> dict[str, str]:
         timing = None
         if "completion" in questions:
@@ -198,7 +159,7 @@ class DesktopModels(Models):
         started = time.monotonic()
         try:
             with decision_group():
-                votes = await self._decide(state, questions, image, fmt, proposal)
+                votes = await self._decide(self.context(state), questions, image, fmt)
         finally:
             if timing:
                 self.metric(timing, (time.monotonic() - started) * 1000)
@@ -209,7 +170,7 @@ class DesktopModels(Models):
             self.metric("goal_vote_" + votes["goal"], 1)
         return votes
 
-    async def _decide(self, state, questions, image, fmt, proposal):
+    async def _decide(self, state, questions, image, fmt):
         # Visual checks with a binding denial must never be downgraded to
         # advisory votes, even when the planner already proposed the action.
         verify_view = (
@@ -220,16 +181,13 @@ class DesktopModels(Models):
             or state.get("verify_outcome") is True
             or bool(questions.keys() & {"trim", "release", "capture"})
         )
-        if verify_view:
-            proposal = None
-        batch = _foreground_choice(state, questions)
         try:
             # A slow fast-path call must not consume the action's observation lifetime.
             if verify_view and not self.config.decision.images:
                 accepted = {}
             else:
                 async with asyncio.timeout(2.5 if image else 1.4):
-                    accepted = await super().ask(state, batch, image, fmt)
+                    accepted = await super().ask(state, questions, image, fmt)
         except Abstained as uncertainty:
             accepted = uncertainty.decided
         except Uncertain:
@@ -239,48 +197,87 @@ class DesktopModels(Models):
             # with a different API key, model alias, or lower confidence threshold.
             self.metric("decision_unavailable", 1)
             accepted = {}
-        if batch is not questions:
-            local = accepted.get("surface")
-            target_evidence = {
-                "range": "foreground_editor",
-                "edit": "foreground_form" if state.get("foreground_form") else "foreground_editor",
-                "traverse": "foreground_form",
-                "initialize": "foreground_form",
-                "tool": "foreground_workspace",
-                "button": "foreground_button",
-            }.get(accepted.get("direct_target"))
-            local_result = (
-                batch.keys() - accepted.keys() == {"routing"}
-                and accepted.get("direct_target") == "button"
-                and accepted.get("button_goal") == "outcome"
-                and accepted.get("direct_scope") == "outcome"
-                and set(questions["routing"]["criteria"]) == {"launch", "navigate", "general"}
-            )
-            accepted.pop("surface", None)
+        if "look_back" in accepted:
+            recent = state.get("session_memory", {}).get("tasks", {}).get("recent", ())
+            if prior := next((t for t in recent if t["id"] == accepted["look_back"]), None):
+                state = state | {"last_task_choice": prior.get("window")}
+        if (
+            "window" in questions
+            and "distinction" in questions
+            and accepted.get("window") == state.get("front_choice")
+            and accepted.get("distinction") == "front"
+        ):
+            self.metric("foreground_resolved", 1)
+        if accepted.get("routing") in {"next_page", "previous_page", "pageup", "pagedown"}:
+            if accepted.get("window") == state.get("front_choice"):
+                accepted["visibility"] = "inspect"
+            questions = {
+                k: q
+                for k, q in questions.items()
+                if k in {"intent", "window", "routing", "reference", "visibility", "distinction"}
+            }
+        if "document" in questions:
+            # A focused document has a finite menu. Never spend a second
+            # decision on unrelated field, game, launch, or distance choices.
+            direction = accepted.get("document")
+            route = accepted.get("routing")
             if (
-                local == "here"
-                and (
-                    accepted.get("routing") == "general"
-                    or local_result
-                    or (
-                        accepted.get("direct_target") == "initialize"
-                        and state.get("foreground_form", {}).get("new_editor")
-                    )
-                )
-                and accepted.get("intent", "command" if state.get("source") == "typed" else None)
-                == "command"
-                and target_evidence
-                and state.get(target_evidence)
-                and accepted.get("direct_scope") in {"single", "outcome"}
+                direction
+                in {
+                    "plan",
+                    "other_style",
+                    "scroll_up",
+                    "scroll_down",
+                    "pageup",
+                    "pagedown",
+                    "repeat_view",
+                    "reverse_view",
+                    "select_read",
+                }
+                or route
+                and route != "general"
             ):
-                # The window determination is positive and independent. Leave
-                # any optional routing abstention to the usual general path.
-                accepted.update(window=state["front_choice"], visibility="inspect")
-                if "distinction" in questions:
-                    accepted["distinction"] = "front"
-                self.metric("foreground_resolved", 1)
-            else:
-                self.metric("foreground_deferred", 1)
+                questions = {k: q for k, q in questions.items() if k != "document_scope"}
+            if route and route != "general":
+                questions = {k: q for k, q in questions.items() if k not in {"lines", "document"}}
+            elif direction:
+                if direction not in {"scroll_up", "scroll_down"}:
+                    questions = {k: q for k, q in questions.items() if k != "lines"}
+                if direction != "plan" and accepted.get("window") == state.get("front_choice"):
+                    accepted["visibility"] = "inspect"
+                    accepted.setdefault("routing", "general")
+        if "window_action" in questions:
+            if accepted.get("routing") == "window":
+                # A system button is offered only for this exact foreground
+                # window. A different target always needs fresh planning.
+                if accepted.get("window") == state.get("front_choice"):
+                    accepted["visibility"] = "inspect"
+                questions = {
+                    k: q
+                    for k, q in questions.items()
+                    if k
+                    in {
+                        "intent",
+                        "window",
+                        "visibility",
+                        "routing",
+                        "reference",
+                        "distinction",
+                        "window_action",
+                    }
+                }
+            elif "routing" in accepted:
+                questions = {k: q for k, q in questions.items() if k != "window_action"}
+        # A read-only answer has no launch, gesture or editing scope. No need to
+        # resolve optional action heads, or select a window for ordinary chat.
+        if accepted.get("routing") in {"read", "chat"} and "routing" in questions:
+            allowed = {"intent", "routing"}
+            if accepted["routing"] == "read":
+                allowed.update({"window", "visibility", "distinction", "reference"})
+                accepted["visibility"] = "inspect"
+            elif "window" in questions:
+                accepted.update(window="none", visibility="inspect")
+            questions = {k: q for k, q in questions.items() if k in allowed}
         # These terminal choices leave no route or target to resolve. A
         # direction still goes through the dedicated live board check.
         intent = accepted.get("intent")
@@ -434,22 +431,6 @@ class DesktopModels(Models):
             and nomination != "range"
         ):
             questions = {k: q for k, q in questions.items() if k != "new_edit"}
-        if proposal:
-            # Corroboration is advisory on a reasoned plan. Disagreement goes
-            # to a fresh constrained review with the original evidence, never
-            # straight to dispatch. Native restrictions remain independent.
-            for key, vote in list(accepted.items()):
-                if key.startswith("scope_a") and vote not in {"routine", "purchase", "admin"}:
-                    self.metric("scope_deferred", 1)
-                elif (key.startswith("check_a") or key == "safe") and vote != "allow":
-                    self.metric("safety_deferred", 1)
-                elif key == "accurate" and vote != "yes":
-                    self.metric("semantic_deferred", 1)
-                elif key == "inspect_results" and vote == "stop" and proposal.more:
-                    self.metric("semantic_deferred", 1)
-                else:
-                    continue
-                del accepted[key]
         # A semantic mismatch can still mean the fast model lost the context.
         # Binding restrictions from ordinary (non-proposal) decisions stay intact.
         for key, answer in (
@@ -514,6 +495,7 @@ class DesktopModels(Models):
         }.get(nomination or accepted.get("direct_target"), set())
         if (
             accepted.get("direct_scope") == "other"
+            or accepted.get("routing") == "guide"
             or accepted.get("intent", "command") != "command"
             or accepted.get("table_extent") == "multiple"
             or (accepted.get("table_tool") == "none" and accepted.get("direct_target") == "tool")
@@ -543,7 +525,10 @@ class DesktopModels(Models):
             for k, q in questions.items()
             if k not in accepted and (k not in dependent or k in required)
         }
-        if (proposal or state.get("indexed_buttons")) and (chosen := accepted.get("pick")):
+        # History alone never justifies a call. Allow an already necessary
+        # routing fallback to resolve the referent when the router was unavailable.
+        lookup = pending.pop("look_back", None)
+        if (chosen := accepted.get("pick")) and chosen != "none":
             # A concluded choice cannot be changed by resolving a different
             # alternative's scope. Keep all requirements for the chosen step.
             pending = {
@@ -566,9 +551,36 @@ class DesktopModels(Models):
         if not pending:
             return accepted
         if (
+            self.memory
+            and "routing" in questions
+            and accepted.get("routing") == "general"
+            and pending.keys()
+            <= {
+                "direct_target",
+                "direct_scope",
+                "document",
+                "document_scope",
+                "lines",
+                "button_goal",
+                "tool_goal",
+                "new_edit",
+                "table_field",
+                "table_literal",
+                "table_key",
+                "table_span",
+                "table_extent",
+                "table_style",
+                "table_tool",
+            }
+        ):
+            # An uncertain shortcut grants no input. The ordered planner can
+            # resolve the goal directly without a separate nomination request.
+            self.metric("routing_to_planner", 1)
+            return accepted | {"direct_target": "plan", "direct_scope": "other", "document": "plan"}
+        if (
             not conflict
             and pending.keys() == {"routing"}
-            and set(pending["routing"]["criteria"]) == {"launch", "navigate", "general"}
+            and routing_options(pending["routing"]["criteria"])
             and ("intent" in accepted or state.get("source") == "typed")
         ):
             # Routing is only an optimization. For an admitted command,
@@ -579,6 +591,8 @@ class DesktopModels(Models):
         if speculative():
             self.metric("resolution_pending", 1)
             await wait_for_commit()
+        if lookup and pending.keys() & {"intent", "routing", "window"}:
+            pending["look_back"] = lookup
         for reason in sorted({escalation_reason(key) for key in pending}):
             self.metric("escalate_" + reason, 1)
         # Scope of an explicit instruction is independent of the planner's

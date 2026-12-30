@@ -11,6 +11,19 @@ struct DesktopAccess: Equatable {
     Self(accessibility: AXIsProcessTrusted(), screenRecording: CGPreflightScreenCaptureAccess())
   }
 
+  /// On recent macOS, general AX trust can mean access to only one unrelated app.
+  /// Check the actual destination at the point of use. Never prompt from a scan.
+  static func canControl(_ bundle: String) -> Bool {
+    guard Surface.permitsApplication(bundle) else { return false }
+    #if compiler(>=6.4.4)
+      if #available(macOS 27.3, *) {
+        let key = kAXTrustedCheckOptionTargetBundleIdentifier as String
+        return AXIsProcessTrustedWithOptions([key: bundle] as CFDictionary)
+      }
+    #endif
+    return AXIsProcessTrusted()
+  }
+
   var complete: Bool { accessibility && screenRecording }
   var grantedCount: Int { [accessibility, screenRecording].filter { $0 }.count }
 }

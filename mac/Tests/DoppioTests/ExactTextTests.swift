@@ -95,6 +95,63 @@ private final class LocalDocument: RangeEditor {
 }
 
 final class ExactTextTests: XCTestCase {
+  func testVerifiedSelectionExpiresAndCannotSkipATurnOrCrossEditors() {
+    func permits(_ turn: Int, _ id: String = "editor", _ now: TimeInterval = 14) -> Bool {
+      ExactText.FollowUp.permits(
+        after: 4, turn: turn, expected: "editor", focus: id, expires: 15, now: now)
+    }
+    XCTAssertTrue(permits(5))
+    XCTAssertFalse(permits(4))
+    XCTAssertTrue(
+      ExactText.FollowUp.permits(
+        after: 4, turn: 4, expected: "editor",
+        focus: "editor", expires: 15, now: 14, sameGeneration: true))
+    XCTAssertFalse(
+      ExactText.FollowUp.permits(
+        after: 4, turn: 4, expected: "editor",
+        focus: "other", expires: 15, now: 14, sameGeneration: true))
+    XCTAssertFalse(permits(6))
+    XCTAssertFalse(permits(5, "other"))
+    XCTAssertFalse(permits(5, "editor", 15))
+  }
+
+  func testShortReadbackOnlyNamesAnExactSelectionOnItsOriginalWindow() throws {
+    let read = ExactText.Readback(window: "w1", text: "Orbit", expires: 12)
+    var action: Message = ["op": "select_text", "text": "Orbit", "then": NSNull()]
+    let answer = read.resolve(window: "w1", now: 11)
+    XCTAssertEqual(try ExactText.literal(action, request: "select that", readback: answer), "Orbit")
+    XCTAssertThrowsError(try ExactText.literal(action, request: "", readback: answer))
+    XCTAssertThrowsError(
+      try ExactText.literal(
+        action, request: "select that", readback: read.resolve(window: "w2", now: 11)))
+    XCTAssertThrowsError(
+      try ExactText.literal(
+        action, request: "select that", readback: read.resolve(window: "w1", now: 12)))
+    XCTAssertThrowsError(try ExactText.literal(action, request: "select that", readback: "Orbit 2"))
+    action["then"] = ["op": "style_text", "style": "bold", "enabled": true] as Message
+    XCTAssertThrowsError(try ExactText.literal(action, request: "format it", readback: answer))
+  }
+
+  func testOnlyAnExplicitSelectionCanMoveOffAnExistingSpan() {
+    var data: Message = ["op": "select_text", "text": "Vega", "then": NSNull()]
+    XCTAssertTrue(ExactText.canRetarget(data, request: "Select Vega", literal: "Vega"))
+    XCTAssertFalse(ExactText.canRetarget(data, request: "Select that", literal: "Vega"))
+    data["then"] = ["op": "style_text", "style": "italic", "enabled": true] as Message
+    XCTAssertFalse(ExactText.canRetarget(data, request: "Italicize Vega", literal: "Vega"))
+  }
+
+  func testViewportNavigationIsOnlyAnUnmodifiedKey() {
+    for (key, code) in [("pageup", 116), ("pagedown", 121)] {
+      XCTAssertEqual(Input.keys[key], CGKeyCode(code))
+      var data: Message = ["op": "key", "key": key, "modifiers": [String]()]
+      XCTAssertTrue(RoutineInput.allows(data, app: "app"))
+      for mod in ["cmd", "alt", "shift", "ctrl"] {
+        data["modifiers"] = [mod]
+        XCTAssertFalse(RoutineInput.allows(data, app: "app"))
+      }
+    }
+  }
+
   private let clock = EditorTestClock()
   let styleData: Message = ["op": "style_text", "style": "underline", "enabled": true]
   let span = FieldRevision.Span(start: 3, text: "Orbit")!

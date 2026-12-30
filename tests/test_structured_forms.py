@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from doppio.core.candidates import OperationTable
 from doppio.core.shortcuts import DirectChoices
 from doppio.core.tracing import identifiers, prediction
-from doppio.core.workflows.direct_edits import literals, writable_fields
+from doppio.core.workflows.direct_edits import literals, named_values, writable_fields
 from doppio.domain.actions import Key
 from doppio.domain.decisions import question
 from doppio.domain.events import Controls
@@ -26,7 +26,14 @@ def item(key, label, role="AXEmptyField", **kw):
 TITLE = item("b", "Title")
 BODY = item("c", "Notes", "AXInsertField")
 APPROVAL = dict(target="yes", words="yes", scope="only", match="correct", safe="allow")
-CHOICE = dict(intent="command", routing="general", surface="here", direct_scope="single")
+CHOICE = dict(
+    intent="command",
+    routing="general",
+    window="w0",
+    visibility="inspect",
+    distinction="front",
+    direct_scope="single",
+)
 
 
 class FormSession(unittest.IsolatedAsyncioTestCase):
@@ -208,7 +215,11 @@ class FormSession(unittest.IsolatedAsyncioTestCase):
         ]
         self.send("say", text='Write "Spark" in Title')
         self.assertFalse(await self.actions())
-        self.assertEqual(self.models._reasoning.reason.await_args.args[0]["available_ops"], ["ask"])
+        self.models._reasoning.reason.assert_not_awaited()
+        kinds = [m["event"] for m in self.events]
+        self.assertNotIn("question", kinds)
+        self.assertNotIn("error", kinds)
+        self.assertEqual(kinds.count("reply"), 1)
         self.models._reasoning.resolve.assert_not_awaited()
 
     async def test_keyboard_review_is_structured_only_for_current_verified_origin(self):
@@ -366,7 +377,11 @@ class FormSession(unittest.IsolatedAsyncioTestCase):
         self.models._decision.ask.side_effect = vote
         self.send("say", text="Press Tab")
         self.assertFalse(await self.actions())
-        self.assertEqual(self.models._reasoning.reason.await_args.args[0]["available_ops"], ["ask"])
+        self.models._reasoning.reason.assert_not_awaited()
+        kinds = [m["event"] for m in self.events]
+        self.assertNotIn("question", kinds)
+        self.assertNotIn("error", kinds)
+        self.assertEqual(kinds.count("reply"), 1)
 
     async def test_unchanged_focus_survives_both_repaints_and_reordered_scan(self):
         fields = [dict(TITLE, tab_origin=True), item("d", "City")]
@@ -497,6 +512,43 @@ class FormSession(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.models._reasoning.resolve.assert_not_awaited()
+
+    def test_named_draft_values_preserve_quoted_punctuation_and_control_order(self):
+        fields = [item("d", "City"), item("f", "Landmark")]
+        result = named_values(
+            "Set the landmark to “St. Paul's.” and the city to London. Keep other fields empty.", fields
+        )
+        self.assertEqual([v["text"] for v in result], ["London", "St. Paul's."])
+        self.assertEqual([v["id"] for v in result], ["d" * 16, "f" * 16])
+        self.assertEqual(named_values("City: Rome and city: Berlin", fields), [])
+        self.assertEqual(named_values("City: “Landmark: Oak”", fields), [])
+        translated = named_values(
+            "标题设为春雨，介绍填写「傍晚。」。不要改其他字段", [item("a", "标题"), item("b", "介绍")]
+        )
+        self.assertEqual([v["text"] for v in translated], ["春雨", "傍晚。"])
+
+    async def test_grouped_literals_never_bypass_the_complete_field_review(self):
+        self.view([item("a", "Project"), item("b", "Region")])
+        self.models._decision.ask.side_effect = [
+            {
+                "intent": "command",
+                "routing": "general",
+                "window": "w0",
+                "visibility": "inspect",
+                "distinction": "front",
+            },
+            {"matches": "no", "safe": "allow", "scope_a0": "routine"},
+        ]
+        self.send(
+            "say",
+            text="Set the project to Granite and the region to Singapore. Leave any other document fields untouched.",
+        )
+        self.assertFalse(await self.actions())
+        self.models._reasoning.reason.assert_not_called()
+        review = self.models._decision.ask.await_args
+        self.assertEqual(
+            [v["text"] for v in review.args[0]["empty_fields_to_fill"]], ["Granite", "Singapore"]
+        )
 
     def test_unique_and_safe_controls_only(self):
         for controls in (

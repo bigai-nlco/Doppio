@@ -30,6 +30,16 @@ final class IsolatedCapture: Capture {
   func stop() { available = false }
 }
 
+/// Count audio queued by the client without opening a device.
+final class TestPlayback: Audio {
+  private(set) var blocks = 0
+  override func start(mic: Bool, voice: Bool, send: @escaping (Data) -> Void) throws {}
+  override func play(_ data: Data) -> Bool {
+    blocks += 1
+    return true
+  }
+}
+
 /// Record microphone lifecycle without inspecting a route or opening a device.
 final class IsolatedAudio: Audio {
   var authorized = true

@@ -157,12 +157,14 @@ async def trial(source=False):
             await client.send(
                 "say", text="Read the project name and number in Preview in the background."
             )
-            response = await client.wait("question", "idle", "action", "target_window", limit_s=20)
+            response = await client.wait(
+                "reply", "question", "idle", "action", "target_window", limit_s=20
+            )
             details["stage"] = response["event"]
-            if response["event"] != "question":
+            if response["event"] != "reply" or not response["text"].strip() or "?" in response["text"]:
                 return False
-            await client.wait("idle", limit_s=3)
-            return True
+            end = await client.wait("idle", "action", "target_window", "question", limit_s=3)
+            return end["event"] == "idle"
 
         async def clarify():
             await select(

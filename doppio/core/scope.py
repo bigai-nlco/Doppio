@@ -14,6 +14,18 @@ _INSTRUCTIONAL = re.compile(
     r"|explain\s+how)\b|(?:请问[，,\s]*)?(?:我(?:该|应该)?)?(?:如何|怎么(?:样)?|怎样))",
     re.IGNORECASE,
 )
+# A control name can occur in both an activation and a request to point it out.
+# Match the instruction outside quoted labels, including after a window change.
+_ANNOTATION = re.compile(
+    r"\b(?:point\s+(?:to|at)|show\s+me\s+where|draw\s+(?:an?\s+)?"
+    r"(?:circle|ring|box|arrow)\s+(?:around|at|to|pointing))\b"
+    r"|(?:^|[,;.!?]\s*|\b(?:and|then|please|(?:can|could|would) you)\s+)"
+    r"(?:circle|outline|highlight|annotate)\b"
+    r"[^.!?;\n]{0,120}\b(?:button|icon|control|menu|tab|field|link|checkbox|slider)s?\b"
+    r"|(?:圈出|标出|指出|标注|框出|圈一下)[^。！？；\n]{0,120}(?:按钮|图标|控件|菜单|选项卡|输入框|链接|复选框|滑块)"
+    r"|(?:用|画)(?:一个|个)?(?:圆圈|箭头|方框|红圈)(?:来)?(?:标|指|圈|框)",
+    re.IGNORECASE,
+)
 
 
 def asks_for_instructions(text: str) -> bool:
@@ -21,9 +33,18 @@ def asks_for_instructions(text: str) -> bool:
     return bool(_INSTRUCTIONAL.match(QUOTED.sub(" ", text)))
 
 
+def _guidance(surface: str) -> bool:
+    return bool(_INSTRUCTIONAL.match(surface) or _ANNOTATION.search(surface))
+
+
+def asks_for_guidance(text: str) -> bool:
+    """A local restriction only. No match can authorize an operation."""
+    return _guidance(QUOTED.sub(" ", text).strip())
+
+
 def needs_planning(text: str) -> bool:
-    surface = QUOTED.sub(" ", text)
-    return bool(_INSTRUCTIONAL.match(surface) or "?" in surface or "？" in surface)
+    surface = QUOTED.sub(" ", text).strip()
+    return _guidance(surface) or "?" in surface or "？" in surface
 
 
 _SEQUENCE = re.compile(

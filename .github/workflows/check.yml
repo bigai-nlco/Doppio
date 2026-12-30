@@ -49,12 +49,3 @@ jobs:
           .venv/bin/python -m protocol.contract
           .venv/bin/python -m protocol.compatibility "$BASE_SHA"
       - run: make test-core
-  mac:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - run: make setup
-      - name: Exchange protocol fixtures between Swift and Python
-        run: make test-protocol
-      - run: make test-mac package

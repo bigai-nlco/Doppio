@@ -23,6 +23,24 @@ final class BrowserLinkTests: XCTestCase {
       page: URL(string: page ?? search)!, root: root, element: element)
   }
 
+  func testNavigationArrivalRequiresExactChangedDestinationAndOriginalWindow() throws {
+    let source = URL(string: search)
+    let next = search + "&page=2"
+    let url = URL(string: next)
+    XCTAssertTrue(Chrome.sameListing(page: source, link: url))
+    XCTAssertFalse(Chrome.sameListing(page: source, link: source))
+    XCTAssertFalse(Chrome.sameListing(page: source, link: URL(string: result)))
+    XCTAssertFalse(
+      Chrome.sameListing(page: source, link: URL(string: "http://www.google.com/search?q=2")))
+    let proof = try XCTUnwrap(identity(destination: next))
+    XCTAssertTrue(proof.arrived(at: url, on: surface))
+    XCTAssertFalse(proof.arrived(at: source, on: surface))
+    XCTAssertFalse(proof.arrived(at: nil, on: surface))
+    let other = Surface(app: surface.app, pid: surface.pid, id: 32, bounds: surface.bounds)
+    XCTAssertFalse(proof.arrived(at: url, on: other))
+    XCTAssertFalse(try XCTUnwrap(identity(destination: search)).arrived(at: source, on: surface))
+  }
+
   @MainActor func testWrappedHeadingResolvesOnceAndPostsOnlyAtProvenPoint() throws {
     let original = CGPoint(x: bounds.midX, y: bounds.midY)
     XCTAssertFalse(heading.contains(original))

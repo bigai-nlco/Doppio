@@ -2,14 +2,16 @@
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Callable
+from functools import lru_cache
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from ..config import Reasoner
 from ..core.tracing import timed
-from ..domain.actions import Plan, Point
+from ..domain.actions import Action, ActionSequence, Plan, Point
 from ..domain.annotations import PointerObservation
 from ..domain.decisions import InvalidPlan, Rejected
 from . import prompts
@@ -38,7 +40,86 @@ async def events(stream):
             data.append(line[5:].lstrip(" "))
 
 
-async def response_text(stream, first: Callable[[], None]) -> str:
+_ACTION = TypeAdapter(Action)
+_START = re.compile(r'^\s*\{\s*"actions"\s*:\s*\[')
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate member")
+        result[key] = value
+    return result
+
+
+class ActionDecoder:
+    """Release only complete, independently typed objects from the ordered actions prefix."""
+
+    def __init__(self, operations: set[str], emit: Callable[[Action], None]):
+        self.operations = operations
+        self.publish = emit
+        self.buffer = ""
+        self.started = self.closed = False
+        self.items: list[Action] = []
+        self.reader = json.JSONDecoder(object_pairs_hook=_unique)
+
+    def feed(self, chunk: str):
+        if self.closed:
+            return
+        self.buffer += chunk
+        if not self.started:
+            if not (start := _START.match(self.buffer)):
+                return
+            self.started = True
+            self.buffer = self.buffer[start.end() :]
+        while self.buffer:
+            data = self.buffer.lstrip()
+            if self.items:
+                if data.startswith("]"):
+                    self.closed = True
+                    return
+                if not data.startswith(","):
+                    return
+                data = data[1:].lstrip()
+            if not data.startswith("{") or "}" not in data:
+                return
+            try:
+                raw, end = self.reader.raw_decode(data)
+                item = _ACTION.validate_python(raw)
+                if item.op not in self.operations:
+                    raise ValueError()
+                # Validate the prefix before exposure. Never treat a trailing
+                # operation as a correction to one that has already escaped.
+                ActionSequence(actions=[*self.items, item], say="pending" if item.op == "ask" else "")
+            except json.JSONDecodeError:
+                return
+            except (ValueError, RecursionError):
+                raise InvalidPlan("Invalid streamed operation.") from None
+            self.items.append(item)
+            self.buffer = data[end:]
+            if item.op not in {"done", "fail", "ask", "captions", "overlay"}:
+                self.publish(item)
+
+    def finish(self, data: str) -> ActionSequence:
+        try:
+            plan = ActionSequence.model_validate(json.loads(data, object_pairs_hook=_unique))
+            if any(a.op not in self.operations for a in plan.actions):
+                raise ValueError()
+            if self.started and plan.actions != self.items:
+                raise ValueError()
+        except (ValueError, RecursionError):
+            raise InvalidPlan("Invalid action stream.") from None
+        # Providers may reorder object fields. Such a response can only run
+        # after the entire document has validated, never via an inner array.
+        if not self.started:
+            for action in plan.actions:
+                if action.op not in {"done", "fail", "ask", "captions", "overlay"}:
+                    self.publish(action)
+        return plan
+
+
+async def response_text(stream, first: Callable[[], None], on_delta=None) -> str:
     parts = []
     size = 0
     async for event in events(stream):
@@ -50,6 +131,8 @@ async def response_text(stream, first: Callable[[], None]) -> str:
                 if size > 65536:
                     raise Rejected("Plan too large")
                 parts.append(event["delta"])
+                if on_delta:
+                    on_delta(event["delta"])
             case "response.completed":
                 if not parts or event.get("response", {}).get("status") != "completed":
                     raise Rejected("Incomplete response")
@@ -57,6 +140,56 @@ async def response_text(stream, first: Callable[[], None]) -> str:
             case "response.incomplete" | "response.failed" | "error" | "response.refusal.delta":
                 raise Rejected("Reasoning failed or refused")
     raise Rejected("Interrupted model stream")
+
+
+def object_schema(properties: dict) -> dict:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+ANSWER_SCHEMA = object_schema(
+    {
+        "alternatives": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": object_schema({"op": {"type": "string", "enum": ["done", "ask"]}}),
+        },
+        "say": {"type": "string"},
+    }
+)
+
+
+@lru_cache(maxsize=32)
+def plan_schema(operations: tuple[str, ...], *, ordered=False) -> dict:
+    """Expose just this turn's actions. Local Plan validation remains authoritative."""
+    schema = (ActionSequence if ordered else Plan).model_json_schema()
+    actions = schema["properties"]["actions" if ordered else "alternatives"]
+    mapping = actions["items"]["discriminator"]["mapping"]
+    refs = sorted({mapping[op] for op in operations if op in mapping})
+    finishes = sorted(set(operations) & {"done", "ask", "fail"})
+    if finishes:
+        schema["$defs"]["Finish"]["properties"]["op"]["enum"] = finishes
+    actions["items"] = {"anyOf": [{"$ref": ref} for ref in refs]}
+    definitions = schema.pop("$defs")
+    used = {}
+
+    def compact(node):
+        if isinstance(node, list):
+            return [compact(x) for x in node]
+        if not isinstance(node, dict):
+            return node
+        if "$ref" in node:
+            key = node["$ref"].split("/")[-1]
+            if key not in used:
+                used[key] = compact(definitions[key])
+        return {k: compact(v) for k, v in node.items() if k not in ("title", "description", "default")}
+
+    return compact(schema) | {"$defs": used}
 
 
 class Responses(JsonProvider[Reasoner]):
@@ -109,11 +242,28 @@ class Responses(JsonProvider[Reasoner]):
             image,
             fmt,
             "none",
+            schema=object_schema(
+                {name: {"type": "string", "enum": list(q["criteria"])} for name, q in questions.items()}
+            ),
         )
         try:
             return json.loads(result)
         except ValueError:
             raise Rejected("Reasoning returned an invalid decision.") from None
+
+    async def sequence(self, state: dict, image: str, emit, *, effort=None) -> ActionSequence:
+        operations = tuple(sorted(state["available_ops"]))
+        decoder = ActionDecoder(set(operations), emit)
+        result = await self._json(
+            prompts.sequence_instructions(state),
+            "Return the ordered actions as a JSON object.\n" + json.dumps(state, ensure_ascii=False),
+            image,
+            "jpg",
+            effort,
+            on_delta=decoder.feed,
+            schema=plan_schema(operations, ordered=True) if self.endpoint.openrouter else None,
+        )
+        return decoder.finish(result)
 
     async def reason(self, state: dict, image: str = "", *, mode="mac", fmt="jpg", effort=None) -> Plan:
         request = "Return the next step as JSON.\n"
@@ -125,11 +275,21 @@ class Responses(JsonProvider[Reasoner]):
                 "inputs. Use ask if a necessary detail is missing.\n"
             )
         result = await self._json(
-            prompts.instructions(mode, state),
+            prompts.instructions(mode, state)
+            + ("" if state.get("answer_only") else prompts.PLAN_FORMAT),
             request + json.dumps(state, ensure_ascii=False),
             image,
             fmt,
             effort,
+            schema=ANSWER_SCHEMA
+            if state.get("answer_only")
+            else (
+                plan_schema(tuple(sorted(state.get("available_ops", ()))))
+                if self.endpoint.openrouter
+                and state.get("available_ops")
+                and (mode == "mac" or (mode == "guide" and state.get("app") and image))
+                else None
+            ),
         )
         try:
             return Plan.model_validate_json(result)
@@ -150,11 +310,22 @@ class Responses(JsonProvider[Reasoner]):
             pair,
             fmt,
             self.endpoint.effort,
+            schema=PointerObservation.model_json_schema(),
         )
         return PointerObservation.model_validate_json(result)
 
     @timed("reasoning")
-    async def _json(self, instructions: str, text: str, image: str, fmt: str, effort: str | None) -> str:
+    async def _json(
+        self,
+        instructions: str,
+        text: str,
+        image: str,
+        fmt: str,
+        effort: str | None,
+        *,
+        schema: dict | None = None,
+        on_delta: Callable[[str], None] | None = None,
+    ) -> str:
         cfg = self.endpoint
         content = [
             {
@@ -181,6 +352,15 @@ class Responses(JsonProvider[Reasoner]):
             "text": {"format": {"type": "json_object"}},
             "input": [{"role": "user", "content": content}],
         }
+        if cfg.openrouter:
+            payload["temperature"] = 0
+        if cfg.openrouter and schema:
+            payload["text"]["format"] = {
+                "type": "json_schema",
+                "name": "result",
+                "strict": True,
+                "schema": schema,
+            }
         self.metric("reasoning_visual" if image else "reasoning_structured", 1)
         start = time.monotonic()
 
@@ -188,6 +368,6 @@ class Responses(JsonProvider[Reasoner]):
             self.metric("first_delta_ms", (time.monotonic() - start) * 1000)
 
         async with self.post("responses", payload) as response:
-            result = await response_text(response.content, first)
+            result = await response_text(response.content, first, on_delta)
         self.metric("reasoning_ms", (time.monotonic() - start) * 1000)
         return result

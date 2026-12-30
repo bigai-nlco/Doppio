@@ -205,12 +205,13 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.send("cancel")
         self.assertIsNone(self.session.state.clarification)
 
-    async def test_unknown_target_can_only_yield_a_question(self):
+    async def test_unknown_target_stops_without_operational_question(self):
         self.policy.select.side_effect = Uncertain("uncertain")
         self.send("say", text="Open that one")
         await self.settle()
-        self.assertTrue(self.policy.reason.await_args.args[0]["needs_clarification"])
-        self.assertEqual(self.policy.reason.await_args.args[1], "")
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertEqual(len(self.output("reply")), 1)
+        self.assertFalse(self.output("question") or self.output("error"))
         self.assertFalse(self.output("action"))
 
     async def test_no_browser_search_if_chrome_not_installed(self):

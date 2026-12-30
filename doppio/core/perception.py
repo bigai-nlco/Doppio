@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 
 from PIL import Image, ImageChops, ImageDraw
 
+from ..domain.actions import RegionCondition
+
 
 @dataclass(frozen=True, slots=True)
 class LinkPanel:
@@ -156,6 +158,20 @@ def _outcome_image(encoded: str) -> Image.Image | None:
     except (OSError, ValueError, Image.DecompressionBombError):
         pass
     return None
+
+
+def region_sample(image: str, region: RegionCondition) -> tuple[tuple[int, int], bytes] | None:
+    """Bound decoding as for outcome checks. Never return a crop to the model."""
+    view = _outcome_image(image)
+    if not view:
+        return None
+    left, top = round(region.x * view.width), round(region.y * view.height)
+    right = round((region.x + region.width) * view.width)
+    bottom = round((region.y + region.height) * view.height)
+    if left >= right or top >= bottom:
+        return None
+    crop = view.crop((left, top, right, bottom))
+    return view.size, crop.convert("L").resize((64, 36), Image.Resampling.BOX).tobytes()
 
 
 def _mask_blink(

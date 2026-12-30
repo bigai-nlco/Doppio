@@ -28,9 +28,27 @@ async def proposal_record(request: Proposal | TargetWindow, origin: Observation,
         desktop.receive(Receipt(event="receipt", epoch=1, id=token, result="Declined or expired"))
 
     desktop = NativeDesktop(decline, lambda *_: None, lambda: None, lambda: True)
+    if isinstance(request, Proposal) and request.document_focus:
+        origin = origin.model_copy(update={"app": "example.editor"})
     desktop.observe(origin)
+    if isinstance(request, Proposal) and request.document_focus:
+        desktop.labels(
+            Controls(
+                event="controls",
+                epoch=1,
+                window=origin.window,
+                seq=origin.seq,
+                items=[],
+                incomplete=True,
+                document_focus=request.document_focus,
+            )
+        )
     if isinstance(request, Proposal) and getattr(request.action, "origin", None):
         desktop.labels(form.model_copy(update={"seq": origin.seq}))
+    if isinstance(request, Proposal) and request.continue_from:
+        desktop._timing = DispatchTiming(
+            origin.seq, origin.seq, 42, next_input="type", continuation_id=request.continue_from
+        )
     try:
         if isinstance(request, TargetWindow):
             await desktop.target_window(request.key, present=request.present)
@@ -40,6 +58,8 @@ async def proposal_record(request: Proposal | TargetWindow, origin: Observation,
                 desktop.frame,
                 routine=request.routine,
                 approval=request.approval,
+                document=request.document_focus is not None,
+                continue_from=request.continue_from,
             )
     except Rejected:
         (record,) = sent
@@ -80,9 +100,11 @@ async def exchange():
             # The synthetic window's HMAC changes on every process launch. Swift checks
             # it against the real WindowDirectory and checks the identity before sending.
             actual["window"] = "A"
+            target = actual["target"]
             actual["target"] = "1111111111111111"
-            for entry in actual["windows"]:
-                entry["key"] = actual["target"]
+            for entry in actual["windows"] + actual.get("additional_windows", []):
+                if entry["key"] == target:
+                    entry["key"] = actual["target"]
         if actual != expected:
             raise ValueError(f"Swift encoder differs from client example {index}")
     for index, _ in enumerate(fixtures["invalid_client"]):

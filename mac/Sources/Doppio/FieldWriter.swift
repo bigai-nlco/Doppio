@@ -303,6 +303,30 @@ enum FieldWriter {
     return true
   }
 
+  /// In an empty native field all click positions mean the same caret.
+  /// Keep ordinary pointer semantics for text, selection, popups and browser chrome.
+  static func clickTarget(at point: CGPoint, on target: Surface) -> Control? {
+    if target.app == Chrome.bundle { return BrowserFields.at(point, on: target) }
+    guard target.app != "com.apple.Safari", !IsSecureEventInputEnabled(),
+      let item = RoutineInput.inspect(target, at: point), item.role == "AXTextField",
+      item.editable, !RoutineInput.sensitive(item.label)
+    else { return nil }
+    let app = AXUIElementCreateApplication(target.pid)
+    AXUIElementSetMessagingTimeout(app, 0.05)
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+      let hit, let node = BrowserFields.field(hit, pid: target.pid),
+      Accessibility.attribute(node, kAXRoleAttribute) as? String == "AXTextField",
+      Accessibility.attribute(node, kAXSubroleAttribute) == nil,
+      Accessibility.attribute(node, kAXEnabledAttribute) as? Bool == true, empty(node),
+      let owner = Accessibility.attribute(node, kAXWindowAttribute),
+      let front = Accessibility.attribute(app, kAXFocusedWindowAttribute), CFEqual(owner, front)
+    else { return nil }
+    let field = Control(
+      id: "", role: "AXFocusTarget", title: item.label, point: point, element: node)
+    return Accessibility.ownsPoint(field, on: target) ? field : nil
+  }
+
   @MainActor static func focus(
     _ field: Control, target: Surface, valid: () -> Bool, didPost: () -> Void = {}
   ) async throws -> UInt64? {
@@ -323,7 +347,8 @@ enum FieldWriter {
         AXUIElementSetAttributeValue(node, kAXFocusedAttribute as CFString, kCFBooleanTrue)
           == .success
       else { throw Failure("Cannot focus the requested field") }
-      posted = nil
+      posted = HostClock.nowNS
+      didPost()
     }
     for _ in 0..<20 {
       try await Task.sleep(for: .milliseconds(15))

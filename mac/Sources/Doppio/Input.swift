@@ -13,6 +13,7 @@ enum Input {
     "m": 46,
     "period": 47,
     "tab": 48, "space": 49, "backspace": 51, "escape": 53, "home": 115, "delete": 117, "end": 119,
+    "pageup": CGKeyCode(kVK_PageUp), "pagedown": CGKeyCode(kVK_PageDown),
     "left": 123, "right": 124, "down": 125, "up": 126,
   ]
 
@@ -33,7 +34,9 @@ enum Input {
   }
 
   static func key(_ name: String, _ mods: [String], _ target: Surface) throws -> UInt64 {
-    guard let code = keys[name] else { throw Failure("Unsupported key") }
+    guard let code = keys[name], mods.isEmpty || !["pageup", "pagedown"].contains(name) else {
+      throw Failure("Unsupported key")
+    }
     func send(down: Bool) throws -> UInt64 {
       let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
       event?.flags = flags(mods)
@@ -68,7 +71,7 @@ enum Input {
     return postedAtNS
   }
 
-  static func hitTest(_ point: CGPoint, _ target: Surface) -> Bool {
+  static func hitTest(_ point: CGPoint, _ target: Surface, requireWindow: Bool = false) -> Bool {
     var element: AXUIElement?
     let result = AXUIElementCopyElementAtPosition(
       AXUIElementCreateSystemWide(), Float(point.x),
@@ -77,6 +80,15 @@ enum Input {
     guard result == .success, let element, AXUIElementGetPid(element, &pid) == .success,
       pid == target.pid
     else { return false }
+    if requireWindow {
+      let app = AXUIElementCreateApplication(target.pid)
+      AXUIElementSetMessagingTimeout(app, 0.05)
+      AXUIElementSetMessagingTimeout(element, 0.05)
+      guard let owner = Accessibility.attribute(element, kAXWindowAttribute),
+        let focused = Accessibility.attribute(app, kAXFocusedWindowAttribute),
+        CFEqual(owner, focused)
+      else { return false }
+    }
     var subrole: CFTypeRef?
     AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
     return (subrole as? String) != "AXSecureTextField"
@@ -96,8 +108,17 @@ enum Input {
       let event = CGEvent(
         scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
         wheel1: Int32(lines), wheel2: 0, wheel3: 0)
-      event?.location = start
-      return try post(event, target)
+      // Scroll wheels are routed by the window server at the hit point.
+      // A PID-directed event can go to the key view without scrolling it.
+      guard let event, !target.isDesktop, !Task.isCancelled,
+        hitTest(start, target, requireWindow: true), !IsSecureEventInputEnabled(),
+        Surface.front() == target
+      else { throw Failure("Scroll target changed") }
+      event.location = start
+      event.flags = []
+      event.setIntegerValueField(.eventSourceUserData, value: tag)
+      event.post(tap: .cgSessionEventTap)
+      return HostClock.nowNS
     }
     func click(_ count: Int) throws -> UInt64 {
       func mouseEvent(_ kind: CGEventType, _ p: CGPoint) throws -> UInt64 {

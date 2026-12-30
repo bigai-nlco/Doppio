@@ -157,6 +157,41 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.session.heard("start", "")
         return work
 
+    async def test_voice_timing_survives_final_but_not_resume_or_typed_supersession(self):
+        self.session.heard("start", "")
+        self.session.heard("boundary", "416")
+        self.assertEqual(self.events[-1]["voice_elapsed_ms"], 416)
+        self.session.heard("resume", "")
+        self.assertIsNone(self.session.microphone.boundary)
+        self.session.heard("boundary", "160")
+        self.session.heard("final", "move left")
+        self.assertTrue([e for e in self.events if e["event"] == "invalidate"][-1]["voice_commit"])
+        elapsed = [e["voice_elapsed_ms"] for e in self.events if "voice_elapsed_ms" in e]
+        self.assertEqual(elapsed[:2], [416, 160])
+        self.assertGreaterEqual(elapsed[-1], 159)
+        self.assertIsNone(self.session.microphone.boundary)
+        self.send("cancel")
+        self.session.heard("start", "")
+        self.session.heard("boundary", "128")
+        self.send("say", text="wait")
+        self.session.heard("boundary", "640")
+        self.session.heard("final", "stale")
+        self.assertIsNone(self.session.microphone.boundary)
+        self.assertNotIn("voice_commit", [e for e in self.events if e["event"] == "invalidate"][-1])
+        self.assertNotIn(640, [e.get("voice_elapsed_ms") for e in self.events])
+        self.assertFalse(any("progress_voice" in e for e in self.events))
+
+    async def test_speech_hold_cannot_resume_after_takeover(self):
+        self.models.ask.return_value = {"interruption": "backchannel"}
+        self.hold_move()
+        self.session.heard("boundary", "224")
+        self.assertFalse(any("voice_elapsed_ms" in m for m in self.events))
+        self.send("takeover", serial=4)
+        self.session.heard("final", "mm")
+        await self.settle()
+        self.assertEqual([m["playback"] for m in self.events if "playback" in m], ["hold"])
+        self.assertFalse(self.actions())
+
     async def test_backchannel_resumes_once_only_after_final(self):
         self.models.ask.return_value = {"interruption": "backchannel"}
         turn = self.session.turn
@@ -177,6 +212,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.models.ask.assert_awaited_once()
         self.assertEqual(self.models.ask.await_args.args[0]["utterance"], "mm hmm")
         self.models.metric.assert_any_call("speech_backchannel", 1)
+        self.assertEqual([m["playback"] for m in self.events if "playback" in m], ["hold", "resume"])
 
     async def test_held_predictions_run_together_and_only_final_can_commit(self):
         self.session.intents.delay = 0
@@ -577,6 +613,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertTrue(speaker.cancelled())
         self.assertEqual(len(self.actions()), 1)
+        self.assertEqual([m["playback"] for m in self.events if "playback" in m], ["hold", "discard"])
         self.session.reply("Done", spoken=True)
         await self.settle()
         self.assertFalse(any(m["event"] == "pcm" for m in self.events))
@@ -631,7 +668,14 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.spans)
 
     async def test_speech_during_tts_corrects_same_mark_without_restarting_work(self):
-        self.models.ask.side_effect = [{"intent": "command"}, {"intent": "blue"}]
+        intents = iter(("command", "blue", "blue"))
+
+        async def classify(state, questions):
+            if "interruption" in questions:
+                return {"interruption": "interrupt"}
+            return {"intent": next(intents)}
+
+        self.models.ask.side_effect = classify
         mark = {"text": "Oslo", "x": 0.6, "y": 0.3, "color": "red", "id": "city"}
         self.models.reason.return_value = Plan.model_validate(
             {"alternatives": [{"op": "overlay", "marks": [mark]}]}

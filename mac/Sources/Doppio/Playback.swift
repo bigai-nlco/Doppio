@@ -167,6 +167,8 @@ final class SpeechOutput {
   private(set) var queued = 0
   private var metered = false
   var level: (Double?) -> Void = { _ in }
+  var audibleBlock: () -> Void = {}
+  private var held = false
 
   init(engine: AVAudioEngine, dedicated: Bool, meter: PlaybackMeter?) throws {
     self.engine = engine
@@ -199,22 +201,41 @@ final class SpeechOutput {
       let block = decoder.decode(data)
     else { return false }
     let version = serial
+    let audible = block.level > 0.001
     levels.append(block.level)
     queued += count
     player.scheduleBuffer(block.buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
       DispatchQueue.main.async {
         guard let self, self.serial == version else { return }
         self.queued -= count
+        if audible && !self.held { self.audibleBlock() }
         _ = self.levels.popFirst()
         self.level(self.levels.first)
       }
     }
-    if !player.isPlaying { player.play() }
-    if levels.count == 1 { level(block.level) }
+    if !held {
+      if !player.isPlaying { player.play() }
+      if levels.count == 1 { level(block.level) }
+    }
     return true
   }
 
+  /// Pause queued samples without dropping their position. A revoked turn
+  /// always stops the player and advances the completion generation.
+  func setHeld(_ value: Bool) {
+    guard held != value else { return }
+    held = value
+    if held {
+      player.pause()
+      level(nil)
+    } else if queued > 0 && engine.isRunning {
+      player.play()
+      level(levels.first)
+    }
+  }
+
   func silence() {
+    held = false
     serial += 1
     player.stop()
     queued = 0
