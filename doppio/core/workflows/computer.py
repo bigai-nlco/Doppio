@@ -321,6 +321,34 @@ def native_prompt(frame: Frame) -> bool:
     )
 
 
+async def field_dialog_plan(work: Work, state: dict, frame: Frame, target: str, goal: TurnGoal) -> Plan:
+    """A focused field rules out the button shortcut. Expose no editing tools or old IDs."""
+    if "press" not in state["available_ops"] or target in goal.consumed:
+        raise UnverifiedReaction("The dialog button is unavailable.")
+    evidence = {
+        key: state[key]
+        for key in (
+            "current_request",
+            "source",
+            "app",
+            "preferences",
+            "task_progress",
+            "activated_labels",
+            "pending_question",
+        )
+        if key in state
+    }
+    evidence["controls"] = [c for c in state["controls"] if c["id"] == target]
+    evidence["available_ops"] = ["ask", "done", "fail", "press"]
+    work.desktop.metric("dialog_field_plan", 1)
+    proposal = await work.models.reason(evidence, frame.image, effort=work.settings.effort)
+    work.ui.check_current()
+    if len(proposal.alternatives) != 1 or not isinstance(proposal.alternatives[0], Press):
+        raise UnverifiedReaction("The dialog needs a different step.")
+    # Always inspect the result. Planner prose cannot influence review.
+    return Plan(alternatives=proposal.alternatives, more=True)
+
+
 async def dialog_step(work: Work, text: str, source: str, before: Frame, press: Press) -> Press | None:
     """A rebuilt same-label modal button needs a distinct effect and a fresh nomination."""
     desk = work.desktop
@@ -357,9 +385,16 @@ async def dialog_step(work: Work, text: str, source: str, before: Frame, press: 
             for c in desk.controls
         ):
             raise UnverifiedReaction("The next button is not an enabled modal control.")
+        focused = any(c["role"] == "AXFocusedField" for c in state["controls"])
         try:
-            plan = await landing_button(work, state, goal)
+            plan = (
+                await field_dialog_plan(work, state, frame, target, goal)
+                if focused
+                else await landing_button(work, state, goal)
+            )
         except MissingTarget:
+            if focused:
+                raise
             desk.metric("dialog_invalidated", 1)
             if (
                 desk.previous_image_revision == proof.paint
@@ -382,8 +417,8 @@ async def dialog_step(work: Work, text: str, source: str, before: Frame, press: 
         ):
             raise UnverifiedReaction("The next dialog button was not verified.")
         button = plan.alternatives[0]
-        if not work.visual_decisions:
-            # A text-only decision model cannot combine nomination with visual review.
+        if focused or not work.visual_decisions:
+            # Only the visual button shortcut combines nomination and review.
             await work.models.select(plan, state, frame.image)
             work.ui.check_current()
             goal.check(desk.frame)

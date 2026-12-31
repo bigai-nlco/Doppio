@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import ValidationError
 
 from doppio.core.workflows.windows import WindowRoute
-from doppio.domain.actions import ActionSequence, Key
+from doppio.domain.actions import ActionSequence, Key, Plan
 from doppio.domain.decisions import InvalidPlan, Rejected
 from doppio.domain.events import Observation
 from doppio.providers.desktop import DesktopModels
@@ -529,6 +529,84 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dialog_rescan_replaced_peer(self):
         await self.dialog_rescan(True)
+
+    async def focused_dialog(self, case):
+        del self.models.select
+        self.outcomes = ["plan", "done"]
+        self.dialog_frame(2, B)
+        self.sequence(dict(op="press", id=B), DOWN)
+        self.send("say", text="Complete both preview steps using the current settings")
+        await self.until(lambda: len(self.actions()) == 1)
+        self.receipt(0, 220)
+        target = "c" * 16
+        votes = []
+
+        async def reason(state, image, **kwargs):
+            self.assertEqual(image, self.session.desktop.frame.image)
+            self.assertEqual([c["id"] for c in state["controls"] if c["role"] == "AXButton"], [target])
+            self.assertNotIn(B, json.dumps(state))
+            votes.append("plan")
+            if case == "stale":
+                self.dialog_frame(4, target)
+            return Plan(alternatives=[dict(op="press", id=B if case == "consumed" else target)])
+
+        async def review(state, questions, image="", fmt="jpg"):
+            if "matches" in questions:
+                votes.append("compare")
+                return dict(matches="yes", safe="allow")
+            if "pick" in questions:
+                self.assertEqual(set(questions), {"pick", "check_a0", "scope_a0"})
+                self.assertEqual(image, self.session.desktop.frame.image)
+                votes.append("review")
+                return dict(
+                    pick="a0",
+                    check_a0="deny" if case == "deny" else "allow",
+                    scope_a0="purchase" if case == "protected" else "routine",
+                )
+            return await self.vote(state, questions, image, fmt)
+
+        self.models._decision.ask.side_effect = review
+        self.models._reasoning.reason.side_effect = reason
+        self.dialog_frame(3, target)
+        self.send(
+            "controls",
+            seq=3,
+            window="writer",
+            items=[
+                dict(role="AXButton", id=target, label="Continue", enabled=True, modal=True),
+                dict(role="AXFocusedField", id="d" * 16, label="Layout", enabled=True, modal=True),
+            ],
+        )
+        await self.until(lambda: len(self.actions()) == 2 or "work" not in self.session.jobs)
+        self.assertEqual(
+            votes, ["compare", "plan"] + ([] if case in {"stale", "consumed"} else ["review"])
+        )
+        if case == "allow":
+            self.assertEqual(len(self.actions()), 2)
+            self.assertEqual(self.actions()[1]["action"], dict(op="press", id=target))
+            self.receipt(1, 320)
+            self.frame(4, focus=False)
+            await self.until(lambda: "work" not in self.session.jobs)
+            self.assertEqual(self.session.history[-1]["outcome"], "done")
+        else:
+            self.assertEqual(len(self.actions()), 1)
+            self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+        self.models._reasoning.sequence.assert_awaited_once()
+
+    async def test_dialog_focused_field_review(self):
+        await self.focused_dialog("allow")
+
+    async def test_dialog_focused_field_consumed_button(self):
+        await self.focused_dialog("consumed")
+
+    async def test_dialog_focused_field_stale_plan(self):
+        await self.focused_dialog("stale")
+
+    async def test_dialog_focused_field_denied(self):
+        await self.focused_dialog("deny")
+
+    async def test_dialog_focused_field_protected(self):
+        await self.focused_dialog("protected")
 
     async def dialog_run(self, case):
         self.outcomes = ["done"] if case == "gesture" else ["plan", "done"]
