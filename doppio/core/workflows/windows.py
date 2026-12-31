@@ -750,18 +750,6 @@ class WindowRoute:
         if entry.key != current.target or show:
             current = await work.desktop.target_window(entry.key, present=show)
             work.ui.check_current()
-            if grounded == "read" and not current.foreground:
-                # The first background capture can precede the window's final
-                # paint. Bind the read to a settled view, never retry an answer.
-                try:
-                    await work.desktop.visible_controls(budget=0.65, quiet=0.2)
-                except UnverifiedReaction:
-                    raise MissingTarget("The selected window is still changing.") from None
-                work.ui.check_current()
-                fresh = work.desktop.frame
-                if not current.same_surface(fresh) or fresh.surface_seq > current.seq:
-                    raise MissingTarget("The selected window changed during discovery.")
-                current = fresh
             if show:
                 await work.desktop.visible_controls()
                 work.ui.check_current()

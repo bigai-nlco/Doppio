@@ -144,10 +144,7 @@ enum Accessibility {
 
   static func isDialog(_ role: String, subrole: String?, modal: Bool) -> Bool {
     modal || ["AXSheet", "AXDialog", "AXAlertDialog"].contains(role)
-      || [
-        "AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXAlertDialog",
-        "AXApplicationAlertDialog",
-      ].contains(
+      || ["AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXAlertDialog"].contains(
         subrole ?? "")
   }
 
