@@ -458,6 +458,9 @@ class NativeDesktop:
             for c in self.controls
             if msg.seq is not None
         )
+        if modal:
+            # AX traversal order can vary between identical modal scans.
+            bindings = tuple(sorted(bindings, key=lambda b: (b.id, b.role, b.label)))
         origin = next((c["id"] for c in self.controls if c.get("tab_origin")), None)
         self.frame = replace(
             frame,

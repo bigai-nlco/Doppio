@@ -373,13 +373,23 @@ async def dialog_step(work: Work, text: str, source: str, before: Frame, press: 
         goal.check(desk.frame)
         if (
             not isinstance(plan, Plan)
-            or not isinstance(plan._routine, Press)
-            or plan._routine.id != target
+            or not plan.more
             or goal.approval
+            or len(plan.alternatives) != 1
+            or not isinstance(plan.alternatives[0], Press)
+            or plan.alternatives[0].id != target
             or not proof.current(desk)
         ):
             raise UnverifiedReaction("The next dialog button was not verified.")
-        return plan._routine
+        button = plan.alternatives[0]
+        if not work.visual_decisions:
+            # A text-only decision model cannot combine nomination with visual review.
+            await work.models.select(plan, state, frame.image)
+            work.ui.check_current()
+            goal.check(desk.frame)
+        if plan._routine is not button or plan._approval or not proof.current(desk):
+            raise UnverifiedReaction("The dialog action did not pass review on the current view.")
+        return button
 
 
 async def observe(work: Work, frame: Frame, action: Action):

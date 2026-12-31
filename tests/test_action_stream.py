@@ -427,6 +427,94 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             else [dict(role="AXButton", id=button, label="Continue", enabled=True, modal=True)],
         )
 
+    async def dialog_reasoner(self, case):
+        self.models.config.decision.images = False
+        del self.models.select
+        self.outcomes = ["plan", "done"]
+        self.dialog_frame(2, B)
+        self.sequence(dict(op="press", id=B), DOWN)
+        self.send("say", text="Proceed through both steps to generate the preview")
+        await self.until(lambda: len(self.actions()) == 1)
+        self.receipt(0, 220)
+        reviews = []
+        target = "c" * 16
+
+        async def resolve(state, questions, image, fmt):
+            self.assertTrue(image)
+            if "matches" in questions:
+                reviews.append("compare")
+                return dict(matches="yes", safe="allow")
+            if "next_button" in questions:
+                reviews.append("nominate")
+                return dict(next_button="b0", after_press="admin" if case == "protected" else "inspect")
+            self.assertEqual(set(questions), {"pick", "check_a0", "scope_a0"})
+            self.assertEqual(image, self.session.desktop.frame.image)
+            reviews.append("review")
+            if case == "stale":
+                self.dialog_frame(4, target)
+            return dict(
+                pick="a0",
+                check_a0="deny" if case == "deny" else "allow",
+                scope_a0="admin" if case == "admin" else "routine",
+            )
+
+        self.models._reasoning.resolve.side_effect = resolve
+        self.dialog_frame(3, target)
+        await self.until(lambda: len(self.actions()) == 2 or "work" not in self.session.jobs)
+        self.assertEqual(reviews, ["compare", "nominate"] + ([] if case == "protected" else ["review"]))
+        if case == "allow":
+            self.assertEqual(len(self.actions()), 2)
+            self.assertEqual(self.actions()[1]["action"], dict(op="press", id=target))
+            self.receipt(1, 320)
+            self.frame(4, focus=False)
+            await self.until(lambda: "work" not in self.session.jobs)
+            self.assertEqual(self.session.history[-1]["outcome"], "done")
+        else:
+            self.assertEqual(len(self.actions()), 1)
+            self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_dialog_reasoner_review(self):
+        await self.dialog_reasoner("allow")
+
+    async def test_dialog_reasoner_denial(self):
+        await self.dialog_reasoner("deny")
+
+    async def test_dialog_reasoner_protected_nomination(self):
+        await self.dialog_reasoner("protected")
+
+    async def test_dialog_reasoner_protected_scope(self):
+        await self.dialog_reasoner("admin")
+
+    async def test_dialog_reasoner_stale_review(self):
+        await self.dialog_reasoner("stale")
+
+    async def dialog_rescan(self, replacement):
+        self.dialog_frame(2, B)
+        button = dict(role="AXButton", id=B, label="Continue", enabled=True, modal=True)
+        cancel = button | dict(id="c" * 16, label="Cancel")
+        self.send("controls", seq=2, window="writer", items=[button, cancel])
+
+        async def rescan():
+            other = cancel | dict(id="d" * 16) if replacement else cancel
+            self.send("controls", seq=2, window="writer", items=[other, button])
+
+        self.session.desktop.before_input = rescan
+        self.sequence(dict(op="press", id=B))
+        self.send("say", text="Press Continue")
+        await self.until(lambda: self.actions() or "work" not in self.session.jobs)
+        self.assertEqual(len(self.actions()), 0 if replacement else 1)
+        if not replacement:
+            self.assertEqual(self.actions()[0]["action"], dict(op="press", id=B))
+            self.receipt(0, 220)
+            self.frame(3, focus=False)
+            await self.idle()
+
+    async def test_dialog_rescan_reordered(self):
+        await self.dialog_rescan(False)
+
+    async def test_dialog_rescan_replaced_peer(self):
+        await self.dialog_rescan(True)
+
     async def dialog_run(self, case):
         self.outcomes = ["done"] if case == "gesture" else ["plan", "done"]
         next_id = B if case == "repeat" else "c" * 16
