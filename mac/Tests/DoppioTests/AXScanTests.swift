@@ -252,6 +252,28 @@ final class AXScanTests: XCTestCase {
     XCTAssertTrue(covered().controls.isEmpty)
   }
 
+  func testOnlyACompleteFocusedTextSheetCanReportAReadOnlyResult() {
+    let sheet = add("AXSheet")
+    let surface = Surface(
+      app: target.app, pid: target.pid, id: target.id,
+      bounds: CGRect(x: 10, y: 20, width: 80, height: 30))
+    func read() -> AXScan { Accessibility.scanTree(surface, root: sheet, reader: reader) }
+    XCTAssertEqual(read().failure, .ambiguousDialog)
+    add("AXStaticText", to: sheet)
+    guard case .staticSheet = read() else { return XCTFail("Expected a read-only sheet") }
+    XCTAssertEqual(scan().failure, .ambiguousDialog)
+    XCTAssertEqual(
+      Accessibility.scanTree(target, root: sheet, reader: reader).failure, .ambiguousDialog)
+    failed = sheet
+    XCTAssertEqual(read().failure, .readFailed)
+    failed = nil
+    let field = add("AXSecureTextField", to: sheet)
+    XCTAssertEqual(read().failure, .ambiguousDialog)
+    attributes[CFHash(field)]?[kAXRoleAttribute] = "AXButton" as NSString
+    attributes[CFHash(field)]?[kAXEnabledAttribute] = false as NSNumber
+    XCTAssertEqual(read().failure, .ambiguousDialog)
+  }
+
   func testNoControlsIsCompleteUnlessAnUnrepresentedDialogIsPresent() {
     XCTAssertNil(scan().failure)
     add()

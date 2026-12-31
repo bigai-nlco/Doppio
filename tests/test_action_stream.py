@@ -1,16 +1,21 @@
 """Exercise the signed service's production session and wire fences without driving a host."""
 
 import asyncio
+import base64
+import io
 import json
 import unittest
 from unittest.mock import AsyncMock, Mock
 
+from PIL import Image
 from pydantic import ValidationError
 
+from doppio.core.perception import outcome_comparison
 from doppio.core.workflows.windows import WindowRoute
 from doppio.domain.actions import ActionSequence, Key
 from doppio.domain.decisions import InvalidPlan, Rejected
 from doppio.domain.events import Observation
+from doppio.providers.choices import Abstained
 from doppio.providers.desktop import DesktopModels
 from doppio.providers.responses import ActionDecoder, response_text
 from doppio.runtime import NativeSession
@@ -771,3 +776,478 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.models._reasoning.sequence.await_count, 1)
         self.assertTrue(self.models.memory()["tasks"]["recent"][0]["unconfirmed_operation"])
         self.metric.assert_any_call("goal_completion_pending", 1)
+
+    def button_view(
+        self, seq, *, modal=False, target=A, size=320, incomplete=False, parent=False, control=B
+    ):
+        buf = io.BytesIO()
+        Image.new("RGB", (size, 280), (seq * 30, 80, 20)).save(buf, "PNG")
+        image = base64.b64encode(buf.getvalue()).decode()
+        self.send(
+            "frame",
+            app="com.apple.TextEdit",
+            window="writer",
+            seq=seq,
+            image=image,
+            captured_at_ns=100 * seq,
+            target=target,
+            windows=[dict(key=target, name="Writer", front=True)]
+            + ([dict(key=B, name="Writer", front=False)] if parent else []),
+        )
+        self.send(
+            "controls",
+            seq=seq,
+            window="writer",
+            incomplete=incomplete,
+            items=[]
+            if incomplete
+            else [dict(id=control, role="AXButton", label="Continue", modal=modal, enabled=True)],
+        )
+        return image
+
+    async def start_button(self, modal=False):
+        initial = self.button_view(2, modal=modal)
+        self.sequence(dict(op="press", id=B), DOWN)
+        self.send("say", text="Advance through the requested stages")
+        await self.until(lambda: len(self.actions()) == 1)
+        self.assertEqual(self.actions()[0]["action"], dict(op="press", id=B))
+        self.receipt(0, 220)
+        return initial
+
+    def static_result(self):
+        image = self.button_view(3, modal=True)
+        self.send("controls", seq=3, window="writer", items=[], static_sheet=True)
+        return image
+
+    async def test_static_sheet_review_can_only_verify_the_result(self):
+        before = await self.start_button(modal=True)
+        after = self.static_result()
+        await self.idle()
+        self.assertEqual(self.calls[-1][-1], outcome_comparison(before, after))
+        self.assertEqual(set(self.calls[-1][1]["completion"]["criteria"]), {"done", "unknown"})
+        self.assertEqual(len(self.actions()), 1)
+        self.metric.assert_any_call("static_sheet_review", 1)
+        self.metric.assert_any_call("stream_completed", 1)
+
+    async def test_static_sheet_rejects_an_attempt_to_continue(self):
+        self.outcomes = ["plan"]
+        await self.start_button(modal=True)
+        self.static_result()
+        await self.idle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.models._reasoning.sequence.await_count, 1)
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_static_sheet_is_not_a_generic_nonmodal_landing(self):
+        await self.start_button()
+        self.static_result()
+        await self.idle()
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_static_sheet_repaint_during_vote_revokes_success(self):
+        await self.start_button(modal=True)
+
+        async def changed(*args):
+            self.button_view(4, modal=True)
+            return {"completion": "done"}
+
+        self.models._decision.ask.side_effect = changed
+        self.static_result()
+        await self.idle()
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_button_pairs_exact_frames_and_discards_buffer(self):
+        before = await self.start_button()
+        after = self.button_view(3)
+        await self.idle()
+        state, questions, image = self.calls[-1]
+        self.assertEqual(image, outcome_comparison(before, after))
+        self.assertEqual(set(questions["completion"]["criteria"]), {"done", "plan", "unknown"})
+        self.assertTrue(state["verify_outcome"])
+        self.assertEqual(len(self.actions()), 1)
+        self.metric.assert_any_call("stream_completed", 1)
+
+    async def test_button_stage_replans_using_only_fresh_view(self):
+        self.outcomes = ["plan", "done"]
+        await self.start_button(modal=True)
+        middle = self.button_view(3, modal=True)
+        await self.until(lambda: len(self.actions()) == 2)
+        self.assertEqual(self.models._reasoning.sequence.await_count, 2)
+        self.assertEqual(self.models._reasoning.sequence.await_args.args[1], middle)
+        self.assertEqual(self.actions()[1]["seq"], 3)
+        self.assertEqual(self.actions()[1]["action"]["op"], "press")
+        self.receipt(1, 320)
+        final = self.button_view(4)
+        await self.idle()
+        self.assertEqual(self.calls[-1][-1], outcome_comparison(middle, final))
+        self.assertNotIn("plan", self.calls[-1][1]["completion"]["criteria"])
+        self.metric.assert_any_call("stream_completed", 1)
+
+    async def test_button_uncertain_stage_never_replays(self):
+        self.outcomes = ["unknown"]
+        await self.start_button(modal=True)
+        self.button_view(3, modal=True)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.session.history[-1]["outcome"], "unknown")
+        self.assertEqual(self.models._reasoning.sequence.await_count, 1)
+
+    async def test_button_size_change_cannot_use_single_frame(self):
+        await self.start_button()
+        self.button_view(3, size=340)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.outcomes, ["done"])
+        self.metric.assert_any_call("goal_pair_unavailable", 1)
+
+    async def test_button_cannot_compare_across_same_title_targets(self):
+        await self.start_button()
+        self.button_view(3, target=B)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertEqual(len(self.actions()), 1)
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_button_repaint_during_vote_revokes_result(self):
+        await self.start_button()
+
+        async def changed(state, questions, image, fmt):
+            self.button_view(4)
+            return {"completion": "done"}
+
+        self.models._decision.ask.side_effect = changed
+        self.button_view(3)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_button_abstention_retains_evidence_and_outage_stops(self):
+        self.models._decision.ask.side_effect = [Abstained({}), TimeoutError]
+        self.models._reasoning.resolve.side_effect = None
+        self.models._reasoning.resolve.return_value = {"completion": "done"}
+        state = {"button_transition": True, "verify_outcome": True}
+        question = {"criteria": {"done": "Verified", "unknown": "Unclear"}}
+        self.assertEqual(await self.models.outcome(state, question, "pair"), "done")
+        self.assertEqual(await self.models.outcome(state, question, "pair"), "unknown")
+        self.models._reasoning.resolve.assert_awaited_once()
+        self.assertEqual(self.models._reasoning.resolve.await_args.args[2], "pair")
+
+    async def test_button_interrupted_second_delivery_is_never_reissued(self):
+        self.outcomes = ["plan", "done"]
+        await self.start_button(modal=True)
+        self.button_view(3, modal=True)
+        await self.until(lambda: len(self.actions()) == 2)
+        self.send(
+            "receipt",
+            id=self.actions()[1]["id"],
+            result="Input refused",
+            reason="interrupted",
+            delivery="unknown",
+        )
+        self.button_view(4)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 2)
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertTrue(self.session.spans[-1]["unconfirmed_operation"])
+
+    async def redraw_during_plan(self, *, votes=("plan", "plan"), repaint=None, fresh=None, modal=True):
+        self.outcomes = list(votes)
+        origin = await self.start_button(modal=modal)
+        middle = self.button_view(3, modal=modal)
+        paint = []
+        press = dict(op="press", id=B)
+
+        async def plan(state, image, publish, *, effort):
+            if not paint:
+                self.assertEqual(image, middle)
+                paint.append(repaint() if repaint else self.button_view(4, modal=modal))
+                # Neither this proposal nor the queued key may survive.
+                actions = [press, DOWN]
+            else:
+                self.assertEqual(image, paint[0])
+                actions = [fresh() if fresh else press]
+            sequence = ActionSequence.model_validate(dict(actions=actions))
+            for action in sequence.actions:
+                publish(action)
+            return sequence
+
+        self.models._reasoning.sequence.side_effect = plan
+        return origin, middle, paint
+
+    async def test_modal_recheck_uses_dispatch_origin_and_replans_from_new_stage(self):
+        origin, middle, paint = await self.redraw_during_plan(votes=("plan", "plan", "done"))
+        await self.until(lambda: len(self.actions()) == 2)
+        self.assertEqual(self.models._reasoning.sequence.await_count, 3)
+        self.assertEqual(self.calls[-2][-1], outcome_comparison(origin, middle))
+        self.assertEqual(self.calls[-1][-1], outcome_comparison(origin, paint[0]))
+        self.assertNotIn("done", self.calls[-1][1]["completion"]["criteria"])
+        self.assertEqual(self.actions()[1]["seq"], 4)
+        self.assertEqual(self.actions()[1]["action"], dict(op="press", id=B))
+        self.receipt(1, 420)
+        end = self.button_view(5)
+        await self.idle()
+        self.assertEqual(self.calls[-1][-1], outcome_comparison(paint[0], end))
+        self.metric.assert_any_call("stream_modal_replanned", 1)
+        self.metric.assert_any_call("stream_completed", 1)
+        self.assertEqual(len(self.actions()), 2)
+
+    async def test_modal_recheck_validation_error_keeps_button_inert(self):
+        await self.redraw_during_plan(votes=("plan", "unknown"))
+        await self.idle()
+        self.metric.assert_any_call("stream_modal_recheck", 1)
+        self.assertFalse(self.outcomes)
+        self.assertEqual(self.models._reasoning.sequence.await_count, 2)
+        self.assertEqual(len(self.actions()), 1)
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_modal_recheck_does_not_accept_a_done_vote(self):
+        await self.redraw_during_plan(votes=("plan", "done"))
+        await self.idle()
+        self.assertFalse(self.outcomes)
+        self.assertEqual(len(self.actions()), 1)
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_modal_recheck_rejects_replacement_control(self):
+        await self.redraw_during_plan(repaint=lambda: self.button_view(4, modal=True, control=A))
+        await self.idle()
+        self.assertEqual(self.outcomes, ["plan"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_modal_recheck_rejects_incomplete_inventory_even_if_restored(self):
+        def change():
+            self.button_view(4, modal=True, incomplete=True)
+            return self.button_view(5, modal=True)
+
+        await self.redraw_during_plan(repaint=change)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["plan"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_modal_recheck_rejects_two_distinct_paints_before_proposal(self):
+        def change():
+            self.button_view(4, modal=True)
+            return self.button_view(5, modal=True)
+
+        await self.redraw_during_plan(repaint=change)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["plan"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_modal_recheck_cannot_repeat_after_replanning(self):
+        def change():
+            self.button_view(5, modal=True)
+            return dict(op="press", id=B)
+
+        await self.redraw_during_plan(fresh=change)
+        await self.idle()
+        self.assertEqual(self.models._reasoning.sequence.await_count, 3)
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_modal_recheck_cannot_substitute_keyboard_input(self):
+        await self.redraw_during_plan(fresh=lambda: DOWN)
+        await self.idle()
+        self.assertEqual(self.models._reasoning.sequence.await_count, 3)
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_modal_recheck_excludes_nonmodal_views(self):
+        await self.redraw_during_plan(modal=False)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["plan"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_modal_recheck_cannot_move_to_a_same_title_window(self):
+        await self.redraw_during_plan(repaint=lambda: self.button_view(4, modal=True, target=B))
+        await self.idle()
+        self.assertEqual(self.outcomes, ["plan"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_modal_recheck_rejects_repaint_while_waiting_for_input(self):
+        async def changed():
+            self.button_view(5, modal=True)
+
+        def fresh():
+            self.session.desktop.before_input = changed
+            return dict(op="press", id=B)
+
+        await self.redraw_during_plan(fresh=fresh)
+        await self.idle()
+        self.metric.assert_any_call("stream_modal_replanned", 1)
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_modal_recheck_rejects_repaint_mid_comparison(self):
+        await self.redraw_during_plan()
+
+        async def vote(state, questions, *args):
+            if "completion" in questions and "done" not in questions["completion"]["criteria"]:
+                self.button_view(5, modal=True)
+            return await self.vote(state, questions, *args)
+
+        self.models._decision.ask.side_effect = vote
+        await self.idle()
+        self.assertEqual(self.models._reasoning.sequence.await_count, 2)
+        self.assertFalse(self.outcomes)
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_modal_recheck_takeover_cancels_review(self):
+        await self.redraw_during_plan()
+
+        async def vote(state, questions, *args):
+            if "completion" in questions and "done" not in questions["completion"]["criteria"]:
+                self.started.set()
+                await self.release.wait()
+            return await self.vote(state, questions, *args)
+
+        self.models._decision.ask.side_effect = vote
+        await asyncio.wait_for(self.started.wait(), 1)
+        self.send("takeover", serial=1)
+        self.release.set()
+        await self.session.close()
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_button_repaint_then_restore_during_planning_retires_stage(self):
+        self.outcomes = ["plan"]
+        await self.start_button(modal=True)
+        self.button_view(3, modal=True)
+
+        async def repaint(state, image, publish, *, effort):
+            self.button_view(4, modal=True)
+            self.send(
+                "frame",
+                app="com.apple.TextEdit",
+                window="writer",
+                seq=5,
+                image=image,
+                captured_at_ns=500,
+                target=A,
+                windows=[WINDOW],
+            )
+            self.send(
+                "controls",
+                seq=5,
+                window="writer",
+                items=[dict(id=B, role="AXButton", label="Continue", modal=True, enabled=True)],
+            )
+            plan = ActionSequence.model_validate(dict(actions=[dict(op="press", id=B)]))
+            publish(plan.actions[0])
+            return plan
+
+        self.models._reasoning.sequence.side_effect = repaint
+        await self.idle()
+        self.assertEqual(self.models._reasoning.sequence.await_count, 2)
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_button_incomplete_scan_retires_comparison_even_after_recovery(self):
+        await self.start_button(modal=True)
+        self.button_view(3, modal=True, incomplete=True)
+        self.button_view(4, modal=True)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_button_modal_controls_cannot_end_observation_mid_paint(self):
+        before = await self.start_button(modal=True)
+        self.button_view(3, modal=True)
+        await asyncio.sleep(0.04)
+        self.assertFalse(any("completion" in q for _, q, _ in self.calls))
+        after = self.button_view(4, modal=True)
+        await self.idle()
+        self.assertEqual(self.calls[-1][-1], outcome_comparison(before, after))
+        self.assertEqual(len(self.actions()), 1)
+
+    async def sheet_press(self):
+        self.button_view(2, modal=True, parent=True)
+        self.routing.update(window="w0", distinction="front")
+        self.sequence(dict(op="press", id=B), DOWN)
+        self.send("say", text="Complete this wizard")
+        await self.until(lambda: len(self.actions()) == 1)
+        self.receipt(0, 220)
+        await self.until(lambda: self.session.desktop.dispatch_timing is not None)
+        return dict(press=self.actions()[0]["id"], parent=B, turn=self.session.turn)
+
+    async def test_sheet_return_only_checks_current_parent_and_drops_buffer(self):
+        self.send("view_changed", sheet_return=await self.sheet_press())
+        self.assertIsNone(self.session.desktop.frame)
+        after = self.button_view(3, target=B)
+        await self.idle()
+        state, questions, image = self.calls[-1]
+        self.assertEqual(image, after)
+        self.assertTrue(state["sheet_return"])
+        self.assertEqual(set(questions["completion"]["criteria"]), {"done", "unknown"})
+        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.session.history[-1]["outcome"], "done")
+        self.metric.assert_any_call("stream_completed", 1)
+        self.assertFalse(any(e["event"] == "target_window" for e in self.events))
+
+    async def test_sheet_return_never_continues_even_on_plan_vote(self):
+        self.outcomes = ["plan"]
+        self.send("view_changed", sheet_return=await self.sheet_press())
+        self.button_view(3, target=B)
+        await self.idle()
+        self.assertEqual(self.outcomes, [])
+        self.assertEqual(len(self.actions()), 1)
+        self.assertTrue(self.session.spans[-1]["unconfirmed_operation"])
+
+    async def test_sheet_return_wrong_parent_never_reaches_the_model(self):
+        self.send("view_changed", sheet_return=await self.sheet_press())
+        self.button_view(3, target="c" * 16)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertTrue(self.session.spans[-1]["unconfirmed_operation"])
+
+    async def test_sheet_return_stale_receipt_uses_ordinary_revocation(self):
+        proof = await self.sheet_press()
+        self.send("view_changed", sheet_return=proof | {"press": "old"})
+        self.assertGreater(self.session.turn, proof["turn"])
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertNotIn("work", self.session.jobs)
+
+    async def test_sheet_return_wrong_turn_is_revoked(self):
+        proof = await self.sheet_press()
+        self.send("view_changed", sheet_return=proof | {"turn": proof["turn"] + 1})
+        self.assertGreater(self.session.turn, proof["turn"])
+        self.assertEqual(self.outcomes, ["done"])
+
+    async def test_sheet_return_new_dialog_does_not_reach_model(self):
+        self.send("view_changed", sheet_return=await self.sheet_press())
+        self.button_view(3, target=B, modal=True)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_sheet_return_takeover_cancels_read_only_vote(self):
+        self.send("view_changed", sheet_return=await self.sheet_press())
+
+        async def held(*args, **kwargs):
+            self.started.set()
+            await self.release.wait()
+            return {"completion": "done"}
+
+        self.models._decision.ask.side_effect = held
+        self.button_view(3, target=B)
+        await asyncio.wait_for(self.started.wait(), 1)
+        prior = self.session.history[-1]
+        self.send("takeover", serial=1)
+        self.release.set()
+        await self.session.close()
+        self.assertNotEqual(prior["outcome"], "done")
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_sheet_return_switch_away_and_back_has_no_review(self):
+        self.send("view_changed", sheet_return=await self.sheet_press())
+        self.button_view(3, target="c" * 16)
+        self.button_view(4, target=B)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_sheet_return_expired_after_second_change(self):
+        proof = await self.sheet_press()
+        self.send("view_changed", sheet_return=proof)
+        self.send("view_changed", sheet_return=proof)
+        self.button_view(3, target=B)
+        self.assertGreater(self.session.turn, proof["turn"])
+        self.assertNotIn("work", self.session.jobs)
+        self.assertEqual(self.outcomes, ["done"])

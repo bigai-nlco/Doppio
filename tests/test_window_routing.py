@@ -166,6 +166,58 @@ class WindowAdapter(unittest.IsolatedAsyncioTestCase):
             await route.bind(Mock(desktop=self.desktop), "command")
         self.assertFalse(self.emitted)
 
+    def dialog_route(self, seq=2, *, modal=True, incomplete=False, sequenced=True):
+        entries = WINDOWS + (WindowEntry(key=C, name="TextEdit", front=False),)
+        self.desktop.observe(frame(seq, windows=entries))
+        self.desktop.labels(
+            Controls(
+                event="controls",
+                epoch=1,
+                window="window-" + A,
+                seq=seq if sequenced else None,
+                incomplete=incomplete,
+                items=[]
+                if incomplete
+                else [dict(role="AXButton", id=B, label="Private title", modal=modal, enabled=True)],
+            )
+        )
+        return WindowRoute.snapshot(self.desktop.frame, entries, None)
+
+    async def test_scoped_dialog_is_only_a_foreground_hint(self):
+        route = self.dialog_route()
+        questions = {}
+        route.include(questions)
+        context = route.routing_context()
+        self.assertTrue(context["foreground_dialog"])
+        self.assertIn("active modal dialog", questions["window"]["criteria"]["w0"])
+        self.assertNotIn("dialog", questions["window"]["criteria"]["w2"])
+        self.assertNotIn("w0", context["unique_choices"])
+        for value in (A, B, C, "Private title", route.frame.image):
+            self.assertNotIn(value, str((context, questions)))
+        work = Mock(desktop=self.desktop)
+        for choice, distinction in (("ask", "front"), ("w0", "unclear"), ("w2", "front")):
+            route.choice, route.distinction = choice, distinction
+            with self.assertRaises(MissingTarget):
+                await route.bind(work, "command")
+        route.choice, route.distinction = "w0", "front"
+        self.assertEqual(await route.bind(work, "command"), "command")
+        self.assertFalse(self.emitted)
+
+    def test_dialog_hint_needs_complete_sequenced_modal_controls(self):
+        for seq, kwargs in enumerate(
+            (dict(modal=False), dict(incomplete=True), dict(sequenced=False)), 2
+        ):
+            route = self.dialog_route(seq, **kwargs)
+            self.assertNotIn("foreground_dialog", route.routing_context())
+
+    async def test_dialog_replaced_during_window_vote_revokes_choice(self):
+        route = self.dialog_route()
+        route.choice, route.distinction = "w0", "front"
+        self.dialog_route(3, modal=False)
+        with self.assertRaises(MissingTarget):
+            await route.bind(Mock(desktop=self.desktop), "command")
+        self.assertFalse(self.emitted)
+
     def test_current_document_is_a_foreground_reference_even_with_duplicate_apps(self):
         windows = WINDOWS + (WindowEntry(key=C, name="TextEdit", front=False),)
         route = WindowRoute.snapshot(self.desktop.frame, windows, C)

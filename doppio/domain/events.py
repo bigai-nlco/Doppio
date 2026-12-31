@@ -108,10 +108,21 @@ class Controls(Message):
     editor: bool = False
     shortcut_scope: Literal["timeline", "drawing"] | None = None
     incomplete: bool = False
+    static_sheet: bool = False
     document_focus: str | None = Field(default=None, pattern="^[0-9a-f]{16}$")
 
     @model_validator(mode="after")
     def check_coverage(self):
+        if self.static_sheet and (
+            self.seq is None
+            or self.items
+            or self.incomplete
+            or self.document_focus
+            or self.service
+            or self.editor
+            or self.shortcut_scope
+        ):
+            raise ValueError("A static sheet requires an empty sequenced snapshot without input hints")
         if any(
             item.listing_peer and (item.role != "AXLink" or self.seq is None or not self.service)
             for item in self.items
@@ -170,8 +181,15 @@ class Takeover(Message):
     serial: Epoch
 
 
+class SheetReturn(Strict):
+    press: str = Field(min_length=1, max_length=128)
+    parent: WindowKey
+    turn: Epoch
+
+
 class ViewChanged(Message):
     event: Literal["view_changed"]
+    sheet_return: SheetReturn | None = None
 
 
 class Receipt(Message):

@@ -38,6 +38,15 @@ class UnverifiedReaction(Rejected):
     """An acknowledged input has no reliable screen evidence. Never replay it."""
 
 
+class SheetClosed(UnverifiedReaction):
+    """An exact sheet return can only end the turn with a read-only review."""
+
+    def __init__(self, parent: str, after: int):
+        super().__init__("The sheet closed. The result needs verification.")
+        self.parent = parent
+        self.after = after
+
+
 class BoardNotPosted(Rejected):
     """The native lease or frame check refused an arrow before any input was posted."""
 

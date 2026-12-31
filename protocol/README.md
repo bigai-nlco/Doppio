@@ -6,6 +6,10 @@ offline after setup. They need no credentials, desktop permissions or live model
 
 The shared examples include a successful field receipt with `next_input` and the following scoped `continue_from` proposal. Both peers must ship together. The Mac retains all AX ownership evidence locally.
 
+The fixtures also cover plain `view_changed` and the optional `sheet_return` proof. The proof binds a receipt ID, opaque parent key and turn for read-only outcome review. It never authorizes a window switch or a new action.
+
+The `controls.static_sheet` example covers a sequenced native modal result with no actionable controls. Python checks incompatible fields and Swift checks the emitted record against the shared fixture.
+
 ## What the checks cover
 
 The [v3 schema](doppio-protocol.v3.json) describes one JSON record on either inherited

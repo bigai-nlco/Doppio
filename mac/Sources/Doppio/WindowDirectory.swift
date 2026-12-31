@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import CryptoKit
+import OSLog
 
 /// Window titles, document paths, coordinates and native handles stay on the Mac.
 /// A key names one exact surface in this process. It never grants input authority.
@@ -129,6 +130,98 @@ enum WindowDirectory {
       AXValueGetValue(pair[1] as! AXValue, .cgSize, &size), size.width > 0, size.height > 0
     else { return nil }
     return CGRect(origin: origin, size: size)
+  }
+
+  /// An AXSheet must be an actual child of this exact window before the press.
+  /// App name, z-order, and being the only other window are never sufficient.
+  struct SheetOwner {
+    static let log = Logger(subsystem: "dev.doppio.companion", category: "SheetReturn")
+    // The closing animation may resize the departing sheet. This can
+    // only start revocation. A different window cannot stand in for it.
+    func canRetire(change: Surface) -> Bool {
+      change == parent
+        || (change.app == sheet.app && change.pid == sheet.pid && change.id == sheet.id)
+    }
+
+    func destination(change: Surface, front: Surface?) -> Surface? {
+      guard change == parent, front == parent else { return nil }
+      return parent
+    }
+
+    let sheet: Surface
+    let parent: Surface
+    let element: AXUIElement
+
+    static func candidate(sheet: Surface, bounds: CGRect, windows: [Surface]) -> Surface? {
+      let matches = windows.filter {
+        $0.pid == sheet.pid && $0.app == sheet.app && $0.id != sheet.id
+          && WindowDirectory.matches(bounds, $0.bounds)
+      }
+      guard matches.count == 1, windows.contains(sheet) else { return nil }
+      return matches.first
+    }
+
+    func returned(on change: Surface) -> Bool {
+      guard permitted, destination(change: change, front: Surface.front()) != nil else {
+        Self.log.notice("Sheet return lacked a matching foreground")
+        return false
+      }
+      let app = AXUIElementCreateApplication(parent.pid)
+      guard AXUIElementSetMessagingTimeout(app, 0.05) == .success,
+        let focused = Accessibility.attribute(app, kAXFocusedWindowAttribute),
+        CFGetTypeID(focused) == AXUIElementGetTypeID(), CFEqual(focused, element)
+      else {
+        Self.log.notice("Sheet return lacked matching AX focus")
+        return false
+      }
+      let inventory = rows()
+      guard let bounds = WindowDirectory.bounds(element, pid: parent.pid),
+        WindowDirectory.matches(bounds, parent.bounds),
+        uniqueGeometry(parent, in: inventory),
+        !inventory.contains(where: { $0[kCGWindowNumber as String] as? CGWindowID == sheet.id })
+      else {
+        Self.log.notice("Parent geometry or sheet retirement unverified")
+        return false
+      }
+      return Surface.front() == parent && permitted
+    }
+  }
+
+  static func sheetOwner(_ item: Control, on sheet: Surface) -> SheetOwner? {
+    guard let dialog = item.dialog, item.role == "AXButton", permitted else { return nil }
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+    var node = item.element
+    for _ in 0..<24 {
+      guard !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline,
+        AXUIElementSetMessagingTimeout(node, 0.04) == .success,
+        let ancestor = Accessibility.attribute(node, kAXParentAttribute),
+        CFGetTypeID(ancestor) == AXUIElementGetTypeID()
+      else { return nil }
+      let parent = ancestor as! AXUIElement
+      if CFHash(node) == dialog {
+        guard Accessibility.attribute(node, kAXRoleAttribute) as? String == kAXSheetRole,
+          let frame = bounds(node, pid: sheet.pid), matches(frame, sheet.bounds),
+          let owner = bounds(parent, pid: sheet.pid),
+          Accessibility.attribute(parent, kAXRoleAttribute) as? String == kAXWindowRole,
+          Accessibility.attribute(parent, kAXSubroleAttribute) as? String
+            == kAXStandardWindowSubrole,
+          let target = SheetOwner.candidate(sheet: sheet, bounds: owner, windows: list())
+        else {
+          SheetOwner.log.notice("No unambiguous AX sheet parent")
+          return nil
+        }
+        let inventory = rows()
+        guard uniqueGeometry(sheet, in: inventory), uniqueGeometry(target, in: inventory),
+          ProcessInfo.processInfo.systemUptime < deadline
+        else {
+          SheetOwner.log.notice("Parent inventory expired or ambiguous")
+          return nil
+        }
+        return SheetOwner(sheet: sheet, parent: target, element: parent)
+      }
+      node = parent
+    }
+    return nil
   }
 
   /// Only a complete, unique AX lookup can authorize work behind another

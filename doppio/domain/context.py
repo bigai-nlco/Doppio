@@ -29,6 +29,7 @@ class WaitScan:
     modal: bool
     bindings: tuple[ControlBinding, ...]
     tab_origin: str | None
+    static_sheet: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +156,10 @@ class DispatchTiming:
     selection_unchanged: bool = False
     next_input: str | None = None
     continuation_id: str | None = None
+    # Local only. Revalidation can replace the planner's original pixels.
+    button_frame: Frame | None = field(default=None, repr=False, compare=False)
+
+    button_id: str | None = field(default=None, repr=False, compare=False)
 
     def elapsed_ms(self, frame: Frame) -> int | None:
         """Age of these exact pixels relative to the last input on the same native clock."""

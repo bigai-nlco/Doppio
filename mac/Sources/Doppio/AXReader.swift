@@ -9,6 +9,7 @@ enum AXScanFailure: Error {
 /// empty one, including when a previously visited button appeared unique.
 enum AXScan {
   case complete([Control])
+  case staticSheet
   case incomplete(AXScanFailure)
 
   var controls: [Control] {
@@ -186,6 +187,10 @@ struct AXReader {
     var index = 0
     var found = [Control]()
     var dialogs = Set<CFHashCode>()
+    // Only a full walk of the focused native sheet can attest a text-only
+    // result. A filtered, hidden or unreadable control is not proof of absence.
+    var staticSheet = !webDocument && roots.count == 1 && target.app != Chrome.bundle
+    var hasText = false
     var panel: CFHashCode?
     do {
       while index < queue.count {
@@ -207,7 +212,15 @@ struct AXReader {
         if role == "AXSecureTextField" || subrole == "AXSecureTextField"
           || attrs[kAXHiddenAttribute] as? Bool == true
         {
+          staticSheet = false
           continue
+        }
+        if index == 1 {
+          staticSheet = staticSheet && role == "AXSheet"
+        } else if role == "AXStaticText" {
+          hasText = true
+        } else if role != "AXGroup" {
+          staticSheet = false
         }
         var owner = ancestor
         if Accessibility.isDialog(
@@ -215,6 +228,7 @@ struct AXReader {
         {
           let rect = try Self.bounds(attributes(node, [kAXPositionAttribute, kAXSizeAttribute]))
           try check()
+          staticSheet = staticSheet && index == 1 && WindowDirectory.matches(rect, target.bounds)
           guard rect.intersects(target.bounds) else { continue }
           owner = CFHash(node)
           if webDocument
@@ -243,7 +257,8 @@ struct AXReader {
       }
       try check()
       let scoped = Accessibility.scoped(found, dialogs: dialogs)
-      // An empty modal cannot be represented as a list of modal controls.
+      if staticSheet && hasText && dialogs.count == 1 && found.isEmpty { return .staticSheet }
+      // Other empty modals cannot be represented as a list of modal controls.
       guard dialogs.isEmpty || !scoped.isEmpty else { throw AXScanFailure.ambiguousDialog }
       return .complete(scoped)
     } catch let reason as AXScanFailure {
