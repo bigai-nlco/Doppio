@@ -778,14 +778,23 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.metric.assert_any_call("goal_completion_pending", 1)
 
     def button_view(
-        self, seq, *, modal=False, target=A, size=320, incomplete=False, parent=False, control=B
+        self,
+        seq,
+        *,
+        modal=False,
+        target=A,
+        size=320,
+        incomplete=False,
+        parent=False,
+        control=B,
+        web=False,
     ):
         buf = io.BytesIO()
         Image.new("RGB", (size, 280), (seq * 30, 80, 20)).save(buf, "PNG")
         image = base64.b64encode(buf.getvalue()).decode()
         self.send(
             "frame",
-            app="com.apple.TextEdit",
+            app="com.google.Chrome" if web else "com.apple.TextEdit",
             window="writer",
             seq=seq,
             image=image,
@@ -799,14 +808,15 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             seq=seq,
             window="writer",
             incomplete=incomplete,
+            service="other" if web and not incomplete else None,
             items=[]
             if incomplete
             else [dict(id=control, role="AXButton", label="Continue", modal=modal, enabled=True)],
         )
         return image
 
-    async def start_button(self, modal=False):
-        initial = self.button_view(2, modal=modal)
+    async def start_button(self, modal=False, *, web=False):
+        initial = self.button_view(2, modal=modal, web=web)
         self.sequence(dict(op="press", id=B), DOWN)
         self.send("say", text="Advance through the requested stages")
         await self.until(lambda: len(self.actions()) == 1)
@@ -884,6 +894,50 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-1][-1], outcome_comparison(middle, final))
         self.assertNotIn("plan", self.calls[-1][1]["completion"]["criteria"])
         self.metric.assert_any_call("stream_completed", 1)
+
+    async def test_web_dialog_dismissal_discards_queue_and_replans_from_page(self):
+        self.outcomes = ["plan", "done"]
+        before = await self.start_button(modal=True, web=True)
+        edit = dict(op="press", id="c" * 16)
+        self.sequence(edit)
+        page = self.button_view(3, web=True, control=edit["id"])
+        await self.until(lambda: len(self.actions()) == 2 or "work" not in self.session.jobs)
+        self.assertIn("plan", self.calls[-1][1]["completion"]["criteria"])
+        self.assertEqual(self.calls[-1][-1], outcome_comparison(before, page))
+        self.assertEqual(self.models._reasoning.sequence.await_count, 2)
+        self.assertEqual(self.models._reasoning.sequence.await_args.args[1], page)
+        self.assertEqual(self.actions()[1]["seq"], 3)
+        self.assertEqual(self.actions()[1]["action"], edit)
+        self.receipt(1, 320)
+        self.button_view(4, web=True)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 2)
+        self.metric.assert_any_call("stream_completed", 1)
+
+    async def test_web_dialog_dismissal_cannot_plan_on_another_window(self):
+        self.outcomes = ["plan"]
+        await self.start_button(modal=True, web=True)
+        self.button_view(3, web=True, target=B)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["plan"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_web_dialog_dismissal_cannot_use_an_incomplete_scan(self):
+        self.outcomes = ["plan"]
+        await self.start_button(modal=True, web=True)
+        self.button_view(3, web=True, incomplete=True)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["plan"])
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_web_dialog_dismissal_unknown_does_not_continue(self):
+        self.outcomes = ["unknown"]
+        await self.start_button(modal=True, web=True)
+        self.button_view(3, web=True)
+        await self.idle()
+        self.assertEqual(self.outcomes, [])
+        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.models._reasoning.sequence.await_count, 1)
 
     async def test_button_uncertain_stage_never_replays(self):
         self.outcomes = ["unknown"]

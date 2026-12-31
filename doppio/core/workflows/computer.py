@@ -535,7 +535,11 @@ async def button_completion(work: Work, text: str, before: Frame, frame: Frame, 
         if not was_modal or not frame.target or frame.app == "com.google.Chrome":
             return "unknown"
         desktop.metric("static_sheet_review", 1)
-    elif frame.wait_scan and (not was_modal or frame.wait_scan.modal):
+    elif frame.wait_scan and (
+        not was_modal or frame.wait_scan.modal or frame.app == "com.google.Chrome"
+    ):
+        # A web dialog can dismiss in place. Only a fresh plan may use the
+        # newly scanned page. Native sheet dismissal remains terminal.
         choices["plan"] = (
             "The previous step visibly succeeded AND a distinct new stage still requires work "
             "explicitly requested by the user. A repeated label alone is insufficient."
