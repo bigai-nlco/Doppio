@@ -333,6 +333,9 @@ async def field_dialog_plan(work: Work, state: dict, frame: Frame, target: str, 
             "app",
             "preferences",
             "task_progress",
+            "verify_outcome",
+            "new_buttons",
+            "navigation_progress",
             "activated_labels",
             "pending_question",
         )
@@ -340,7 +343,7 @@ async def field_dialog_plan(work: Work, state: dict, frame: Frame, target: str, 
     }
     evidence["controls"] = [c for c in state["controls"] if c["id"] == target]
     evidence["available_ops"] = ["ask", "done", "fail", "press"]
-    work.desktop.metric("dialog_field_plan", 1)
+    work.desktop.metric("goal_transition", 1)
     proposal = await work.models.reason(evidence, frame.image, effort=work.settings.effort)
     work.ui.check_current()
     if len(proposal.alternatives) != 1 or not isinstance(proposal.alternatives[0], Press):

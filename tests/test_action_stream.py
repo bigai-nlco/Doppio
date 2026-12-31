@@ -543,6 +543,9 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
         async def reason(state, image, **kwargs):
             self.assertEqual(image, self.session.desktop.frame.image)
+            self.assertTrue(state["verify_outcome"])
+            self.assertEqual(state["new_buttons"], [target])
+            self.assertEqual(set(state["available_ops"]), {"press", "ask", "fail", "done"})
             self.assertEqual([c["id"] for c in state["controls"] if c["role"] == "AXButton"], [target])
             self.assertNotIn(B, json.dumps(state))
             votes.append("plan")
