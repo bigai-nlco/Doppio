@@ -14,6 +14,10 @@ from .gateway import Models
 from .vision import TextDetail, target_detail
 
 
+def _visual_outcome(state: dict) -> bool:
+    return any(state.get(key) for key in ("button_transition", "sheet_return", "dialog_follow_up"))
+
+
 def _text_veto(votes: dict[str, str]) -> str | None:
     """Identify a binding negative even when other questions abstained."""
     if votes.get("safe") == "deny":
@@ -73,7 +77,7 @@ class DesktopModels(Models):
 
     async def outcome(self, state: dict, question: dict, image: str) -> str:
         """Only a visual comparison may escalate an abstention. Never retry a failed input."""
-        if state.get("button_transition") or state.get("sheet_return"):
+        if _visual_outcome(state):
             if not image:
                 return "unknown"
             try:
@@ -205,7 +209,7 @@ class DesktopModels(Models):
             # An unavailable or malformed prediction has no authority. No retries
             # with a different API key, model alias, or lower confidence threshold.
             self.metric("decision_unavailable", 1)
-            if state.get("button_transition") or state.get("sheet_return"):
+            if _visual_outcome(state):
                 return {}
             accepted = {}
         if "look_back" in accepted:

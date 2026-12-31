@@ -42,6 +42,13 @@ import Carbon
           ? BrowserFields.at(item.point, on: surface)
           : BrowserFields.named(at: item.point, on: surface)
         guard BrowserFields.matches(item, hit: target) else { return false }
+      } else if !item.id.isEmpty {
+        // Chrome can initially return a layout group at a new point. Bind
+        // that lookup to the same document before the system-wide hit tests.
+        guard let owner = Accessibility.document(surface, at: item.point), CFEqual(owner, page),
+          let bounds = BrowserFields.bounds(of: item.element),
+          CGPoint(x: bounds.midX, y: bounds.midY) == item.point
+        else { return false }
       }
       guard let hit = Chrome.webTarget(item.point, on: surface), !hit.send,
         Accessibility.attribute(current, kAXURLAttribute) as? URL == hit.page,

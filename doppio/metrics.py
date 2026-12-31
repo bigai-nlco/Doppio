@@ -117,6 +117,7 @@ DECISION_SIGNALS = {
     "sheet_return",
     "sheet_review",
     "static_sheet_review",
+    "web_dialog_review",
     "review_image_reused",
     "goal_scan_timeout",
     "goal_review",

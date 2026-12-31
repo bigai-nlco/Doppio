@@ -903,6 +903,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         page = self.button_view(3, web=True, control=edit["id"])
         await self.until(lambda: len(self.actions()) == 2 or "work" not in self.session.jobs)
         self.assertIn("plan", self.calls[-1][1]["completion"]["criteria"])
+        self.metric.assert_any_call("web_dialog_review", 1)
         self.assertEqual(self.calls[-1][-1], outcome_comparison(before, page))
         self.assertEqual(self.models._reasoning.sequence.await_count, 2)
         self.assertEqual(self.models._reasoning.sequence.await_args.args[1], page)
@@ -913,6 +914,59 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         await self.idle()
         self.assertEqual(len(self.actions()), 2)
         self.metric.assert_any_call("stream_completed", 1)
+
+    async def start_web_follow_up(self):
+        self.outcomes = ["plan", "done"]
+        await self.start_button(modal=True, web=True)
+        self.sequence(UP)
+        page = self.button_view(3, web=True)
+        await self.until(lambda: len(self.actions()) == 2 or "work" not in self.session.jobs)
+        self.assertEqual(self.actions()[1]["action"]["key"], "pageup")
+        self.receipt(1, 320)
+        return page
+
+    async def test_web_follow_up_compares_revealed_page_without_direct_actions(self):
+        page = await self.start_web_follow_up()
+        final = self.button_view(4, web=True)
+        await self.idle()
+        state, questions, image = self.calls[-1]
+        self.assertTrue(state["dialog_follow_up"])
+        self.assertFalse(state["button_transition"])
+        self.assertEqual(image, outcome_comparison(page, final))
+        self.assertEqual(set(questions["completion"]["criteria"]), {"done", "plan", "unknown"})
+        self.metric.assert_any_call("stream_completed", 1)
+
+    async def test_web_follow_up_incomplete_scan_never_certifies_or_repeats(self):
+        await self.start_web_follow_up()
+        self.button_view(4, web=True, incomplete=True)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 2)
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_web_follow_up_repaint_during_vote_revokes_completion(self):
+        await self.start_web_follow_up()
+
+        async def changed(*args):
+            self.button_view(5, web=True)
+            return {"completion": "done"}
+
+        self.models._decision.ask.side_effect = changed
+        self.button_view(4, web=True)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 2)
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_web_follow_up_only_escalates_an_abstention(self):
+        state = {"dialog_follow_up": True, "verify_outcome": True}
+        question = {"criteria": {"done": "Verified", "unknown": "Unclear"}}
+        self.models._decision.ask.side_effect = [Abstained({}), {"completion": "unknown"}, TimeoutError]
+        self.models._reasoning.resolve.side_effect = None
+        self.models._reasoning.resolve.return_value = {"completion": "done"}
+        for expected in ("done", "unknown", "unknown"):
+            self.assertEqual(await self.models.outcome(state, question, "pair"), expected)
+        self.models._reasoning.resolve.assert_awaited_once()
+        self.assertEqual(self.models._reasoning.resolve.await_args.args[2], "pair")
 
     async def test_web_dialog_dismissal_cannot_plan_on_another_window(self):
         self.outcomes = ["plan"]

@@ -351,6 +351,23 @@ final class AXScanTests: XCTestCase {
     XCTAssertTrue(scan().controls.isEmpty)
   }
 
+  func testWebAlertDialogScopesButtonsEvenWithoutModalAttribute() throws {
+    let web = Surface(app: Chrome.bundle, pid: target.pid, id: target.id, bounds: target.bounds)
+    childRequest = 129
+    add("AXButton", title: "Behind")
+    let alert = add("AXGroup")
+    attributes[CFHash(alert)]?[kAXSubroleAttribute] = "AXApplicationAlertDialog" as NSString
+    add("AXButton", title: "Cancel", to: add("AXGroup", to: alert))
+    let page = Accessibility.scanTree(
+      web, root: root, reader: reader, pageURL: URL(string: "https://example.org/"))
+    XCTAssertNil(page.failure)
+    XCTAssertEqual(page.controls.map(\.title), ["Cancel"])
+    let button = try XCTUnwrap(page.controls.first)
+    XCTAssertEqual(button.dialog, CFHash(alert))
+    XCTAssertEqual(button.json["modal"] as? Bool, true)
+    XCTAssertFalse(AXReader.isPanel("AXGroup", "AXApplicationAlertDialog", modal: false))
+  }
+
   func testModelessWebPanelRetainsScopedNamesAndNoActions() throws {
     let web = Surface(app: Chrome.bundle, pid: target.pid, id: target.id, bounds: target.bounds)
     let url = URL(string: "https://example.org/notes")!

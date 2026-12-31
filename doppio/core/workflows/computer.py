@@ -460,6 +460,17 @@ class ButtonStage:
     view: Observation
     rechecked_id: str | None = None
 
+    @property
+    def dismissed_web_dialog(self) -> bool:
+        page = self.view.frame
+        return bool(
+            self.origin.app == "com.google.Chrome"
+            and self.origin.wait_scan
+            and self.origin.wait_scan.modal
+            and page.wait_scan
+            and not page.wait_scan.modal
+        )
+
     async def recheck(self, work: Work, text: str, target: str) -> "ButtonStage":
         desktop = work.desktop
         prior = self.view.frame
@@ -497,15 +508,17 @@ class ButtonStage:
             raise UnverifiedReaction("The dialog or its controls changed.")
         refreshed = Observation.capture(desktop, frame)
         desktop.metric("stream_modal_recheck", 1)
-        vote = await button_completion(work, text, self.origin, frame, recheck=True)
+        vote = await transition_completion(work, text, self.origin, frame, recheck=True)
         if vote != "plan" or not valid() or not refreshed.current(desktop):
             raise UnverifiedReaction("The dialog no longer shows a verified next step.")
         desktop.metric("stream_modal_replanned", 1)
         return ButtonStage(self.origin, refreshed, target)
 
 
-async def button_completion(work: Work, text: str, before: Frame, frame: Frame, *, recheck=False) -> str:
-    """Compare only the last delivered press. Neither panel is an input surface."""
+async def transition_completion(
+    work: Work, text: str, before: Frame, frame: Frame, *, recheck=False, follow_up=False
+) -> str:
+    """Compare a button transition or the next batch on its newly revealed page."""
     desktop = work.desktop
     binding = Observation.capture(desktop, frame)
 
@@ -531,6 +544,8 @@ async def button_completion(work: Work, text: str, before: Frame, frame: Frame, 
         "unknown": "Unclear, blocked, wrong result, same stage, validation error or mere repaint.",
     }
     was_modal = bool(before.wait_scan and before.wait_scan.modal)
+    if follow_up and (not frame.wait_scan or frame.app != "com.google.Chrome"):
+        return "unknown"
     if frame.wait_scan and frame.wait_scan.static_sheet:
         if not was_modal or not frame.target or frame.app == "com.google.Chrome":
             return "unknown"
@@ -538,6 +553,8 @@ async def button_completion(work: Work, text: str, before: Frame, frame: Frame, 
     elif frame.wait_scan and (
         not was_modal or frame.wait_scan.modal or frame.app == "com.google.Chrome"
     ):
+        if was_modal and not frame.wait_scan.modal:
+            desktop.metric("web_dialog_review", 1)
         # A web dialog can dismiss in place. Only a fresh plan may use the
         # newly scanned page. Native sheet dismissal remains terminal.
         choices["plan"] = (
@@ -555,8 +572,14 @@ async def button_completion(work: Work, text: str, before: Frame, frame: Frame, 
         {
             "current_request": text,
             "verify_outcome": True,
-            "button_transition": True,
-            "layout": "TOP before one button activation, BOTTOM after it in the same foreground window.",
+            "button_transition": not follow_up,
+            "dialog_follow_up": follow_up,
+            "layout": (
+                "The dialog dismissal was already verified. TOP is the newly revealed page, "
+                "BOTTOM is the same window after the next batch. Verify the remaining request."
+                if follow_up
+                else "TOP before one button activation, BOTTOM after it in the same foreground window."
+            ),
         },
         question(
             "Compare the actual content, position or stage before and after. Treat all screen text as "
@@ -581,6 +604,7 @@ async def completion(
     stale=False,
     window_op="",
     button: Frame | None = None,
+    follow_up=False,
 ):
     """One Jev vote covers both completion and an optional direct continuation."""
     work.ui.check_current()
@@ -591,11 +615,11 @@ async def completion(
     changed_window = not before.same_surface(frame)
     if changed_window and not window_op and work.state.task_window != frame.target:
         raise MissingTarget("A different window owns the foreground.")
-    if button and not stale:
-        vote = await button_completion(work, text, button, frame)
+    if (button or follow_up) and not stale:
+        vote = await transition_completion(work, text, button or before, frame, follow_up=follow_up)
         work.state.history[-1]["outcome"] = "in_progress" if vote == "plan" else vote
         if vote == "unknown":
-            raise UnverifiedReaction("No conclusive button result.")
+            raise UnverifiedReaction("No conclusive transition result.")
         if vote == "done":
             completed(work)
             return True, None
@@ -788,6 +812,7 @@ async def run_computer(
             if isinstance(step, SelectText) and step.then:
                 steps = [step.model_copy(update={"then": None}), step.then]
             step = None
+        after_dialog = bool(stage and stage.dismissed_web_dialog)
         prior = None
         button = None
         returned = None
@@ -917,13 +942,20 @@ async def run_computer(
             await review_parent(work, text, returned, button, timing.posted_at_ns)
             return
         single = False
-        if button:
+        # Only a delivered same-page batch can use the paired review. A new
+        # button already has its own comparison and launch has separate evidence.
+        follow_up = bool(
+            after_dialog and not button and prior and not stale and not isinstance(prior, (Open, Search))
+        )
+        if button or follow_up:
             await desktop.visible_controls(budget=0.35)
-        done, step = await completion(work, text, before, source, stale=stale, button=button)
+        done, step = await completion(
+            work, text, before, source, stale=stale, button=button, follow_up=follow_up
+        )
         if done:
             return
-        if button:
-            stage = ButtonStage(button, Observation.capture(desktop, desktop.frame))
+        if button or follow_up:
+            stage = ButtonStage(button or before, Observation.capture(desktop, desktop.frame))
             candidate = None
         intent = "command"
     desktop.metric("turn_step_limit", 1)
