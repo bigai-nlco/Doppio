@@ -58,7 +58,7 @@ Two to four explicit assignments to separate empty fields can be proposed togeth
 
 In continuous mode a native modal button ends the current batch. Only a completion vote requiring further planning can enter the next stage. If the same label appears on a rebuilt button, compare the adjacent stages before nominating that button. A comparison alone cannot authorize input. A separate review must identify the same enabled control, approve its safety and establish routine scope.
 
-With decision images disabled, the reasoner reviews the nominated button against the current image in a separate call. A refusal ends the step.
+With decision images disabled, the reasoner checks the observed result of a native modal press. This check cannot choose an input. If another step is needed, the reasoner reviews the nominated button against the current image in a separate call. A refusal ends the step.
 
 One repaint during nomination can discard both decisions and start a fresh comparison on the same uninterrupted surface and control inventory. The order of controls in a modal scan does not affect their identity. The original deadline still applies. Another repaint, a changed target, a refusal or validation feedback stops the continuation. This check grants no authority to repeat a delivered action or to operate in another window.
 

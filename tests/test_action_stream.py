@@ -430,7 +430,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def dialog_reasoner(self, case):
         self.models.config.decision.images = False
         del self.models.select
-        self.outcomes = ["plan", "done"]
+        self.outcomes = []
         self.dialog_frame(2, B)
         self.sequence(dict(op="press", id=B), DOWN)
         self.send("say", text="Proceed through both steps to generate the preview")
@@ -441,6 +441,12 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
         async def resolve(state, questions, image, fmt):
             self.assertTrue(image)
+            if "completion" in questions:
+                self.assertEqual(set(questions["completion"]["criteria"]), {"plan", "done", "unknown"})
+                self.assertEqual(image, self.session.desktop.frame.image)
+                if case == "unknown":
+                    return dict(completion="unknown")
+                return dict(completion="done" if reviews else "plan")
             if "matches" in questions:
                 reviews.append("compare")
                 return dict(matches="yes", safe="allow")
@@ -461,6 +467,12 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.models._reasoning.resolve.side_effect = resolve
         self.dialog_frame(3, target)
         await self.until(lambda: len(self.actions()) == 2 or "work" not in self.session.jobs)
+        if case == "unknown":
+            self.assertEqual(reviews, [])
+            self.assertEqual(self.models._reasoning.resolve.await_count, 1)
+            self.assertEqual(len(self.actions()), 1)
+            self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+            return
         self.assertEqual(reviews, ["compare", "nominate"] + ([] if case == "protected" else ["review"]))
         if case == "allow":
             self.assertEqual(len(self.actions()), 2)
@@ -475,6 +487,9 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dialog_reasoner_review(self):
         await self.dialog_reasoner("allow")
+
+    async def test_dialog_reasoner_inconclusive_completion(self):
+        await self.dialog_reasoner("unknown")
 
     async def test_dialog_reasoner_denial(self):
         await self.dialog_reasoner("deny")

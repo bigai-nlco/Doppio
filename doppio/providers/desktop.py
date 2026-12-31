@@ -76,6 +76,14 @@ class DesktopModels(Models):
         started = time.monotonic()
         try:
             with decision_group():
+                if state.get("verify_outcome") and not self.config.decision.images:
+                    if not image:
+                        return "unknown"
+                    async with asyncio.timeout(5):
+                        result = await self._decide(
+                            self.context(state), {"completion": question}, image, "jpg"
+                        )
+                    return result.get("completion", "unknown")
                 async with asyncio.timeout(1.4):
                     result = await super().ask(self.context(state), {"completion": question}, image)
                     return result.get("completion", "unknown")

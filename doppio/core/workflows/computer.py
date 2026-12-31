@@ -472,7 +472,7 @@ async def dispatch(
 
 
 async def completion(work: Work, text: str, before: Frame, source: str, *, stale=False, window_op=""):
-    """One Jev vote covers both completion and an optional direct continuation."""
+    """One vote covers both completion and an optional direct continuation."""
     work.ui.check_current()
     desktop = work.desktop
     frame = desktop.frame
@@ -486,7 +486,25 @@ async def completion(work: Work, text: str, before: Frame, source: str, *, stale
         "plan": "A distinct remaining step requires new reasoning on the current view",
         "unknown": "Ambiguous result, blocked, or no safe way to make progress",
     }
-    menu = {} if window_op else continuation_choices(work, text, operations(work, source, frame))
+    latest = (
+        work.state.history[-1]
+        if work.state.history and work.state.history[-1].get("turn") == work.ui.turn
+        else None
+    )
+    modal_result = (
+        not work.visual_decisions
+        and not stale
+        and not window_op
+        and not changed_window
+        and native_prompt(before)
+        and latest is not None
+        and latest.get("action", {}).get("op") == "press"
+    )
+    menu = (
+        {}
+        if window_op or modal_result
+        else continuation_choices(work, text, operations(work, source, frame))
+    )
     choices.update({key: label for key, (label, _) in menu.items()})
     state = {
         "current_request": text,
@@ -495,11 +513,8 @@ async def completion(work: Work, text: str, before: Frame, source: str, *, stale
         "window_operation": window_op,
         "target_retired": bool(window_op and changed_window),
     }
-    latest = (
-        work.state.history[-1]
-        if work.state.history and work.state.history[-1].get("turn") == work.ui.turn
-        else None
-    )
+    if modal_result:
+        state["verify_outcome"] = True
     if latest and not stale and latest.get("readback"):
         state["native_readback"] = latest["readback"]
     vote = await work.computer.outcome(
