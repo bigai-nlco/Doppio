@@ -5,6 +5,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from typing import Literal
 
 from ..core.candidates import workspace_controls
 from ..core.ports import Emit, Metric
@@ -171,6 +172,7 @@ class NativeDesktop:
         self.pending: dict[str, asyncio.Future[tuple[Receipt, int]]] = {}
         self._timing: DispatchTiming | None = None
         self._sheet_return: tuple[str, int] | None = None
+        self._turn_input: Literal["idle", "sent", "read_only"] = "idle"
         self._previous_post_ns: int | None = None
         self._attempt = 0
         self._settling = False
@@ -233,10 +235,12 @@ class NativeDesktop:
             return False
         self.reset()
         self._sheet_return = (parent, live.seq)
+        self._turn_input = "read_only"
         self.changed.set()
         return True
 
     def revoke(self) -> None:
+        self._turn_input = "idle"
         self._sheet_return = None
         self._invalidated.set()
         self._timing = None
@@ -370,8 +374,7 @@ class NativeDesktop:
         if (
             not origin
             or not origin.target
-            or self._sheet_return
-            or (origin.wait_scan and origin.wait_scan.static_sheet)
+            or self._turn_input == "read_only"
             or self.awaiting_evidence
             or sum(item.key == key for item in self.windows) != 1
             or time.monotonic() - origin.received > 2
@@ -468,6 +471,10 @@ class NativeDesktop:
             if frame.controls_incomplete and msg.seq == self._labels_seq:
                 return
             self._labels_seq = msg.seq
+        # Match the host's readOnlyTurn. A result can precede its receipt or
+        # outlive its pixels, but a later turn can see the same sheet at rest.
+        if msg.static_sheet and self._turn_input == "sent":
+            self._turn_input = "read_only"
         modal = msg.static_sheet or any(item.modal for item in msg.items)
         self.modal_active = modal
         self.controls = [
@@ -848,6 +855,13 @@ class NativeDesktop:
             self.metric(kind + "_view_wait_ms", (time.monotonic() - start) * 1000)
         return current
 
+    def _check_sheet_input(self, op: str, reviewed: Frame | None) -> None:
+        if self._turn_input == "read_only" or (
+            op not in {"open", "search"}
+            and any(f and f.wait_scan and f.wait_scan.static_sheet for f in (reviewed, self.frame))
+        ):
+            raise Rejected("This result is read-only.")
+
     async def dispatch(
         self,
         action: dict,
@@ -866,10 +880,7 @@ class NativeDesktop:
                 raise Rejected("Dialog changed while waiting for input.")
         self.ensure_current()
         current = self.frame
-        if self._sheet_return or any(
-            f and f.wait_scan and f.wait_scan.static_sheet for f in (frame, current)
-        ):
-            raise Rejected("This result is read-only.")
+        self._check_sheet_input(action["op"], frame)
         if not self.permitted() or not frame or not current or not frame.same_surface(current):
             raise Rejected("Control requires an approved, current window")
         if approval is not None and (
@@ -967,6 +978,8 @@ class NativeDesktop:
                 self.ensure_current()
                 if invalidated.is_set() or not self.permitted() or not current.same_view(self.frame):
                     raise Rejected("Input target changed. No input was dispatched.")
+            # A terminal scan can arrive during the repaint or speech wait.
+            self._check_sheet_input(action["op"], frame)
         if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
             raise Rejected("Input target changed. No input was dispatched.")
         if action["op"] in {"press", "fill", "insert"} and (
@@ -1021,6 +1034,7 @@ class NativeDesktop:
             self.metric(name if name in NAMES else "proposal_other", 1)
             if action["op"] not in {"move", "hit", "photo", "sample"}:
                 self.metric("routine_proposal" if routine else "review_proposal", 1)
+            self._turn_input = "sent"
             self.emit(
                 "action",
                 id=token,
