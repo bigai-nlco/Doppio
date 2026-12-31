@@ -268,10 +268,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   }
   var publish: (Snapshot, Data) -> Void = { _, _ in }
   var lost: (String) -> Void = { _ in }
-  // Revoke immediately. A pending sheet may defer only its read-only
-  // verdict until the replacement has actually become the foreground.
-  typealias ReplacementCheck = (Surface) -> Void
-  var willChange: (Surface) -> ReplacementCheck? = { _ in nil }
+  var willChange: (Surface) -> Void = { _ in }
   var preserveTask: (Snapshot) -> Int? = { _ in nil }
   private var transition: (previous: String, turn: Int)?
   var taskSurface: Surface? { current?.surface ?? (transition == nil ? nil : surface) }
@@ -424,10 +421,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         return
       }
-      if let surface, !switching, let finish = willChange(front) {
-        resumeAfterClose(surface, message: "Window changed", finish: finish)
-        return
-      }
+      if surface != nil && !switching { willChange(front) }
       switching = false
       scope = front.app
       follow(front)
@@ -627,10 +621,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       lost("Screen unavailable or protected input")
       return
     }
-    resumeAfterClose(target, message: message, finish: willChange(target))
-  }
-
-  private func resumeAfterClose(_ target: Surface, message: String, finish: ReplacementCheck?) {
+    willChange(target)
     detach()
     let ticket = serial
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
@@ -645,7 +636,6 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         self.lost(message)
         return
       }
-      finish?(front)
       self.switching = false
       self.scope = front.app
       self.follow(front)

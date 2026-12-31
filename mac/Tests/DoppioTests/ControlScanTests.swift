@@ -17,22 +17,6 @@ final class ControlScanTests: XCTestCase {
     return ControlScan(items: roles.map { ["role": $0] }, page: URL(string: path))
   }
 
-  func testStaticSheetCannotCrossPaintOrWindowBoundaries() {
-    let scan = ControlScan(items: [], page: nil, staticSheet: true)
-    let start = frame(1, 1, 1, app: "editor")
-    let end = frame(2, 1.1, 1, app: "editor")
-    let message = scan.message(epoch: 1, from: start, through: end)
-    XCTAssertEqual(message?["static_sheet"] as? Bool, true)
-    XCTAssertEqual(message?["seq"] as? Int, 2)
-    for changed in [
-      frame(2, 1.1, 2, app: "editor"),
-      frame(2, 1.1, 1, window: 9, app: "editor"),
-      frame(2, 1.1, 1, app: "editor", foreground: false),
-    ] {
-      XCTAssertNil(scan.message(epoch: 1, from: start, through: changed))
-    }
-  }
-
   func testActiveFieldRepaintCanStartAScanImmediatelyAfterHeartbeat() {
     var schedule = ControlScan.Schedule()
     let initial = frame(1, 1, 1)

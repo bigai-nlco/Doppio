@@ -113,7 +113,6 @@ import SwiftUI
   private lazy var gate = Gate(capture)
   private var epoch = 0
   private var turn = 0
-  private var readOnlyTurn: Int?
   private var lastEsc = 0.0
   private var minutes = 30
   private let activity: ActivityMonitoring
@@ -209,9 +208,7 @@ import SwiftUI
     gate.fail = { [weak self] why in self?.pause(why) }
     capture.lost = { [weak self] why in self?.pause(why) }
     capture.preserveTask = { [weak self] frame in
-      guard let self, self.taskActive, self.targeting == nil, !self.gate.awaitingSheetReturn else {
-        return nil
-      }
+      guard let self, self.taskActive, self.targeting == nil else { return nil }
       self.axRead?.cancel()
       self.gate.rebind(from: frame)
       self.clearWindowMarks()
@@ -220,11 +217,7 @@ import SwiftUI
       return self.turn
     }
     capture.willChange = { [weak self] target in
-      guard let self, self.active, self.share else { return nil }
-      let sheet =
-        self.taskActive && self.targeting == nil
-        ? self.gate.takeSheetReturn(to: target, turn: self.turn) : nil
-      if sheet != nil { self.readOnlyTurn = self.turn }
+      guard let self, self.active, self.share else { return }
       self.cancelTargeting()
       self.gate.revoke()
       self.annotationWindow = nil
@@ -232,20 +225,7 @@ import SwiftUI
       self.scope = ""
       self.frameReady = false
       if self.queuedDraft != nil { self.queuedDraft = nil }
-      guard let sheet else {
-        self.bridge.send(ClientMessage.viewChanged(epoch: self.epoch))
-        return nil
-      }
-      let session = self.epoch
-      let requestTurn = self.turn
-      return { [weak self] front in
-        guard let self, self.active, self.share, self.epoch == session else { return }
-        let current =
-          self.taskActive && self.targeting == nil
-          && self.turn == requestTurn && self.readOnlyTurn == requestTurn
-        self.bridge.send(
-          ClientMessage.viewChanged(epoch: session, sheet: current ? sheet(front) : nil))
-      }
+      self.bridge.send(ClientMessage.viewChanged(epoch: self.epoch))
     }
     capture.publish = { [weak self] snap, data in
       guard let self, self.active, self.share else { return }
@@ -323,9 +303,6 @@ import SwiftUI
       guard let message = observation.message(epoch: ticket, from: snap, through: end),
         current || message["service"] == nil && end.digest != snap.digest
       else { return }
-      if observation.staticSheet && current && self.performing {
-        self.readOnlyTurn = self.turn
-      }
       let unchanged = snap.digest == end.digest
       if unchanged, current,
         let start = self.gate.linkArrivalStart(at: observation.page, frame: end)
@@ -561,7 +538,6 @@ import SwiftUI
     epoch += 1
     let session = epoch
     turn = 0
-    readOnlyTurn = nil
     lastUtteranceTurn = 0
     clearSpeechReadout()
     mutedTurn = nil
@@ -1044,7 +1020,6 @@ import SwiftUI
         awaitingTakeover = nil
       }
       turn = version
-      readOnlyTurn = nil
       if request?.turn != turn { request = nil }
       turnTiming = TurnTiming(from: request == nil ? nil : submittedAt)
       submittedAt = nil
@@ -1165,11 +1140,8 @@ import SwiftUI
       }
     case .overlay:
       presentOverlay(msg)
-    case .targetWindow:
-      guard readOnlyTurn != version else { return }
-      targetWindow(msg)
+    case .targetWindow: targetWindow(msg)
     case .action:
-      guard readOnlyTurn != version else { return }
       compact = false
       performing = true
       gate.propose(msg)

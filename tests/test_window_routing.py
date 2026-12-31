@@ -96,64 +96,6 @@ class WindowAdapter(unittest.IsolatedAsyncioTestCase):
     def receipt(self, token, result="ok"):
         self.desktop.receive(Receipt(event="receipt", epoch=1, id=token, result=result))
 
-    async def finish_in_static_sheet(self):
-        self.dialog_route()
-        press = asyncio.create_task(
-            self.desktop.dispatch(dict(op="press", id=B), self.desktop.frame, routine=True)
-        )
-        await asyncio.sleep(0)
-        ((event, action),) = self.emitted
-        self.assertEqual(event, "action")
-        self.desktop.observe(frame(3))
-        scan = Controls(
-            event="controls", epoch=1, window="window-" + A, seq=3, items=[], static_sheet=True
-        )
-        # The result can be scanned before the press receipt arrives.
-        self.desktop.labels(scan)
-        self.receipt(action["id"])
-        await press
-        self.emitted.clear()
-        return scan
-
-    async def test_static_sheet_fences_only_the_originating_turn_across_repaints(self):
-        await self.finish_in_static_sheet()
-        self.desktop.observe(frame(4))
-        async with asyncio.timeout(1):
-            with self.assertRaises(MissingTarget):
-                await self.desktop.target_window(B, present=False)
-            with self.assertRaises(Rejected):
-                await self.desktop.dispatch(dict(op="open", target="preview"), self.desktop.frame)
-        self.assertFalse(self.emitted)
-
-    async def test_static_sheet_allows_new_background_read_after_rescan(self):
-        scan = await self.finish_in_static_sheet()
-        self.desktop.revoke()
-        self.desktop.labels(scan)
-        self.assertTrue(self.desktop.modal_active)
-        task, token = await self.request()
-        self.receipt(token)
-        self.desktop.observe(frame(4, B, foreground=False))
-        self.assertEqual((await task).target, B)
-
-    async def test_static_sheet_next_turn_can_launch_but_cannot_type_into_result(self):
-        await self.finish_in_static_sheet()
-        self.desktop.revoke()
-        self.assertTrue(self.desktop.frame.wait_scan.static_sheet)
-        async with asyncio.timeout(1):
-            with self.assertRaises(Rejected):
-                await self.desktop.dispatch(dict(op="type", text="example"), self.desktop.frame)
-        self.assertFalse(self.emitted)
-        launch = asyncio.create_task(
-            self.desktop.dispatch(dict(op="open", target="preview"), self.desktop.frame, routine=True)
-        )
-        await asyncio.sleep(0)
-        if launch.done():
-            await launch
-        ((event, action),) = self.emitted
-        self.assertEqual((event, action["action"]), ("action", dict(op="open", target="preview")))
-        self.receipt(action["id"])
-        await launch
-
     async def test_both_receipt_and_exact_window_image_required_in_either_order(self):
         task, token = await self.request()
         self.desktop.observe(frame(2, B, foreground=False))
@@ -220,58 +162,6 @@ class WindowAdapter(unittest.IsolatedAsyncioTestCase):
         route.choice, route.distinction, route.visibility = "w0", "front", "inspect"
         self.desktop.observe(frame(2, B, foreground=False))
         self.desktop.observe(frame(3))
-        with self.assertRaises(MissingTarget):
-            await route.bind(Mock(desktop=self.desktop), "command")
-        self.assertFalse(self.emitted)
-
-    def dialog_route(self, seq=2, *, modal=True, incomplete=False, sequenced=True):
-        entries = WINDOWS + (WindowEntry(key=C, name="TextEdit", front=False),)
-        self.desktop.observe(frame(seq, windows=entries))
-        self.desktop.labels(
-            Controls(
-                event="controls",
-                epoch=1,
-                window="window-" + A,
-                seq=seq if sequenced else None,
-                incomplete=incomplete,
-                items=[]
-                if incomplete
-                else [dict(role="AXButton", id=B, label="Private title", modal=modal, enabled=True)],
-            )
-        )
-        return WindowRoute.snapshot(self.desktop.frame, entries, None)
-
-    async def test_scoped_dialog_is_only_a_foreground_hint(self):
-        route = self.dialog_route()
-        questions = {}
-        route.include(questions)
-        context = route.routing_context()
-        self.assertTrue(context["foreground_dialog"])
-        self.assertIn("active modal dialog", questions["window"]["criteria"]["w0"])
-        self.assertNotIn("dialog", questions["window"]["criteria"]["w2"])
-        self.assertNotIn("w0", context["unique_choices"])
-        for value in (A, B, C, "Private title", route.frame.image):
-            self.assertNotIn(value, str((context, questions)))
-        work = Mock(desktop=self.desktop)
-        for choice, distinction in (("ask", "front"), ("w0", "unclear"), ("w2", "front")):
-            route.choice, route.distinction = choice, distinction
-            with self.assertRaises(MissingTarget):
-                await route.bind(work, "command")
-        route.choice, route.distinction = "w0", "front"
-        self.assertEqual(await route.bind(work, "command"), "command")
-        self.assertFalse(self.emitted)
-
-    def test_dialog_hint_needs_complete_sequenced_modal_controls(self):
-        for seq, kwargs in enumerate(
-            (dict(modal=False), dict(incomplete=True), dict(sequenced=False)), 2
-        ):
-            route = self.dialog_route(seq, **kwargs)
-            self.assertNotIn("foreground_dialog", route.routing_context())
-
-    async def test_dialog_replaced_during_window_vote_revokes_choice(self):
-        route = self.dialog_route()
-        route.choice, route.distinction = "w0", "front"
-        self.dialog_route(3, modal=False)
         with self.assertRaises(MissingTarget):
             await route.bind(Mock(desktop=self.desktop), "command")
         self.assertFalse(self.emitted)
@@ -564,30 +454,6 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.assertIn("guide", questions["intent"]["criteria"])
         self.assertEqual(self.models.reason.await_args.kwargs["mode"], "guide")
         self.models.select.assert_not_awaited()
-
-    async def test_new_launch_can_leave_a_persistent_static_sheet(self):
-        self.send("controls", seq=1, window="window-" + A, items=[], static_sheet=True)
-        self.models.ask.return_value.update(
-            window="none", routing="launch", direct_target="d0", direct_scope="single"
-        )
-        self.send("say", text="Open Preview")
-        await self.drain()
-        (action,) = self.emitted("action")
-        self.assertEqual(action["action"], {"op": "open", "target": "preview"})
-
-    async def test_new_read_routes_away_from_a_persistent_static_sheet(self):
-        self.send("controls", seq=1, window="window-" + A, items=[], static_sheet=True)
-        self.send("say", text="Read Preview in the background")
-        self.send("controls", seq=1, window="window-" + A, items=[], static_sheet=True)
-        await self.drain()
-        (choice,) = self.emitted("target_window")
-        self.assertEqual((choice["key"], choice["present"]), (B, False))
-        self.send("receipt", id=choice["id"], result="ok")
-        self.session.accept(frame(2, B, foreground=False))
-        self.send("controls", seq=2, window="window-" + B, items=[])
-        await self.drain()
-        self.assertEqual(self.models.reason.await_args.args[1], "image-2")
-        self.assertFalse(self.emitted("action"))
 
     async def test_only_target_pixels_reach_planning_and_no_background_raw_actions(self):
         self.send("say", text="Read Preview in the background")

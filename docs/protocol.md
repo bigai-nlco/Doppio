@@ -11,7 +11,7 @@ The parent launches exactly one service with inherited stdin and stdout. Each re
 | Service → Mac | `ready`, `fatal` | Model IDs, destinations, missing roles and time budget, or a sanitized configuration failure |
 | Mac → Service | `control` | Strictly increasing epoch, start/pause/stop mode, sensor choices, app availability, pace and preferences |
 | Mac → Service | `frame` | Epoch, sequence, bundle, local window identity, JPEG base64 and optional `captured_at_ns`. `target` is an opaque key. `foreground` describes the selected surface. `windows` carries the first 16 eligible `{key,name,front}` entries with an optional opaque `reference` for local subject matching. Optional `additional_windows` continues the same ordered directory in the same frame. |
-| Mac → Service | `view_changed` | Revoke the old binding and clear annotations. Cancel work except for a verified read-only sheet return. |
+| Mac → Service | `view_changed` | Revoke the old binding, interrupt outstanding work and clear its annotations before streaming a user-selected view. |
 | Service → Mac | `frame_ack` | Releases one outstanding frame slot |
 | Service → Mac | `target_window` | Committed target key, presentation flag, source window, reviewed sequence, epoch, turn and a one-use receipt ID. [Window contract](windows.md) |
 | Mac → Service | `controls`, `audio` | Visible labels bound to the window and observed frame sequence, or 16 kHz PCM16 base64 |
@@ -40,10 +40,6 @@ Epoch, turn, sequence and takeover counters must be JSON integers. The Mac rejec
 An empty `frame.image` can only reuse pixels and their original timestamp on the same app, window, target and foreground state. Changing any of these requires a full image. For a requested switch, both a matching success receipt and fresh pixels of the requested target must arrive within four seconds. A presentation also needs foreground ownership. Stale receipts cannot reopen a revoked turn. See [task windows](windows.md).
 
 A task window changing visibility or geometry sends a new image with the previous opaque key in `rebound_from` and the committed turn in `binding_turn`. The fields travel together. The controller checks the preceding binding, turn, application and window directory. A normal `view_changed` still cancels work. A heartbeat cannot start a new binding.
-
-A `view_changed` may carry `sheet_return` with the successful button receipt ID in `press`, the previously advertised opaque `parent` key and the committed `turn`. The Mac has already revoked input. Only the matching observation currently waiting for that modal press can inspect the next foreground binding. The service rejects a skipped binding, an intervening view change or a different parent. No input authority transfers.
-
-A sequenced foreground `controls` record can carry `static_sheet: true` for a focused native sheet with only static text and optional groups. It requires an empty `items` list and excludes incomplete scans, document focus, editor, service and shortcut hints. The Mac checks the sheet bounds, window and image before publication. The marker conveys no text or actionable IDs and expires with the observation.
 
 A native refusal can carry `result="Input refused"`, a fixed `reason` and a `delivery` value. Reasons are `repaint`, `held`, `obscured`, `foreground`, `background`, `target`, `permission`, `expired` and `interrupted`. The service rejects incomplete pairs and combinations with a success timestamp or focus verification. Only `none` permits recovery of a transient refusal. Both `started` and `unknown` end the input attempt. For a partially completed form, `started` may include `completed_fields` from 1 to 3. A missing receipt never establishes zero delivery. The legacy `View changed before dispatch` result qualifies for a [button recheck](backend.md#direct-and-general-control) only for a routine foreground press without a post timestamp. It cannot authorize another field edit.
 

@@ -93,12 +93,6 @@ enum ServiceEvent: String, CaseIterable {
   }
 }
 
-struct SheetReturn {
-  let press: String
-  let parent: String
-  let turn: Int
-}
-
 /// The two larger records have their own encoders on Snapshot and InputReceipt.
 enum ClientMessage {
   static func start(
@@ -123,19 +117,13 @@ enum ClientMessage {
 
   static func controls(
     epoch: Int, window: String, seq: Int, items: [Message], page: URL? = nil,
-    incomplete: Bool = false, staticSheet: Bool = false, documentFocus: String? = nil,
-    shortcutScope: String? = nil
+    incomplete: Bool = false, documentFocus: String? = nil, shortcutScope: String? = nil
   )
     -> Message
   {
     var data: Message = [
       "event": "controls", "epoch": epoch, "window": window, "seq": seq, "items": items,
     ]
-    if staticSheet && !incomplete && items.isEmpty && page == nil && documentFocus == nil
-      && shortcutScope == nil
-    {
-      data["static_sheet"] = true
-    }
     if let documentFocus { data["document_focus"] = documentFocus }
     if incomplete {
       data["items"] = [Message]()
@@ -183,14 +171,7 @@ enum ClientMessage {
     ["event": "takeover", "epoch": epoch, "serial": serial]
   }
 
-  static func viewChanged(epoch: Int, sheet: SheetReturn? = nil) -> Message {
-    var value: Message = ["event": "view_changed", "epoch": epoch]
-    if let sheet {
-      value["sheet_return"] =
-        ["press": sheet.press, "parent": sheet.parent, "turn": sheet.turn] as Message
-    }
-    return value
-  }
+  static func viewChanged(epoch: Int) -> Message { ["event": "view_changed", "epoch": epoch] }
 
   static func timing(epoch: Int, turn: Int, name: String, ms: Double) -> Message {
     ["event": "timing", "epoch": epoch, "turn": turn, "name": name, "ms": max(0, ms)]

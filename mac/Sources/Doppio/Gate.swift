@@ -143,34 +143,6 @@ struct Lease {
   private var lease: Lease?
   private var executing: Task<Void, Never>?
   private var proposal: String?
-  private var sheetReturn: (owner: WindowDirectory.SheetOwner, id: String, expires: TimeInterval)?
-
-  var awaitingSheetReturn: Bool {
-    guard let proof = sheetReturn else { return false }
-    return now < proof.expires && capture.current?.surface == proof.owner.sheet
-  }
-
-  // Consume the candidate before revoking input. Only a late, independent
-  // check of the actual replacement can produce a receipt for the service.
-  func takeSheetReturn(to target: Surface, turn: Int) -> ((Surface) -> SheetReturn?)? {
-    defer { sheetReturn = nil }
-    guard let proof = sheetReturn, permitted(), now < proof.expires,
-      capture.current?.surface == proof.owner.sheet, capture.current?.foreground == true,
-      !InputEvidence.held, proof.owner.canRetire(change: target)
-    else {
-      if sheetReturn != nil { WindowDirectory.SheetOwner.log.notice("Sheet proof retired") }
-      return nil
-    }
-    return { [weak self] front in
-      guard let self, self.permitted(), !InputEvidence.held, self.now < proof.expires,
-        front == proof.owner.parent, proof.owner.returned(on: front),
-        self.now < proof.expires, self.permitted(), !InputEvidence.held
-      else { return nil }
-      return SheetReturn(
-        press: proof.id, parent: WindowDirectory.key(proof.owner.parent), turn: turn)
-    }
-  }
-
   private var delivery = InputDelivery.none
   private var completedFields = 0
   private var retired: (window: String, seq: Int)?
@@ -270,7 +242,6 @@ struct Lease {
   }
 
   func revoke(keepLease: Bool = false) {
-    sheetReturn = nil
     fieldContinuation = nil
     pendingLink = nil
     selectionProof = nil
@@ -343,7 +314,6 @@ struct Lease {
   }
 
   func propose(_ msg: Message) {
-    sheetReturn = nil
     let previousField = fieldContinuation
     fieldContinuation = nil
     guard let id = msg["id"] as? String else { return }
@@ -1298,10 +1268,6 @@ struct Lease {
         return ("Control activated. Check the resulting page.", start)
       }
       if item.role == "AXButton", item.windowAction == nil {
-        let owner = WindowDirectory.sheetOwner(item, on: target)
-        if item.dialog != nil && owner == nil {
-          WindowDirectory.SheetOwner.log.notice("Dialog button has no verified parent")
-        }
         let start = try NativeButton.press(
           item, on: target,
           valid: {
@@ -1309,9 +1275,6 @@ struct Lease {
               && InputEvidence.accepts(r.frame, current: self.capture.current, resolved: named)
           },
           starting: { self.delivery = .unknown })
-        if let owner, generation == ticket, r.approval == nil {
-          sheetReturn = (owner, r.id, now + 0.75)
-        }
         return ("Control activated. Check the resulting page.", start)
       }
       if item.windowAction != nil {

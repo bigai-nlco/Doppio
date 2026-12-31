@@ -93,14 +93,11 @@ final class ProtocolFixtureTests: XCTestCase {
           ["id": "bbbbbbbbbbbbbbbb", "role": "AXInsertField", "label": "Notes", "tab_origin": true]
         ], page: URL(string: "https://example.org/form")),
       ClientMessage.controls(epoch: 1, window: "A", seq: 9, items: [close.json]),
-      ClientMessage.controls(epoch: 1, window: "A", seq: 10, items: [], staticSheet: true),
       ClientMessage.audio(epoch: 1, pcm: Data([0, 0])),
       ClientMessage.say(epoch: 1, text: "α\nβ"),
       ClientMessage.cancel(epoch: 1),
       ClientMessage.takeover(epoch: 1, serial: 1),
       ClientMessage.viewChanged(epoch: 1),
-      ClientMessage.viewChanged(
-        epoch: 1, sheet: SheetReturn(press: "r1", parent: "bbbbbbbbbbbbbbbb", turn: 2)),
       ClientMessage.confirmation(
         epoch: 1, turn: 1, id: "r1", phase: .ask("Should I change the draft?")),
       ClientMessage.confirmation(epoch: 1, turn: 1, id: "r1", phase: .close),

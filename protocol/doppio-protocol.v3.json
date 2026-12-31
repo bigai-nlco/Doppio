@@ -516,11 +516,6 @@
           "default": null,
           "title": "Shortcut Scope"
         },
-        "static_sheet": {
-          "default": false,
-          "title": "Static Sheet",
-          "type": "boolean"
-        },
         "window": {
           "maxLength": 2048,
           "minLength": 1,
@@ -2626,35 +2621,6 @@
       "title": "SendVisible",
       "type": "object"
     },
-    "SheetReturn": {
-      "additionalProperties": false,
-      "properties": {
-        "parent": {
-          "pattern": "^[0-9a-f]{16}$",
-          "title": "Parent",
-          "type": "string"
-        },
-        "press": {
-          "maxLength": 128,
-          "minLength": 1,
-          "title": "Press",
-          "type": "string"
-        },
-        "turn": {
-          "maximum": 9223372036854775807,
-          "minimum": 1,
-          "title": "Turn",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "press",
-        "parent",
-        "turn"
-      ],
-      "title": "SheetReturn",
-      "type": "object"
-    },
     "Signal": {
       "additionalProperties": false,
       "properties": {
@@ -3031,17 +2997,6 @@
           "const": "view_changed",
           "title": "Event",
           "type": "string"
-        },
-        "sheet_return": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SheetReturn"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
         }
       },
       "required": [

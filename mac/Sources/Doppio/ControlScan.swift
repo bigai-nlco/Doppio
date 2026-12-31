@@ -26,7 +26,6 @@ struct ControlScan {
   let items: [Message]
   let page: URL?
   var incomplete = false
-  var staticSheet = false
   var documentFocus: String?
   // Only locally classified navigation buttons can survive a repaint of
   // a registered inbox. A label supplied by the service is never sufficient.
@@ -110,14 +109,7 @@ struct ControlScan {
       return Self(items: buttons.map(\.json), page: nil)
     }
     guard target.app == Chrome.bundle else {
-      let scan = Accessibility.scan(target)
-      if case .staticSheet = scan {
-        guard Surface.front() == target, !IsSecureEventInputEnabled(), !Task.isCancelled else {
-          return invalidation
-        }
-        return Self(items: [], page: nil, staticSheet: true)
-      }
-      guard case .complete(let controls) = scan else {
+      guard case .complete(let controls) = Accessibility.scan(target) else {
         var result = invalidation
         result.documentFocus = FocusedEditor.nativeFocus(on: target)
         return result
@@ -181,13 +173,6 @@ struct ControlScan {
   func message(epoch: Int, from start: Snapshot, through end: Snapshot) -> Message? {
     guard start.surface == end.surface, start.foreground == end.foreground, start.seq <= end.seq
     else { return nil }
-    if staticSheet {
-      guard start.foreground, start.digest == end.digest, !incomplete, items.isEmpty else {
-        return nil
-      }
-      return ClientMessage.controls(
-        epoch: epoch, window: start.surface.identity, seq: end.seq, items: [], staticSheet: true)
-    }
     if start.digest == end.digest {
       var items = self.items
       if start.foreground, !incomplete, timeline == nil, !drawing, let tabOrigin,

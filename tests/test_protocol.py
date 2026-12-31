@@ -138,21 +138,6 @@ class ProtocolContract(unittest.TestCase):
                     with self.assertRaises(ValidationError):
                         adapter.validate_json(json.dumps(message))
 
-    def test_static_sheet_requires_sequenced_evidence_and_has_no_input_hints(self):
-        example = next(m for m in EXAMPLES["client"] if m.get("static_sheet"))
-        button = next(m["items"] for m in EXAMPLES["client"] if m.get("items"))
-        for change in (
-            dict(items=button),
-            dict(incomplete=True),
-            dict(seq=None),
-            dict(editor=True),
-            dict(service="other"),
-            dict(document_focus="a" * 16),
-            dict(shortcut_scope="timeline"),
-        ):
-            with self.subTest(change=change), self.assertRaises(ValidationError):
-                ADAPTERS["client"].validate_python(example | change)
-
     def test_listing_hint_requires_document_bound_link(self):
         controls = next(m for m in EXAMPLES["client"] if m["event"] == "controls" and m["seq"] == 2)
         for invalid in (

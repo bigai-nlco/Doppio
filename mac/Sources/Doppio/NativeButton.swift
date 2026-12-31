@@ -19,7 +19,7 @@ import AppKit
       valid: valid, held: { InputEvidence.held },
       perform: {
         starting()
-        return item.pressOnce(foregroundButton: true)
+        return item.pressOnce()
       })
   }
 

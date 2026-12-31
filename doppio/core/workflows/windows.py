@@ -139,20 +139,6 @@ class WindowRoute:
         if self.previous == self.frame.target and APPLICATIONS.get(destination) == self.frame.app:
             self.destination = destination
 
-    @property
-    def foreground_dialog(self) -> bool:
-        """Only a scoped, sequenced scan can distinguish a front dialog from its peers."""
-        frame = self.frame
-        return bool(
-            frame.foreground
-            and frame.image
-            and not frame.controls_incomplete
-            and frame.wait_scan
-            and frame.wait_scan.modal
-            and frame.wait_scan.bindings
-            and any(e.front and e.key == frame.target for e in self.entries)
-        )
-
     def nominate(self, controls: list[dict]) -> None:
         if self.frame.foreground and self.frame.document_focus and self.frame.controls_incomplete:
             self.focused_document = True
@@ -525,8 +511,6 @@ class WindowRoute:
             flags = []
             if entry.front:
                 flags.append("in front")
-                if self.foreground_dialog:
-                    flags.append("active modal dialog")
                 if self.frame.foreground and self.frame.target == entry.key:
                     if workspace in EDITOR_KEYS:
                         flags.append(f"active {workspace} workspace")
@@ -544,13 +528,6 @@ class WindowRoute:
                 key = f"app{apps.index(entry.name) + 1}_number{number}"
                 self.aliases[key] = f"w{index}"
             labels[key] = f"{entry.name} window {number} ({', '.join(flags) or 'background'})"
-        if self.foreground_dialog:
-            previous_hint += (
-                "The selected foreground view is a modal dialog. A local request to proceed "
-                "through that dialog or its stages refers to front_choice, even if the app has "
-                "several windows. Never infer another window is its parent. An explicit target "
-                "takes precedence. If several targets still fit, choose ask. "
-            )
         if self.subject:
             previous_hint += (
                 "For a short follow-up prefer the referenced task's current window. "
@@ -627,12 +604,6 @@ class WindowRoute:
                 },
             )
 
-            if self.foreground_dialog:
-                questions["distinction"]["instructions"] += (
-                    " Work inside the active modal dialog is front. Stage numbers are not window "
-                    "ordinals. Do not infer front merely from an application name."
-                )
-
     def routing_context(self) -> dict:
         """Opaque choice keys for votes that cannot change the chosen foreground window."""
         context = {
@@ -643,8 +614,6 @@ class WindowRoute:
                 if sum(other.name == e.name for other in self.entries) == 1
             ],
         }
-        if self.foreground_dialog:
-            context["foreground_dialog"] = True
         if self.focused_document:
             context["foreground_editor"] = (
                 "One focused text field in the front view. Verify it again at dispatch."
@@ -677,21 +646,6 @@ class WindowRoute:
         work.ui.check_current()
         current = work.desktop.frame
         by_name = {f"w{i}": e for i, e in enumerate(self.entries)}
-        chosen = by_name.get(self.choice)
-        if (
-            self.foreground_dialog
-            and chosen
-            and chosen.front
-            and (
-                not self.frame.same_view(current)
-                or current.wait_scan != self.frame.wait_scan
-                or current.controls_incomplete
-                or current.incomplete_seq != self.frame.incomplete_seq
-                or work.desktop.image_revision > self.frame.seq
-                or time.monotonic() - self.frame.received >= 12
-            )
-        ):
-            raise MissingTarget("The foreground dialog changed during window selection.")
         if self.recalled and (self.choice != "none" or self.operation):
             # The selected task is a referent only. Re-resolve it at commit, including expiry.
             chosen = by_name.get(self.choice)

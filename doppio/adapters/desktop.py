@@ -5,7 +5,6 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from typing import Literal
 
 from ..core.candidates import workspace_controls
 from ..core.ports import Emit, Metric
@@ -19,7 +18,6 @@ from ..domain.decisions import (
     InputRefused,
     MissingTarget,
     Rejected,
-    SheetClosed,
     UnconfirmedInsertion,
     UnverifiedReaction,
     ViewNotPosted,
@@ -171,13 +169,10 @@ class NativeDesktop:
         self.changed = asyncio.Event()
         self.pending: dict[str, asyncio.Future[tuple[Receipt, int]]] = {}
         self._timing: DispatchTiming | None = None
-        self._sheet_return: tuple[str, int] | None = None
-        self._turn_input: Literal["idle", "sent", "read_only"] = "idle"
         self._previous_post_ns: int | None = None
         self._attempt = 0
         self._settling = False
         self._surface_seq = -1
-        self.previous_image_revision = -1
         self._last_change: tuple[int, int | None] = (-1, None)
         self._changed_at = 0.0
         self.control_revision = 0
@@ -207,41 +202,7 @@ class NativeDesktop:
         self._inventory = None
         self._dialog_ready = False
 
-    def retire_sheet(self, press: str, parent: str) -> bool:
-        """Retire all input evidence before accepting a new foreground image."""
-        timing = self._timing
-        before = timing.button_frame if timing else None
-        live = self.frame
-        if not (
-            self._settling
-            and timing
-            and timing.button_id == press
-            and timing.posted_at_ns
-            and before
-            and before.target
-            and before.foreground
-            and before.wait_scan
-            and before.wait_scan.modal
-            and not before.controls_incomplete
-            and live
-            and before.same_surface(live)
-            and live.surface_seq <= before.seq
-            and not live.controls_incomplete
-            and live.incomplete_seq == before.incomplete_seq
-            and parent != before.target
-            and self.permitted()
-            and sum(w.key == parent and not w.front for w in self.windows) == 1
-        ):
-            return False
-        self.reset()
-        self._sheet_return = (parent, live.seq)
-        self._turn_input = "read_only"
-        self.changed.set()
-        return True
-
     def revoke(self) -> None:
-        self._turn_input = "idle"
-        self._sheet_return = None
         self._invalidated.set()
         self._timing = None
         self._previous_post_ns = None
@@ -323,8 +284,6 @@ class NativeDesktop:
                 self._surface_seq = msg.seq
             if not same or prior.image != image:
                 self._invalidated.set()
-                # Heartbeats and byte-identical images do not advance the paint history.
-                self.previous_image_revision = self.image_revision if same else -1
                 self._last_change = msg.seq, captured
                 changed_at = time.monotonic()
                 if same and was_editable and self._changed_at:
@@ -374,7 +333,6 @@ class NativeDesktop:
         if (
             not origin
             or not origin.target
-            or self._turn_input == "read_only"
             or self.awaiting_evidence
             or sum(item.key == key for item in self.windows) != 1
             or time.monotonic() - origin.received > 2
@@ -439,10 +397,7 @@ class NativeDesktop:
                 return
         elif not max(self.image_seq, self._labels_seq) <= msg.seq <= frame.seq:
             return
-        elif msg.incomplete or (
-            msg.static_sheet
-            and (not frame.foreground or not frame.target or frame.app == "com.google.Chrome")
-        ):
+        elif msg.incomplete:
             # Retire pending reviews even if the next scan rediscovers
             # exactly the same controls on unchanged pixels.
             self._invalidate_inventory()
@@ -471,11 +426,7 @@ class NativeDesktop:
             if frame.controls_incomplete and msg.seq == self._labels_seq:
                 return
             self._labels_seq = msg.seq
-        # Match the host's readOnlyTurn. A result can precede its receipt or
-        # outlive its pixels, but a later turn can see the same sheet at rest.
-        if msg.static_sheet and self._turn_input == "sent":
-            self._turn_input = "read_only"
-        modal = msg.static_sheet or any(item.modal for item in msg.items)
+        modal = any(item.modal for item in msg.items)
         self.modal_active = modal
         self.controls = [
             item.model_dump(exclude_none=True)
@@ -492,7 +443,6 @@ class NativeDesktop:
             self.editor,
             self.shortcut_scope,
             modal,
-            msg.static_sheet,
             workspace_controls(self.controls),
         )
         if self._inventory != inventory:
@@ -514,9 +464,7 @@ class NativeDesktop:
             bindings=bindings if sequenced else (),
             control_revision=self.control_revision if sequenced else None,
             tab_origin=origin if sequenced else None,
-            wait_scan=WaitScan(modal, bindings, origin, static_sheet=msg.static_sheet)
-            if msg.seq is not None
-            else None,
+            wait_scan=WaitScan(modal, bindings, origin) if msg.seq is not None else None,
         )
         self._dialog_ready = bool(
             msg.seq is not None
@@ -698,8 +646,6 @@ class NativeDesktop:
                 while True:
                     self.ensure_current()
                     current = self.frame
-                    if self._sheet_return:
-                        raise SheetClosed(*self._sheet_return)
                     if self._timing is not timing or not self.permitted() or not current:
                         raise Rejected("Control released while waiting for the screen.")
                     if not destinations and (
@@ -855,13 +801,6 @@ class NativeDesktop:
             self.metric(kind + "_view_wait_ms", (time.monotonic() - start) * 1000)
         return current
 
-    def _check_sheet_input(self, op: str, reviewed: Frame | None) -> None:
-        if self._turn_input == "read_only" or (
-            op not in {"open", "search"}
-            and any(f and f.wait_scan and f.wait_scan.static_sheet for f in (reviewed, self.frame))
-        ):
-            raise Rejected("This result is read-only.")
-
     async def dispatch(
         self,
         action: dict,
@@ -873,14 +812,9 @@ class NativeDesktop:
         continue_from: str | None = None,
     ) -> str:
         if self.before_input:
-            modal = frame and frame.wait_scan and frame.wait_scan.modal and action["op"] == "press"
-            fence = self.invalidated if modal else None
             await self.before_input()
-            if fence and fence.is_set():
-                raise Rejected("Dialog changed while waiting for input.")
         self.ensure_current()
         current = self.frame
-        self._check_sheet_input(action["op"], frame)
         if not self.permitted() or not frame or not current or not frame.same_surface(current):
             raise Rejected("Control requires an approved, current window")
         if approval is not None and (
@@ -978,8 +912,6 @@ class NativeDesktop:
                 self.ensure_current()
                 if invalidated.is_set() or not self.permitted() or not current.same_view(self.frame):
                     raise Rejected("Input target changed. No input was dispatched.")
-            # A terminal scan can arrive during the repaint or speech wait.
-            self._check_sheet_input(action["op"], frame)
         if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
             raise Rejected("Input target changed. No input was dispatched.")
         if action["op"] in {"press", "fill", "insert"} and (
@@ -1002,18 +934,6 @@ class NativeDesktop:
             # Keep the original 12s deadline even if a later frame is a byte-for-byte match.
             # A repainted insertion uses the original Mac snapshot for its local caret proof.
             frame = current
-        button_frame = None
-        if (
-            action["op"] == "press"
-            and routine
-            and current.foreground
-            and current.target
-            and any(
-                c["id"] == action["id"] and c["role"] == "AXButton" and not c.get("window_action")
-                for c in self.controls
-            )
-        ):
-            button_frame = current
         self._attempt += 1
         if action["op"] in {"fill", "insert"} and self._changed_at:
             self.metric("field_view_age_ms", (sent - self._changed_at) * 1000)
@@ -1034,7 +954,6 @@ class NativeDesktop:
             self.metric(name if name in NAMES else "proposal_other", 1)
             if action["op"] not in {"move", "hit", "photo", "sample"}:
                 self.metric("routine_proposal" if routine else "review_proposal", 1)
-            self._turn_input = "sent"
             self.emit(
                 "action",
                 id=token,
@@ -1244,7 +1163,5 @@ class NativeDesktop:
             selection_unchanged,
             next_input,
             token if next_input else None,
-            button_frame=button_frame,
-            button_id=token if button_frame else None,
         )
         return receipt.info[:1200]

@@ -15,20 +15,11 @@ struct Control {
   var windowAction: String?
   var sameListing = false
 
-  // AppKit may finish a sheet dismissal synchronously inside AXPress.
-  // Bound only the original call. A late or missing reply never permits a retry.
-  func pressTimeout(foregroundButton: Bool) -> Float {
-    foregroundButton && dialog != nil && role == "AXButton" && windowAction == nil ? 0.5 : 0.25
-  }
-
   /// AX messaging timeouts belong to the element reference. A short scan
   /// budget must not turn a posted action into an apparent read timeout.
   /// The gate has already validated the target. Never retry a failed press.
-  @MainActor func pressOnce(foregroundButton: Bool = false) -> Bool {
-    guard
-      AXUIElementSetMessagingTimeout(element, pressTimeout(foregroundButton: foregroundButton))
-        == .success, !Task.isCancelled
-    else {
+  @MainActor func pressOnce() -> Bool {
+    guard AXUIElementSetMessagingTimeout(element, 0.25) == .success, !Task.isCancelled else {
       return false
     }
     return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success

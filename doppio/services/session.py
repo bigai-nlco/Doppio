@@ -524,27 +524,6 @@ class SessionController:
                 self.state.insertion = None
                 self.record("view_change", 1)
                 self.intents.cancel()
-                proof = msg.sheet_return
-                if proof:
-                    self.record("sheet_proof", 1)
-                if (
-                    proof
-                    and proof.turn == self.turn
-                    and self.computer
-                    and self.settings.continuous
-                    and "work" in self.jobs
-                    and not self._hold
-                    and not self.confirmation
-                    and self.desktop.retire_sheet(proof.press, proof.parent)
-                ):
-                    # The original writer can now only finish its in-flight observation.
-                    self.record("sheet_return", 1)
-                    self.state.task_window = None
-                    self.state.subject = None
-                    self.state.delegation = ""
-                    self.state.destination = ""
-                    self.overlay(Overlay(op="overlay", clear=True))
-                    return
                 # Only a wholly undispatched instruction may survive one geometry
                 # change. Revoke all prior pixels, controls and speculative votes.
                 pending = self._undispatched
