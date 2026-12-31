@@ -15,6 +15,7 @@ from ...domain.actions import (
     Key,
     Open,
     Overlay,
+    Plan,
     Press,
     Revise,
     Scroll,
@@ -42,8 +43,9 @@ from .context import Work
 from .continuations import choices as continuation_choices
 from .direct_edits import remember_insertion, revision_for
 from .feedback import respond, status
-from .navigation import landing_frame, page_navigation
+from .navigation import landing_button, landing_frame, page_navigation
 from .operations import Progress, snapshot, verify
+from .outcomes import TurnGoal
 from .windows import WindowRoute
 
 
@@ -307,6 +309,77 @@ def dependency(work: Work, before: Frame, live: Frame, prior: Action, action: Ac
     ):
         return "viewport"
     return "observe"
+
+
+def native_prompt(frame: Frame) -> bool:
+    return bool(
+        frame.foreground
+        and frame.target
+        and frame.app != "com.google.Chrome"
+        and frame.wait_scan
+        and frame.wait_scan.modal
+    )
+
+
+async def dialog_step(work: Work, text: str, source: str, before: Frame, press: Press) -> Press | None:
+    """A rebuilt same-label modal button needs a distinct effect and a fresh nomination."""
+    desk = work.desktop
+    await desk.visible_controls(budget=0.35)
+    frame = current(work, before)
+    if not frame.wait_scan or frame.controls_incomplete or before.incomplete_seq != frame.incomplete_seq:
+        raise UnverifiedReaction("The dialog scan changed.")
+    if not native_prompt(frame):
+        return None
+    goal = TurnGoal(scope="outcome")
+    buttons = [dict(id=b.id, role=b.role, label=b.label) for b in before.wait_scan.bindings]
+    goal.issued(press, desk, buttons)
+    repeated = goal.repeated_buttons(desk.controls)
+    if not repeated:
+        return None
+    if repeated & goal.previous_buttons:
+        raise UnverifiedReaction("The previous dialog button is still visible.")
+    goal.observed(before, frame, desk)
+    while True:
+        frame = current(work, before)
+        state = snapshot(work, text, source, frame, operations(work, source, frame))
+        goal.resume(state, desk)
+        state["navigation_progress"] = "activated_button"
+        await goal.distinguish_step(work, state, frame)
+        if not goal.distinct:
+            raise UnverifiedReaction("The dialog step is not distinct.")
+        target, proof = goal.distinct
+        state["new_buttons"] = [target]
+        if not any(
+            c["id"] == target
+            and c.get("modal")
+            and c.get("enabled") is True
+            and not c.get("window_action")
+            for c in desk.controls
+        ):
+            raise UnverifiedReaction("The next button is not an enabled modal control.")
+        try:
+            plan = await landing_button(work, state, goal)
+        except MissingTarget:
+            desk.metric("dialog_invalidated", 1)
+            if (
+                desk.previous_image_revision == proof.paint
+                and desk.frame
+                and not desk.frame.controls_incomplete
+                and await goal.refresh_prompt(work, proof)
+                and desk.previous_image_revision == proof.paint
+            ):
+                continue
+            raise UnverifiedReaction("The verified dialog step changed.") from None
+        goal.check(desk.frame)
+        if (
+            not isinstance(plan, Plan)
+            or not isinstance(plan._routine, Press)
+            or plan._routine.id != target
+            or goal.approval
+            or not proof.current(desk)
+        ):
+            raise UnverifiedReaction("The next dialog button was not verified.")
+        return plan._routine
 
 
 async def observe(work: Work, frame: Frame, action: Action):
@@ -573,6 +646,7 @@ async def run_computer(
         before = desktop.frame
         if not before:
             raise MissingTarget("The selected surface is unavailable.")
+        reviewed_dialog = isinstance(step, Press) and native_prompt(before)
         if step is None:
             batch = candidate or Batch(work, text, source, before, intent)
             candidate = None
@@ -659,6 +733,9 @@ async def run_computer(
                 prior = action
                 if isinstance(action, (Open, Search)):
                     break
+                if isinstance(action, Press) and native_prompt(frame):
+                    # A new modal stage invalidates the rest of this batch.
+                    break
             if prior:
                 if single and exact_result(work, prior, frame):
                     work.state.history[-1]["outcome"] = "done"
@@ -667,7 +744,7 @@ async def run_computer(
                     return
                 await observe(work, frame, prior)
         except ViewNotPosted:
-            if refreshed:
+            if refreshed or reviewed_dialog:
                 raise
             # Only an explicit native non-delivery can return to observation.
             await desktop.visible_controls(budget=0.3)
@@ -687,6 +764,16 @@ async def run_computer(
         done, step = await completion(work, text, before, source, stale=stale)
         if done:
             return
+        # A gesture or uncertain result has already stopped. Only a request
+        # for fresh planning may cross a same-label native dialog boundary.
+        if (
+            remaining
+            and not stale
+            and step is None
+            and isinstance(prior, Press)
+            and native_prompt(frame)
+        ):
+            step = await dialog_step(work, text, source, frame, prior)
         intent = "command"
     desktop.metric("turn_step_limit", 1)
     status(work, text, uncertain=True)

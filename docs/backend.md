@@ -54,6 +54,12 @@ A foreground readback is separate from conversational history. The service disca
 
 Two to four explicit assignments to separate empty fields can be proposed together as verbatim slices in control order. The model checks the entire request against every name and value, including scope and safety. Partial writes cannot qualify for automatic replay.
 
+### Native dialog continuation
+
+In continuous mode a native modal button ends the current batch. Only a completion vote requiring further planning can enter the next stage. If the same label appears on a rebuilt button, compare the adjacent stages before nominating that button. A comparison alone cannot authorize input. A separate review must identify the same enabled control, approve its safety and establish routine scope.
+
+One repaint during nomination can discard both decisions and start a fresh comparison on the same uninterrupted surface and control inventory. The original deadline still applies. Another repaint, a changed target, a refusal or validation feedback stops the continuation. This check grants no authority to repeat a delivered action or to operate in another window.
+
 ### Direct and general control
 
 The following sections describe the separate single-proposal interface for standalone clients and guest evaluation. Their comparison and selection budgets do not describe the signed app’s streaming executor. Guidance and read-only workflows keep independent output checks.

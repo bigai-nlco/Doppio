@@ -399,6 +399,134 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.session.spans[-1]["unconfirmed_operation"])
         self.assertFalse([m for m in self.events if m["event"] == "question"])
 
+    def dialog_frame(self, seq, button, *, incomplete=False, target=A):
+        from base64 import b64encode
+        from io import BytesIO
+
+        from PIL import Image
+
+        pixels = BytesIO()
+        Image.new("RGB", (320, 280), (seq * 30, 80, 20)).save(pixels, "PNG")
+        self.send(
+            "frame",
+            app="com.apple.TextEdit",
+            window="writer",
+            seq=seq,
+            image=b64encode(pixels.getvalue()).decode(),
+            captured_at_ns=100 * seq,
+            target=target,
+            windows=[WINDOW | {"key": target}],
+        )
+        self.send(
+            "controls",
+            seq=seq,
+            window="writer",
+            incomplete=incomplete,
+            items=[]
+            if incomplete
+            else [dict(role="AXButton", id=button, label="Continue", enabled=True, modal=True)],
+        )
+
+    async def dialog_run(self, case):
+        self.outcomes = ["done"] if case == "gesture" else ["plan", "done"]
+        next_id = B if case == "repeat" else "c" * 16
+        self.dialog_frame(2, B)
+        self.sequence(dict(op="press", id=B), DOWN)
+        self.send("say", text="Proceed through both steps to generate the preview")
+        await self.until(lambda: len(self.actions()) == 1)
+        self.receipt(0, 220)
+        decisions = []
+
+        async def review(state, questions, image="", fmt="jpg"):
+            if "matches" in questions:
+                decisions.append("compare")
+                return dict(
+                    matches="no" if case == "validation" and decisions.count("compare") == 2 else "yes",
+                    safe="allow",
+                )
+            if "next_button" in questions:
+                decisions.append("nominate")
+                count = decisions.count("nominate")
+                if count == 1 and case != "stable":
+                    self.dialog_frame(
+                        4,
+                        "d" * 16 if case == "replacement" else next_id,
+                        incomplete=case == "incomplete",
+                        target=B if case == "switch" else A,
+                    )
+                    if case == "double":
+                        self.dialog_frame(5, next_id)
+                if count == 2 and case == "late":
+
+                    async def repaint_before_input():
+                        self.dialog_frame(5, next_id)
+
+                    self.session.desktop.before_input = repaint_before_input
+                if count == 2 and case == "repaint":
+                    self.dialog_frame(5, next_id)
+                return dict(
+                    next_button="b0",
+                    after_press="inspect",
+                    scope_b0="routine",
+                    check_b0="deny" if case == "denied" else "allow",
+                )
+            return await self.vote(state, questions, image, fmt)
+
+        self.models._decision.ask.side_effect = review
+        self.dialog_frame(3, next_id)
+        await self.until(lambda: len(self.actions()) == 2 or "work" not in self.session.jobs)
+        if case in {"valid", "stable"}:
+            self.assertEqual(len(self.actions()), 2)
+            self.assertEqual(self.actions()[1]["action"], dict(op="press", id=next_id))
+            self.receipt(1, 420)
+            self.frame(6, focus=False)
+            await self.idle()
+        else:
+            self.assertEqual(len(self.actions()), 1)
+            if case == "gesture":
+                self.assertEqual(self.session.history[-1]["outcome"], "done")
+            else:
+                self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+        self.assertEqual(self.models._reasoning.sequence.await_count, 1)
+        return decisions
+
+    async def test_stream_dialog_completed_gesture_needs_no_new_nomination(self):
+        self.assertEqual(await self.dialog_run("gesture"), [])
+
+    async def test_stream_dialog_rechecks_both_votes(self):
+        self.assertEqual(await self.dialog_run("valid"), ["compare", "nominate"] * 2)
+        self.metric.assert_any_call("dialog_rebound", 1)
+
+    async def test_stream_dialog_cannot_reissue_the_same_button(self):
+        self.assertEqual(await self.dialog_run("repeat"), [])
+
+    async def test_stream_dialog_final_input_fence_rejects_late_change(self):
+        self.assertEqual(await self.dialog_run("late"), ["compare", "nominate"] * 2)
+
+    async def test_stream_dialog_stable_stage(self):
+        self.assertEqual(await self.dialog_run("stable"), ["compare", "nominate"])
+
+    async def test_stream_dialog_validation(self):
+        self.assertEqual(await self.dialog_run("validation"), ["compare", "nominate", "compare"])
+
+    async def test_stream_dialog_stops_on_another_repaint(self):
+        self.assertEqual(await self.dialog_run("repaint"), ["compare", "nominate"] * 2)
+
+    async def test_stream_dialog_two_paints_during_one_vote(self):
+        self.assertEqual(await self.dialog_run("double"), ["compare", "nominate"])
+
+    async def test_stream_dialog_replaced_control(self):
+        self.assertEqual(await self.dialog_run("replacement"), ["compare", "nominate"])
+
+    async def test_stream_dialog_incomplete_scan(self):
+        self.assertEqual(await self.dialog_run("incomplete"), ["compare", "nominate"])
+
+    async def test_stream_dialog_owner_change(self):
+        self.assertEqual(await self.dialog_run("switch"), ["compare", "nominate"])
+
+    async def test_stream_dialog_denial_survives_repaint(self):
+        self.assertEqual(await self.dialog_run("denied"), ["compare", "nominate"])
+
     def sequence(self, *actions):
         async def stream(state, image, publish, *, effort):
             plan = ActionSequence.model_validate(dict(actions=list(actions)))
