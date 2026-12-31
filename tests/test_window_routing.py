@@ -1173,12 +1173,36 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((switch["key"], switch["present"]), (C, False))
         self.send("receipt", id=switch["id"], result="ok")
         self.session.accept(frame(3, C, foreground=False, windows=windows))
+        self.send("controls", seq=3, window="window-" + C, items=[])
         await self.drain()
+        self.models.reason.assert_not_called()
+        self.session.accept(frame(4, C, foreground=False, windows=windows))
+        self.send("controls", seq=4, window="window-" + C, items=[])
+        await asyncio.wait_for(self.session.jobs["work"], 1)
+        self.models.reason.assert_awaited_once()
+        self.assertEqual(self.models.reason.await_args.args[1], "image-4")
         review = self.models.select.await_args.args[1]
         self.assertEqual(review["current_request"], "Read the heading in Preview")
         self.assertEqual(review["resolved_window_selection"], "The second one")
         self.assertEqual(self.emitted("reply")[-1]["text"], "Report")
         self.assertFalse(self.emitted("action") or self.emitted("question"))
+
+    async def test_background_read_cannot_follow_a_switch_away_and_back_while_settling(self):
+        self.models.ask.return_value.update(intent="read", routing="read", window="w1")
+        self.send("say", text="Read the heading in Preview")
+        await self.drain()
+        (switch,) = self.emitted("target_window")
+        self.send("receipt", id=switch["id"], result="ok")
+        self.session.accept(frame(2, B, foreground=False))
+        self.send("controls", seq=2, window="window-" + B, items=[])
+        await self.drain()
+        pending = self.session.jobs["work"]
+        self.session.accept(frame(3))
+        self.session.accept(frame(4, B, foreground=False))
+        self.send("controls", seq=4, window="window-" + B, items=[])
+        await asyncio.wait_for(pending, 1)
+        self.models.reason.assert_not_called()
+        self.assertFalse(self.emitted("action"))
 
     async def test_read_takeover_resize_then_close_once_on_fresh_controls(self):
         self.front(2)
