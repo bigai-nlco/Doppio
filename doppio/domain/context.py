@@ -155,6 +155,8 @@ class DispatchTiming:
     selection_unchanged: bool = False
     next_input: str | None = None
     continuation_id: str | None = None
+    # Dispatch can rebind a reviewed control to a newer paint than the planner saw.
+    button_frame: Frame | None = field(default=None, repr=False, compare=False)
 
     def elapsed_ms(self, frame: Frame) -> int | None:
         """Age of these exact pixels relative to the last input on the same native clock."""

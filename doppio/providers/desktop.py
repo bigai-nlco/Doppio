@@ -72,7 +72,16 @@ class DesktopModels(Models):
             self.metric("plan_ms", (time.monotonic() - started) * 1000)
 
     async def outcome(self, state: dict, question: dict, image: str) -> str:
-        """A single post-effect decision. A provider miss cannot authorize more input."""
+        """Only a read-only button comparison may escalate an abstention."""
+        if state.get("button_transition"):
+            if not image:
+                return "unknown"
+            try:
+                async with asyncio.timeout(5):
+                    votes = await self.ask(state, {"completion": question}, image)
+                return votes.get("completion", "unknown")
+            except (aiohttp.ClientError, Rejected, TimeoutError, KeyError, TypeError, ValueError):
+                return "unknown"
         started = time.monotonic()
         try:
             with decision_group():
@@ -196,6 +205,8 @@ class DesktopModels(Models):
             # An unavailable or malformed prediction has no authority. No retries
             # with a different API key, model alias, or lower confidence threshold.
             self.metric("decision_unavailable", 1)
+            if state.get("button_transition"):
+                return {}
             accepted = {}
         if "look_back" in accepted:
             recent = state.get("session_memory", {}).get("tasks", {}).get("recent", ())

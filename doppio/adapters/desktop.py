@@ -934,6 +934,21 @@ class NativeDesktop:
             # Keep the original 12s deadline even if a later frame is a byte-for-byte match.
             # A repainted insertion uses the original Mac snapshot for its local caret proof.
             frame = current
+        button_frame = None
+        if (
+            action["op"] == "press"
+            and routine
+            and current.foreground
+            and current.target
+            and current.app != "com.google.Chrome"
+            and current.wait_scan
+            and not current.wait_scan.modal
+            and any(
+                c["id"] == action["id"] and c["role"] == "AXButton" and not c.get("window_action")
+                for c in self.controls
+            )
+        ):
+            button_frame = current
         self._attempt += 1
         if action["op"] in {"fill", "insert"} and self._changed_at:
             self.metric("field_view_age_ms", (sent - self._changed_at) * 1000)
@@ -1163,5 +1178,6 @@ class NativeDesktop:
             selection_unchanged,
             next_input,
             token if next_input else None,
+            button_frame=button_frame,
         )
         return receipt.info[:1200]

@@ -1,16 +1,21 @@
 """Exercise the signed service's production session and wire fences without driving a host."""
 
 import asyncio
+import base64
+import io
 import json
 import unittest
 from unittest.mock import AsyncMock, Mock
 
+from PIL import Image
 from pydantic import ValidationError
 
+from doppio.core.perception import outcome_comparison
 from doppio.core.workflows.windows import WindowRoute
 from doppio.domain.actions import ActionSequence, Key
 from doppio.domain.decisions import InvalidPlan, Rejected
 from doppio.domain.events import Observation
+from doppio.providers.choices import Abstained
 from doppio.providers.desktop import DesktopModels
 from doppio.providers.responses import ActionDecoder, response_text
 from doppio.runtime import NativeSession
@@ -162,6 +167,187 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         await self.release.wait()
         publish(plan.actions[1])
         return plan
+
+    def button_view(
+        self,
+        seq,
+        *,
+        modal=False,
+        target=A,
+        size=320,
+        incomplete=False,
+        color=None,
+        web=False,
+    ):
+        buf = io.BytesIO()
+        Image.new("RGB", (size, 280), (color or seq * 30, 80, 20)).save(buf, "PNG")
+        image = base64.b64encode(buf.getvalue()).decode()
+        self.send(
+            "frame",
+            app="com.google.Chrome" if web else "com.apple.TextEdit",
+            window="writer",
+            seq=seq,
+            image=image,
+            captured_at_ns=100 * seq,
+            target=target,
+            windows=[dict(key=target, name="Writer", front=True)],
+        )
+        self.send(
+            "controls",
+            seq=seq,
+            window="writer",
+            incomplete=incomplete,
+            service="other" if web and not incomplete else None,
+            items=[]
+            if incomplete
+            else [dict(id=B, role="AXButton", label="Continue", modal=modal, enabled=True)],
+        )
+        return image
+
+    async def start_button(self, modal=False, *, web=False):
+        initial = self.button_view(2, modal=modal, web=web)
+        self.sequence(dict(op="press", id=B), DOWN)
+        self.send("say", text="Advance once to the next page")
+        await self.until(lambda: len(self.actions()) == 1)
+        self.assertEqual(self.actions()[0]["action"], dict(op="press", id=B))
+        self.receipt(0, 220)
+        return initial
+
+    async def test_button_pairs_exact_frames_and_discards_buffer(self):
+        before = await self.start_button()
+        after = self.button_view(3)
+        await self.idle()
+        state, questions, image = self.calls[-1]
+        self.assertEqual(image, outcome_comparison(before, after))
+        self.assertEqual(set(questions["completion"]["criteria"]), {"done", "plan", "unknown"})
+        self.assertTrue(state["verify_outcome"])
+        self.assertEqual(len(self.actions()), 1)
+        self.metric.assert_any_call("stream_completed", 1)
+
+    async def test_button_uncertain_stage_never_replays(self):
+        self.outcomes = ["unknown"]
+        await self.start_button()
+        self.button_view(3)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.session.history[-1]["outcome"], "unknown")
+        self.assertEqual(self.models._reasoning.sequence.await_count, 1)
+
+    async def test_button_size_change_cannot_use_single_frame(self):
+        await self.start_button()
+        self.button_view(3, size=340)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.outcomes, ["done"])
+        self.metric.assert_any_call("goal_pair_unavailable", 1)
+
+    async def test_button_cannot_compare_across_same_title_targets(self):
+        await self.start_button()
+        self.button_view(3, target=B)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertEqual(len(self.actions()), 1)
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_button_repaint_during_vote_revokes_result(self):
+        await self.start_button()
+
+        async def changed(state, questions, image, fmt="jpg"):
+            self.button_view(4)
+            return {"completion": "done"}
+
+        self.models._decision.ask.side_effect = changed
+        self.button_view(3)
+        await self.idle()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+
+    async def test_button_abstention_retains_evidence_and_outage_stops(self):
+        self.models._decision.ask.side_effect = [Abstained({}), TimeoutError]
+        self.models._reasoning.resolve.side_effect = None
+        self.models._reasoning.resolve.return_value = {"completion": "done"}
+        state = {"button_transition": True, "verify_outcome": True}
+        question = {"criteria": {"done": "Verified", "unknown": "Unclear"}}
+        self.assertEqual(await self.models.outcome(state, question, "pair"), "done")
+        self.assertEqual(await self.models.outcome(state, question, "pair"), "unknown")
+        self.models._reasoning.resolve.assert_awaited_once()
+        self.assertEqual(self.models._reasoning.resolve.await_args.args[2], "pair")
+
+    async def test_button_distinct_remaining_work_needs_a_fresh_plan(self):
+        self.outcomes = ["plan", "done"]
+        await self.start_button()
+        self.sequence(UP)
+        after = self.button_view(3)
+        await self.until(lambda: len(self.actions()) == 2)
+        self.assertEqual(self.actions()[1]["action"]["key"], "pageup")
+        self.assertEqual(self.models._reasoning.sequence.await_args.args[1], after)
+        self.receipt(1, 320)
+        self.button_view(4)
+        await self.idle()
+
+    async def test_button_incomplete_then_recovered_scan_cannot_confirm(self):
+        await self.start_button()
+        self.button_view(3, incomplete=True)
+        self.button_view(4)
+        await self.idle()
+        self.assertEqual(self.outcomes, ["done"])
+        self.assertEqual(len(self.actions()), 1)
+        self.metric.assert_any_call("effect_unknown", 1)
+
+    async def test_button_switch_during_vote_cannot_confirm(self):
+        await self.start_button()
+
+        async def changed(state, questions, image, fmt="jpg"):
+            self.button_view(4, target=B)
+            return {"completion": "done"}
+
+        self.models._decision.ask.side_effect = changed
+        self.button_view(3)
+        await self.idle()
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_button_explicit_unknown_is_final(self):
+        self.outcomes = ["unknown"]
+        state = {"button_transition": True, "verify_outcome": True}
+        question = {"criteria": {"done": "Verified", "unknown": "Unclear"}}
+        self.assertEqual(await self.models.outcome(state, question, "pair"), "unknown")
+        self.models._reasoning.resolve.assert_not_awaited()
+
+    async def test_button_modal_keeps_existing_completion(self):
+        await self.start_button(modal=True)
+        after = self.button_view(3, modal=True)
+        await self.idle()
+        self.assertEqual(self.calls[-1][-1], after)
+        self.assertNotIn("button_transition", self.calls[-1][0])
+
+    async def test_button_opening_modal_keeps_existing_completion(self):
+        await self.start_button()
+        after = self.button_view(3, modal=True)
+        await self.idle()
+        self.assertEqual(self.calls[-1][-1], after)
+        self.assertNotIn("button_transition", self.calls[-1][0])
+
+    async def test_button_chrome_keeps_existing_completion(self):
+        await self.start_button(web=True)
+        after = self.button_view(3, web=True)
+        await self.idle()
+        self.assertEqual(self.calls[-1][-1], after)
+        self.assertNotIn("button_transition", self.calls[-1][0])
+
+    async def test_button_restored_pixels_cannot_revive_vote(self):
+        await self.start_button()
+
+        async def changed(state, questions, image, fmt="jpg"):
+            self.button_view(4)
+            self.button_view(5, color=90)
+            return {"completion": "done"}
+
+        self.models._decision.ask.side_effect = changed
+        self.button_view(3)
+        await self.idle()
+        self.assertNotEqual(self.session.history[-1]["outcome"], "done")
+        self.assertEqual(len(self.actions()), 1)
 
     async def test_first_effect_before_eof_and_receipts_before_next_or_completion(self):
         self.models._reasoning.sequence.side_effect = self.stream
