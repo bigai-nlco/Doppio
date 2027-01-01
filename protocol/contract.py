@@ -92,6 +92,7 @@ class Signal(Envelope):
 
 
 class Notice(Envelope):
+    submission: Epoch | None = None
     event: Literal["status", "pause", "mic_error", "error"]
     message: str
     progress_voice: bool | None = None
@@ -123,6 +124,7 @@ class ConfirmationText(Envelope):
 
 
 class Invalidate(Envelope):
+    submission: Epoch | None = None
     event: Literal["invalidate"]
     takeover: Epoch | None = None
     voice_commit: bool | None = None

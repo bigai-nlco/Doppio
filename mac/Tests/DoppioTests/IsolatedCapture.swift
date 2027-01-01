@@ -30,13 +30,41 @@ final class IsolatedCapture: Capture {
   func stop() { available = false }
 }
 
-/// Count audio queued by the client without opening a device.
+/// Exercise the paused playback queue without opening a device.
 final class TestPlayback: Audio {
-  private(set) var blocks = 0
-  override func start(mic: Bool, voice: Bool, send: @escaping (Data) -> Void) throws {}
+  private var started = false
+  private var held = false
+  private(set) var queued: [Data] = []
+  private(set) var played: [Data] = []
+  var blocks: Int { played.count }
+  override var running: Bool { started }
+
+  override func start(mic: Bool, voice: Bool, send: @escaping (Data) -> Void) throws {
+    silence()
+    started = true
+  }
+
   override func play(_ data: Data) -> Bool {
-    blocks += 1
+    if held { queued.append(data) } else { played.append(data) }
     return true
+  }
+
+  override func setPlaybackHeld(_ value: Bool) {
+    held = value
+    if !held {
+      played.append(contentsOf: queued)
+      queued.removeAll()
+    }
+  }
+
+  override func silence() {
+    held = false
+    queued.removeAll()
+  }
+
+  override func stop() {
+    silence()
+    started = false
   }
 }
 

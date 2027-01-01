@@ -94,7 +94,7 @@ final class ProtocolFixtureTests: XCTestCase {
         ], page: URL(string: "https://example.org/form")),
       ClientMessage.controls(epoch: 1, window: "A", seq: 9, items: [close.json]),
       ClientMessage.audio(epoch: 1, pcm: Data([0, 0])),
-      ClientMessage.say(epoch: 1, text: "α\nβ"),
+      ClientMessage.say(epoch: 1, text: "α\nβ", submission: 7),
       ClientMessage.cancel(epoch: 1),
       ClientMessage.takeover(epoch: 1, serial: 1),
       ClientMessage.viewChanged(epoch: 1),
@@ -236,6 +236,36 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertFalse(model.busy)
     try deliver(.pause)
     XCTAssertFalse(model.active)
+  }
+
+  @MainActor func testOnlyMatchingTypedHoldCanResumeTheCurrentTurn() throws {
+    let model = try client()
+    model.bindSession()
+    model.ready = true
+    model.keepFocus = true
+    model.start()
+    defer { model.stop() }
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+    model.draft = "First"
+    model.submit()
+    model.draft = "Second"
+    model.submit()
+    let held: Message = [
+      "event": "status", "epoch": 1, "turn": 1, "message": "Held", "playback": "hold",
+      "submission": 1,
+    ]
+    model.receive(held)
+    model.receive(["event": "idle", "epoch": 1, "turn": 1])
+    XCTAssertTrue(model.busy)
+    var current = held
+    current["submission"] = 2
+    model.receive(current)
+    XCTAssertEqual(model.status, "Held")
+    model.receive([
+      "event": "status", "epoch": 1, "turn": 1, "message": "Thinking…", "playback": "resume",
+    ])
+    model.receive(["event": "idle", "epoch": 1, "turn": 1])
+    XCTAssertFalse(model.busy)
   }
 
   func testMalformedServiceEnvelopesAreRejected() throws {

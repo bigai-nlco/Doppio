@@ -49,12 +49,14 @@ class PendingQuestion:
 
 
 @dataclass(slots=True, repr=False)
-class SpeechHold:
+class InputHold:
     changed: asyncio.Event
     working: bool
     speaking: bool
     deadline: asyncio.TimerHandle
     started: float
+    source: str = "speech"
+    submission: int | None = None
     workspace_changed: bool = False
     timer: asyncio.TimerHandle | None = None
     text: str = ""
@@ -87,7 +89,7 @@ class SessionController:
         self.state = Conversation()
         self.scheduler = Jobs(self._finished)
         self.jobs = self.scheduler.active
-        self._hold: SpeechHold | None = None
+        self._hold: InputHold | None = None
         self._output_ready = asyncio.Event()
         self._output_ready.set()
         self._muted = False
@@ -200,7 +202,9 @@ class SessionController:
         if not self.active or asyncio.current_task() is not self.jobs.get("work"):
             raise asyncio.CancelledError
 
-    def revoke(self, *, takeover: int = 0, voice_commit: bool = False) -> None:
+    def revoke(
+        self, *, takeover: int = 0, voice_commit: bool = False, submission: int | None = None
+    ) -> None:
         self._undispatched = None
         self.confirmation = None
         self._spoken_review = None
@@ -217,7 +221,9 @@ class SessionController:
         self.first_output = None
         self._muted = False
         self.desktop.revoke()
-        if voice_commit:
+        if submission is not None:
+            self.emit("invalidate", submission=submission)
+        elif voice_commit:
             self.emit("invalidate", voice_commit=True)
         else:
             self.emit("invalidate", **({"takeover": takeover} if takeover else {}))
@@ -233,6 +239,10 @@ class SessionController:
                 self.record("speech_onset", 1)
                 return
         self.record("speech_onset", 1)
+        if not self._try_hold("speech"):
+            self._interrupt_active()
+
+    def _try_hold(self, source: str, submission: int | None = None) -> bool:
         working = "work" in self.jobs and not self.jobs["work"].done()
         speaking = "tts" in self.jobs and not self.jobs["tts"].done()
         if (
@@ -246,23 +256,30 @@ class SessionController:
             self._output_ready.clear()
             # Hold even the PCM already handed to the device. The hold owns
             # this turn only. Invalidation always drops the buffered tail.
-            self.emit("status", message="Listening…", playback="hold")
-            self._hold = SpeechHold(
+            self.emit(
+                "status",
+                message="Listening…" if source == "speech" else "Thinking…",
+                playback="hold",
+                **({"submission": submission} if submission else {}),
+            )
+            self._hold = InputHold(
                 self.desktop.invalidated,
                 working,
                 speaking,
                 asyncio.get_running_loop().call_later(SPEECH_HOLD_SECONDS, self._expire_hold),
                 time.monotonic(),
+                source=source,
+                submission=submission,
             )
-            return
-        self._interrupt_active()
+            return True
+        return False
 
     async def _wait_for_output(self) -> None:
         # A second onset can arrive before a released waiter runs.
         while self._hold:
             await self._output_ready.wait()
 
-    def _discard_preview(self, hold: SpeechHold) -> None:
+    def _discard_preview(self, hold: InputHold) -> None:
         if hold.timer:
             hold.timer.cancel()
             hold.timer = None
@@ -294,7 +311,7 @@ class SessionController:
         else:
             self._begin_preview(hold)
 
-    def _begin_preview(self, hold: SpeechHold) -> None:
+    def _begin_preview(self, hold: InputHold) -> None:
         hold.timer = None
         if hold is not self._hold or hold.committed:
             return
@@ -311,15 +328,15 @@ class SessionController:
         if self._hold:
             self._discard_preview(self._hold)
             self._hold.deadline.cancel()
-            self.record("speech_hold_ms", (time.monotonic() - self._hold.started) * 1000)
+            self.record(self._hold.source + "_hold_ms", (time.monotonic() - self._hold.started) * 1000)
             self._hold = None
             self._output_ready.set()
 
     def _expire_hold(self) -> None:
         self.microphone.supersede()
-        self.record("speech_hold_timeout", 1)
+        self.record(self._hold.source + "_hold_timeout", 1)
         self._interrupt_active()
-        self.emit("error", message="Speech interruption timed out. Please repeat.")
+        self.emit("error", message="Interruption decision timed out. Please repeat.")
 
     def _held_final(self, text: str) -> bool:
         if not self._hold:
@@ -346,7 +363,7 @@ class SessionController:
         self.scheduler.start("interruption", self._resolve_interruption(hold, text))
         return True
 
-    async def _resolve_interruption(self, hold: SpeechHold, text: str) -> None:
+    async def _resolve_interruption(self, hold: InputHold, text: str) -> None:
         started = time.monotonic()
         if hold.vote:
             self.record("speech_prediction_reused", 1)
@@ -355,23 +372,28 @@ class SessionController:
             vote, hold.vote = hold.vote, None
             choice = await vote
         else:
-            if self.cfg.runtime.interruption_prefetch:
+            if hold.source == "speech" and self.cfg.runtime.interruption_prefetch:
                 hold.intent = self.intents.preview(text)
             hold.memory = self.state.memory[-500:]
             choice = await interruption(
-                self.models, text, hold.memory, working=hold.working, speaking=hold.speaking
+                self.models,
+                text,
+                hold.memory,
+                working=hold.working,
+                speaking=hold.speaking,
+                source=hold.source,
             )
         if hold is not self._hold or asyncio.current_task() is not self.jobs.get("interruption"):
             return
-        self.record("speech_decision_ms", (time.monotonic() - started) * 1000)
-        self.record("speech_" + choice, 1)
+        self.record(hold.source + "_decision_ms", (time.monotonic() - started) * 1000)
+        self.record(hold.source + "_" + choice, 1)
         if choice == "interrupt":
             if hold.intent and not hold.workspace_changed and not hold.changed.is_set():
                 self.intents.adopt(hold.intent)
                 hold.intent = None
                 self.record("speech_intent_adopted", 1)
             self._mark_interrupted()
-            self.submit(text, "speech")
+            self._commit(text, hold.source, hold.submission)
             return
         if (
             hold.changed.is_set()
@@ -379,7 +401,7 @@ class SessionController:
             or self.state.clarification
             or hold.memory != self.state.memory[-500:]
         ):
-            self.record("speech_hold_stale", 1)
+            self.record(hold.source + "_hold_stale", 1)
             self._interrupt_active()
             self.emit("idle")
             return
@@ -582,7 +604,7 @@ class SessionController:
             case events.Confirmation():
                 self._confirmation(msg)
             case events.Submit():
-                self.submit(msg.text, "typed")
+                self.submit(msg.text, "typed", msg.submission)
             case events.Timing():
                 if msg.turn is None or msg.turn == self.turn:
                     self.record(msg.name, msg.ms)
@@ -599,7 +621,7 @@ class SessionController:
                     self.emit("mic_error", message="Recognition backlogged. Restart the microphone.")
                     self.shutdown(False)
 
-    def submit(self, text: str, source: str) -> None:
+    def submit(self, text: str, source: str, submission: int | None = None) -> None:
         if not self.active or not text.strip():
             return
         if source == "speech" and (held := self.confirmation):
@@ -615,11 +637,17 @@ class SessionController:
             return
         if source == "typed":
             self.microphone.supersede()
+            if len(text) <= 5000 and self._try_hold(source, submission):
+                self._held_final(text)
+                return
             if self.desktop.awaiting_evidence:
                 self.state.interrupt(self.turn, awaiting_evidence=True)
+        self._commit(text, source, submission)
+
+    def _commit(self, text: str, source: str, submission: int | None) -> None:
         boundary = self.microphone.boundary if source == "speech" else None
         self.microphone.boundary = None
-        self.revoke(voice_commit=boundary is not None)
+        self.revoke(voice_commit=boundary is not None, submission=submission)
         self.last_activity = time.monotonic()
         if len(text) > 5000:
             self.emit("error", message="Instruction too long")

@@ -49,7 +49,7 @@ final class ClientSessionTests: XCTestCase {
     defer { model.stop() }
     model.draft = "下一页"
     model.submit()
-    model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 1, "submission": 1])
     model.receive([
       "event": "status", "message": "Thinking…", "epoch": 1, "turn": 1, "progress_voice": true,
     ])
@@ -74,6 +74,111 @@ final class ClientSessionTests: XCTestCase {
     XCTAssertEqual(audio.blocks, 0)
     model.receive(["event": "pcm", "epoch": 1, "turn": 2, "pcm": "AAA="])
     XCTAssertEqual(audio.blocks, 1)
+  }
+
+  @MainActor private func typedSession(_ audio: TestPlayback) -> Companion {
+    let model = Companion(
+      defaults: UserDefaults(suiteName: UUID().uuidString)!,
+      readDesktopAccess: { DesktopAccess(accessibility: true, screenRecording: true) },
+      capture: IsolatedCapture(), activity: IsolatedActivity(), audio: audio)
+    model.bindSession()
+    model.ready = true
+    model.keepFocus = true
+    model.voice = true
+    model.start()
+    return model
+  }
+
+  @MainActor private func playback(
+    _ model: Companion, _ command: String, submission: Int? = nil
+  ) {
+    var message: Message = [
+      "event": "status", "epoch": 1, "turn": 1, "message": "Thinking…", "playback": command,
+    ]
+    if let submission { message["submission"] = submission }
+    model.receive(message)
+  }
+
+  @MainActor func testOverlappingAcknowledgementKeepsTheCommittedEdit() {
+    let model = typedSession(TestPlayback())
+    defer { model.stop() }
+    model.draft = "Edit the title"
+    model.submit()
+    model.draft = "Acknowledgement"
+    model.submit()
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 1, "submission": 1])
+    playback(model, "hold", submission: 2)
+    playback(model, "resume")
+    XCTAssertEqual(model.committedRequest, "Edit the title")
+    model.draft = "Change the subtitle"
+    model.submit()
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 2, "submission": 3])
+    XCTAssertEqual(model.committedRequest, "Change the subtitle")
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 3, "submission": 2])
+    XCTAssertTrue(model.committedRequest.isEmpty)
+  }
+
+  @MainActor func testTypedHoldQueuesOnlyInFlightPlaybackUntilRelease() {
+    let audio = TestPlayback()
+    let model = typedSession(audio)
+    defer { model.stop() }
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+    model.draft = "Acknowledgement"
+    model.submit()
+    let pcm: Message = ["event": "pcm", "epoch": 1, "turn": 1, "pcm": "AQA="]
+    model.receive(pcm)
+    model.receive(["event": "pcm", "epoch": 1, "turn": 1, "pcm": "AgA="])
+    playback(model, "hold", submission: 1)
+    model.receive(pcm)
+    XCTAssertEqual(audio.queued, [Data([1, 0]), Data([2, 0])])
+    XCTAssertEqual(audio.blocks, 0)
+    playback(model, "resume")
+    model.receive(pcm)
+    XCTAssertEqual(audio.played, [Data([1, 0]), Data([2, 0]), Data([1, 0])])
+  }
+
+  @MainActor func testEarlierReleaseCannotPlayThroughNewerSubmission() {
+    let audio = TestPlayback()
+    let model = typedSession(audio)
+    defer { model.stop() }
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+    model.draft = "First"
+    model.submit()
+    let pcm: Message = ["event": "pcm", "epoch": 1, "turn": 1, "pcm": "AQA="]
+    model.receive(pcm)
+    model.draft = "Second"
+    model.submit()
+    playback(model, "hold", submission: 1)
+    playback(model, "resume")
+    model.receive(pcm)
+    XCTAssertEqual(audio.queued.count, 2)
+    XCTAssertEqual(audio.blocks, 0)
+    playback(model, "hold", submission: 2)
+    playback(model, "discard")
+    XCTAssertTrue(audio.queued.isEmpty)
+    XCTAssertEqual(audio.blocks, 0)
+  }
+
+  @MainActor func testReplacementAndTakeoverDiscardInFlightAudio() {
+    for takeover in [false, true] {
+      let audio = TestPlayback()
+      let model = typedSession(audio)
+      defer { model.stop() }
+      model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+      model.draft = "Replacement"
+      model.submit()
+      model.receive(["event": "pcm", "epoch": 1, "turn": 1, "pcm": "AQA="])
+      XCTAssertEqual(audio.queued.count, 1)
+      if takeover {
+        model.takeControl()
+        model.receive(["event": "invalidate", "epoch": 1, "turn": 2, "takeover": 1])
+      } else {
+        model.receive(["event": "invalidate", "epoch": 1, "turn": 2, "submission": 1])
+      }
+      playback(model, "resume")
+      XCTAssertTrue(audio.queued.isEmpty)
+      XCTAssertEqual(audio.blocks, 0)
+    }
   }
 
   @MainActor private func listeningSession() -> Companion {

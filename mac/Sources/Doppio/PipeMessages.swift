@@ -42,6 +42,11 @@ enum ServiceEvent: String, CaseIterable {
     self.init(rawValue: name)
     if self == .ready || self == .fatal { return }
     guard Self.counter(record["epoch"]), Self.counter(record["turn"]) else { return nil }
+    if let submission = record["submission"], !(submission is NSNull) {
+      guard self == .status || self == .invalidate, Self.counter(submission),
+        (submission as? Int) != 0
+      else { return nil }
+    }
     switch self {
     case .confirmationOnset, .confirmationText:
       guard let id = record["id"] as? String, (1...128).contains(id.utf8.count) else { return nil }
@@ -145,8 +150,10 @@ enum ClientMessage {
     ["event": "audio", "epoch": epoch, "pcm": pcm.base64EncodedString()]
   }
 
-  static func say(epoch: Int, text: String) -> Message {
-    ["event": "say", "epoch": epoch, "text": text]
+  static func say(epoch: Int, text: String, submission: Int? = nil) -> Message {
+    var message: Message = ["event": "say", "epoch": epoch, "text": text]
+    if let submission { message["submission"] = submission }
+    return message
   }
 
   enum QuestionPhase {
