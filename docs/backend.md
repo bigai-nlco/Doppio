@@ -56,15 +56,11 @@ Two to four explicit assignments to separate empty fields can be proposed togeth
 
 ### Native dialog continuation
 
-In continuous mode a native modal button ends the current batch. Only a completion vote requiring further planning can enter the next stage. If the same label appears on a rebuilt button, compare the adjacent stages before nominating that button. A comparison alone cannot authorize input. A separate review must identify the same enabled control, approve its safety and establish routine scope.
+A native modal press ends its batch. If completion calls for more work, a current nonmodal scan or independent document focus returns control to ordinary planning in the same window. An incomplete scan alone cannot prove that the sheet closed. No pending action from the old batch carries over.
 
-A safe comparison keeps enabled modal buttons with new IDs and new labels available for planning. Only a positive stage match also admits the rebuilt same-label button. The reasoner can propose one eligible button for independent review on the same view.
+Inside a continuing modal, compare adjacent stages before offering a rebuilt button with the same label. A positive comparison admits the button for review. Other eligible buttons with new IDs and labels remain available. The existing button selector checks the target, safety and scope. When decision images are disabled, the reasoner checks the continuing dialog and reviews the proposed button separately.
 
-A focused field excludes the button shortcut. On a verified new stage, the reasoner can propose the rebuilt button from the current view. A separate review must confirm that exact proposal before dispatch. This path cannot edit the field.
-
-With decision images disabled, the reasoner checks the observed result of a native modal press. This check cannot choose an input. If another step is needed, the reasoner reviews the nominated button against the current image in a separate call. A refusal ends the step.
-
-One repaint during nomination can discard both decisions and start a fresh comparison on the same uninterrupted surface and control inventory. The order of controls in a modal scan does not affect their identity. The original deadline still applies. Another repaint, a changed target, a refusal or validation feedback stops the continuation. This check grants no authority to repeat a delivered action or to operate in another window.
+One repaint during nomination may invalidate both the stage comparison and the proposal. Repeat both checks within the original deadline only on the same uninterrupted surface with the same controls, regardless of scan order. Another repaint, a refusal or a changed target stops the operation.
 
 ### Direct and general control
 

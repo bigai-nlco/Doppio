@@ -15,7 +15,6 @@ from ...domain.actions import (
     Key,
     Open,
     Overlay,
-    Plan,
     Press,
     Revise,
     Scroll,
@@ -43,7 +42,7 @@ from .context import Work
 from .continuations import choices as continuation_choices
 from .direct_edits import remember_insertion, revision_for
 from .feedback import respond, status
-from .navigation import landing_button, landing_frame, page_navigation
+from .navigation import landing_frame, next_button, page_navigation
 from .operations import Progress, snapshot, verify
 from .outcomes import TurnGoal
 from .windows import WindowRoute
@@ -321,44 +320,21 @@ def native_prompt(frame: Frame) -> bool:
     )
 
 
-async def plan_dialog_button(work: Work, state: dict, frame: Frame) -> Plan:
-    """Expose only eligible current buttons, without editing tools or old IDs."""
-    evidence = {
-        key: state[key]
-        for key in (
-            "current_request",
-            "source",
-            "app",
-            "preferences",
-            "task_progress",
-            "verify_outcome",
-            "new_buttons",
-            "navigation_progress",
-            "activated_labels",
-            "pending_question",
-        )
-        if key in state
-    }
-    evidence["controls"] = [c for c in state["controls"] if c["id"] in state["new_buttons"]]
-    evidence["available_ops"] = ["ask", "done", "fail", "press"]
-    work.desktop.metric("goal_transition", 1)
-    proposal = await work.models.reason(evidence, frame.image, effort=work.settings.effort)
-    work.ui.check_current()
-    if len(proposal.alternatives) != 1 or not isinstance(proposal.alternatives[0], Press):
-        raise UnverifiedReaction("The dialog needs a different step.")
-    # Always inspect the result. Planner prose cannot influence review.
-    return Plan(alternatives=proposal.alternatives, more=True)
-
-
 async def dialog_step(work: Work, text: str, source: str, before: Frame, press: Press) -> Press | None:
     """A rebuilt same-label modal button needs a distinct effect and a fresh nomination."""
     desk = work.desktop
-    await desk.visible_controls(budget=0.35)
+    await desk.visible_controls(budget=0.35, route_only=True)
     frame = current(work, before)
-    if not frame.wait_scan or frame.controls_incomplete or before.incomplete_seq != frame.incomplete_seq:
-        raise UnverifiedReaction("The dialog scan changed.")
-    if not native_prompt(frame):
+    # A fresh parent scan or independent document focus ends the modal chain.
+    # An incomplete scan alone cannot establish that the sheet closed.
+    if frame.document_focus or (frame.wait_scan and not frame.wait_scan.modal):
         return None
+    if (
+        not native_prompt(frame)
+        or frame.controls_incomplete
+        or before.incomplete_seq != frame.incomplete_seq
+    ):
+        raise UnverifiedReaction("The dialog scan changed.")
     goal = TurnGoal(scope="outcome")
     buttons = [dict(id=b.id, role=b.role, label=b.label) for b in before.wait_scan.bindings]
     goal.issued(press, desk, buttons)
@@ -379,36 +355,24 @@ async def dialog_step(work: Work, text: str, source: str, before: Frame, press: 
         # Keep new buttons regardless of the comparison. Only a positive
         # comparison can also admit the rebuilt same-label button.
         goal.constrain(state, set(state["available_ops"]))
-        targets = [
-            c["id"]
+        eligible = [
+            c
             for c in state["controls"]
             if c["id"] in state["new_buttons"]
-            and c["id"] not in goal.consumed
-            and c["role"] == "AXButton"
             and c.get("modal")
             and c.get("enabled") is True
             and not c.get("window_action")
         ]
-        if not targets or "press" not in state["available_ops"]:
+        if not eligible or "press" not in state["available_ops"]:
             raise UnverifiedReaction("The dialog button is unavailable.")
-        state["new_buttons"] = targets
-        planned = (
-            not goal.distinct
-            or len(targets) > 1
-            or any(c["role"] == "AXFocusedField" for c in state["controls"])
-        )
+        desk.metric("goal_transition", 1)
         try:
-            plan = (
-                await plan_dialog_button(work, state, frame)
-                if planned
-                else await landing_button(work, state, goal)
-            )
+            plan = await next_button(work, state, eligible, goal)
         except MissingTarget:
-            if planned:
-                raise
             desk.metric("dialog_invalidated", 1)
             if (
-                desk.previous_image_revision == proof.paint
+                goal.distinct
+                and desk.previous_image_revision == proof.paint
                 and desk.frame
                 and not desk.frame.controls_incomplete
                 and await goal.refresh_prompt(work, proof)
@@ -417,19 +381,13 @@ async def dialog_step(work: Work, text: str, source: str, before: Frame, press: 
                 continue
             raise UnverifiedReaction("The verified dialog step changed.") from None
         goal.check(desk.frame)
-        if (
-            not isinstance(plan, Plan)
-            or not plan.more
-            or goal.approval
-            or len(plan.alternatives) != 1
-            or not isinstance(plan.alternatives[0], Press)
-            or plan.alternatives[0].id not in targets
-            or not proof.current(desk)
-        ):
+        if not plan or not plan.more or goal.approval or not proof.current(desk):
             raise UnverifiedReaction("The next dialog button was not verified.")
         button = plan.alternatives[0]
-        if planned or not work.visual_decisions:
-            # Only the visual button shortcut combines nomination and review.
+        if not isinstance(button, Press) or not any(c["id"] == button.id for c in eligible):
+            raise UnverifiedReaction("The proposed button is unavailable.")
+        if not plan._routine:
+            # Nonvisual and large menus need the ordinary independent review.
             await work.models.select(plan, state, frame.image)
             work.ui.check_current()
             goal.check(desk.frame)
@@ -532,25 +490,7 @@ async def completion(work: Work, text: str, before: Frame, source: str, *, stale
         "plan": "A distinct remaining step requires new reasoning on the current view",
         "unknown": "Ambiguous result, blocked, or no safe way to make progress",
     }
-    latest = (
-        work.state.history[-1]
-        if work.state.history and work.state.history[-1].get("turn") == work.ui.turn
-        else None
-    )
-    modal_result = (
-        not work.visual_decisions
-        and not stale
-        and not window_op
-        and not changed_window
-        and native_prompt(before)
-        and latest is not None
-        and latest.get("action", {}).get("op") == "press"
-    )
-    menu = (
-        {}
-        if window_op or modal_result
-        else continuation_choices(work, text, operations(work, source, frame))
-    )
+    menu = {} if window_op else continuation_choices(work, text, operations(work, source, frame))
     choices.update({key: label for key, (label, _) in menu.items()})
     state = {
         "current_request": text,
@@ -559,10 +499,15 @@ async def completion(work: Work, text: str, before: Frame, source: str, *, stale
         "window_operation": window_op,
         "target_retired": bool(window_op and changed_window),
     }
-    if modal_result:
-        state["verify_outcome"] = True
+    latest = (
+        work.state.history[-1]
+        if work.state.history and work.state.history[-1].get("turn") == work.ui.turn
+        else None
+    )
     if latest and not stale and latest.get("readback"):
         state["native_readback"] = latest["readback"]
+    if not work.visual_decisions and not stale and native_prompt(before) and native_prompt(frame):
+        state["verify_outcome"] = True
     vote = await work.computer.outcome(
         state,
         question(
