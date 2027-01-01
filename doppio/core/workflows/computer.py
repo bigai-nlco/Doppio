@@ -321,10 +321,8 @@ def native_prompt(frame: Frame) -> bool:
     )
 
 
-async def field_dialog_plan(work: Work, state: dict, frame: Frame, target: str, goal: TurnGoal) -> Plan:
-    """A focused field rules out the button shortcut. Expose no editing tools or old IDs."""
-    if "press" not in state["available_ops"] or target in goal.consumed:
-        raise UnverifiedReaction("The dialog button is unavailable.")
+async def plan_dialog_button(work: Work, state: dict, frame: Frame) -> Plan:
+    """Expose only eligible current buttons, without editing tools or old IDs."""
     evidence = {
         key: state[key]
         for key in (
@@ -341,7 +339,7 @@ async def field_dialog_plan(work: Work, state: dict, frame: Frame, target: str, 
         )
         if key in state
     }
-    evidence["controls"] = [c for c in state["controls"] if c["id"] == target]
+    evidence["controls"] = [c for c in state["controls"] if c["id"] in state["new_buttons"]]
     evidence["available_ops"] = ["ask", "done", "fail", "press"]
     work.desktop.metric("goal_transition", 1)
     proposal = await work.models.reason(evidence, frame.image, effort=work.settings.effort)
@@ -375,28 +373,37 @@ async def dialog_step(work: Work, text: str, source: str, before: Frame, press: 
         state = snapshot(work, text, source, frame, operations(work, source, frame))
         goal.resume(state, desk)
         state["navigation_progress"] = "activated_button"
-        await goal.distinguish_step(work, state, frame)
-        if not goal.distinct:
-            raise UnverifiedReaction("The dialog step is not distinct.")
-        target, proof = goal.distinct
-        state["new_buttons"] = [target]
-        if not any(
-            c["id"] == target
+        proof = await goal.distinguish_step(work, state, frame)
+        if not proof:
+            raise UnverifiedReaction("The dialog step was not compared.")
+        if goal.distinct:
+            state["new_buttons"] = [goal.distinct[0]]
+        else:
+            # The comparison ruled out the repeated label. Only genuinely
+            # new controls may be proposed, never the rest of the old batch.
+            goal.constrain(state, set(state["available_ops"]))
+        targets = [
+            c["id"]
+            for c in state["controls"]
+            if c["id"] in state["new_buttons"]
+            and c["id"] not in goal.consumed
+            and c["role"] == "AXButton"
             and c.get("modal")
             and c.get("enabled") is True
             and not c.get("window_action")
-            for c in desk.controls
-        ):
-            raise UnverifiedReaction("The next button is not an enabled modal control.")
-        focused = any(c["role"] == "AXFocusedField" for c in state["controls"])
+        ]
+        if not targets or "press" not in state["available_ops"]:
+            raise UnverifiedReaction("The dialog button is unavailable.")
+        state["new_buttons"] = targets
+        planned = not goal.distinct or any(c["role"] == "AXFocusedField" for c in state["controls"])
         try:
             plan = (
-                await field_dialog_plan(work, state, frame, target, goal)
-                if focused
+                await plan_dialog_button(work, state, frame)
+                if planned
                 else await landing_button(work, state, goal)
             )
         except MissingTarget:
-            if focused:
+            if planned:
                 raise
             desk.metric("dialog_invalidated", 1)
             if (
@@ -415,12 +422,12 @@ async def dialog_step(work: Work, text: str, source: str, before: Frame, press: 
             or goal.approval
             or len(plan.alternatives) != 1
             or not isinstance(plan.alternatives[0], Press)
-            or plan.alternatives[0].id != target
+            or plan.alternatives[0].id not in targets
             or not proof.current(desk)
         ):
             raise UnverifiedReaction("The next dialog button was not verified.")
         button = plan.alternatives[0]
-        if focused or not work.visual_decisions:
+        if planned or not work.visual_decisions:
             # Only the visual button shortcut combines nomination and review.
             await work.models.select(plan, state, frame.image)
             work.ui.check_current()

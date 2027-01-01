@@ -530,7 +530,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_dialog_rescan_replaced_peer(self):
         await self.dialog_rescan(True)
 
-    async def focused_dialog(self, case):
+    async def planned_dialog(self, case, *, fresh=False):
         del self.models.select
         self.outcomes = ["plan", "done"]
         self.dialog_frame(2, B)
@@ -539,6 +539,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: len(self.actions()) == 1)
         self.receipt(0, 220)
         target = "c" * 16
+        rebuilt = "d" * 16
         votes = []
 
         async def reason(state, image, **kwargs):
@@ -548,15 +549,18 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(state["available_ops"]), {"press", "ask", "fail", "done"})
             self.assertEqual([c["id"] for c in state["controls"] if c["role"] == "AXButton"], [target])
             self.assertNotIn(B, json.dumps(state))
+            if fresh:
+                self.assertNotIn(rebuilt, json.dumps(state))
             votes.append("plan")
             if case == "stale":
                 self.dialog_frame(4, target)
-            return Plan(alternatives=[dict(op="press", id=B if case == "consumed" else target)])
+            chosen = {"consumed": B, "repeat": rebuilt}.get(case, target)
+            return Plan(alternatives=[dict(op="press", id=chosen)])
 
         async def review(state, questions, image="", fmt="jpg"):
             if "matches" in questions:
                 votes.append("compare")
-                return dict(matches="yes", safe="allow")
+                return dict(matches="no" if fresh else "yes", safe="deny" if case == "veto" else "allow")
             if "pick" in questions:
                 self.assertEqual(set(questions), {"pick", "check_a0", "scope_a0"})
                 self.assertEqual(image, self.session.desktop.frame.image)
@@ -576,14 +580,25 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             seq=3,
             window="writer",
             items=[
-                dict(role="AXButton", id=target, label="Continue", enabled=True, modal=True),
-                dict(role="AXFocusedField", id="d" * 16, label="Layout", enabled=True, modal=True),
+                dict(
+                    role="AXButton",
+                    id=target,
+                    label="Apply" if fresh else "Continue",
+                    enabled=True,
+                    modal=True,
+                ),
+                dict(role="AXButton", id=rebuilt, label="Continue", enabled=True, modal=True)
+                if fresh
+                else dict(role="AXFocusedField", id=rebuilt, label="Layout", enabled=True, modal=True),
             ],
         )
         await self.until(lambda: len(self.actions()) == 2 or "work" not in self.session.jobs)
-        self.assertEqual(
-            votes, ["compare", "plan"] + ([] if case in {"stale", "consumed"} else ["review"])
-        )
+        expected = ["compare"]
+        if case != "veto":
+            expected.append("plan")
+            if case not in {"stale", "consumed", "repeat"}:
+                expected.append("review")
+        self.assertEqual(votes, expected)
         if case == "allow":
             self.assertEqual(len(self.actions()), 2)
             self.assertEqual(self.actions()[1]["action"], dict(op="press", id=target))
@@ -597,19 +612,34 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.models._reasoning.sequence.assert_awaited_once()
 
     async def test_dialog_focused_field_review(self):
-        await self.focused_dialog("allow")
+        await self.planned_dialog("allow")
 
     async def test_dialog_focused_field_consumed_button(self):
-        await self.focused_dialog("consumed")
+        await self.planned_dialog("consumed")
 
     async def test_dialog_focused_field_stale_plan(self):
-        await self.focused_dialog("stale")
+        await self.planned_dialog("stale")
 
     async def test_dialog_focused_field_denied(self):
-        await self.focused_dialog("deny")
+        await self.planned_dialog("deny")
 
     async def test_dialog_focused_field_protected(self):
-        await self.focused_dialog("protected")
+        await self.planned_dialog("protected")
+
+    async def test_dialog_plans_new_button_after_rejecting_repeated_label(self):
+        await self.planned_dialog("allow", fresh=True)
+
+    async def test_dialog_rejected_label_is_not_a_fresh_target(self):
+        await self.planned_dialog("repeat", fresh=True)
+
+    async def test_dialog_new_button_does_not_override_comparison_veto(self):
+        await self.planned_dialog("veto", fresh=True)
+
+    async def test_dialog_new_button_requires_independent_review(self):
+        await self.planned_dialog("deny", fresh=True)
+
+    async def test_dialog_new_button_plan_expires_on_repaint(self):
+        await self.planned_dialog("stale", fresh=True)
 
     async def dialog_run(self, case):
         self.outcomes = ["done"] if case == "gesture" else ["plan", "done"]
