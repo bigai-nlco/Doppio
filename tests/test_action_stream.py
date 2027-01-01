@@ -530,7 +530,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_dialog_rescan_replaced_peer(self):
         await self.dialog_rescan(True)
 
-    async def planned_dialog(self, case, *, fresh=False):
+    async def planned_dialog(self, case, *, fresh=False, distinct=False):
         del self.models.select
         self.outcomes = ["plan", "done"]
         self.dialog_frame(2, B)
@@ -545,11 +545,12 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         async def reason(state, image, **kwargs):
             self.assertEqual(image, self.session.desktop.frame.image)
             self.assertTrue(state["verify_outcome"])
-            self.assertEqual(state["new_buttons"], [target])
+            candidates = [target, rebuilt] if distinct else [target]
+            self.assertEqual(state["new_buttons"], candidates)
             self.assertEqual(set(state["available_ops"]), {"press", "ask", "fail", "done"})
-            self.assertEqual([c["id"] for c in state["controls"] if c["role"] == "AXButton"], [target])
+            self.assertEqual([c["id"] for c in state["controls"] if c["role"] == "AXButton"], candidates)
             self.assertNotIn(B, json.dumps(state))
-            if fresh:
+            if fresh and not distinct:
                 self.assertNotIn(rebuilt, json.dumps(state))
             votes.append("plan")
             if case == "stale":
@@ -560,7 +561,10 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         async def review(state, questions, image="", fmt="jpg"):
             if "matches" in questions:
                 votes.append("compare")
-                return dict(matches="no" if fresh else "yes", safe="deny" if case == "veto" else "allow")
+                return dict(
+                    matches="no" if fresh and not distinct else "yes",
+                    safe="deny" if case == "veto" else "allow",
+                )
             if "pick" in questions:
                 self.assertEqual(set(questions), {"pick", "check_a0", "scope_a0"})
                 self.assertEqual(image, self.session.desktop.frame.image)
@@ -640,6 +644,9 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dialog_new_button_plan_expires_on_repaint(self):
         await self.planned_dialog("stale", fresh=True)
+
+    async def test_dialog_new_button_remains_available_alongside_distinct_label(self):
+        await self.planned_dialog("allow", fresh=True, distinct=True)
 
     async def dialog_run(self, case):
         self.outcomes = ["done"] if case == "gesture" else ["plan", "done"]

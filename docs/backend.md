@@ -58,7 +58,7 @@ Two to four explicit assignments to separate empty fields can be proposed togeth
 
 In continuous mode a native modal button ends the current batch. Only a completion vote requiring further planning can enter the next stage. If the same label appears on a rebuilt button, compare the adjacent stages before nominating that button. A comparison alone cannot authorize input. A separate review must identify the same enabled control, approve its safety and establish routine scope.
 
-If the comparison rules out the repeated label but identifies no safety concern, the reasoner can propose a different enabled modal button only if both its ID and label are new. The proposal still requires independent review on the same view.
+A safe comparison keeps enabled modal buttons with new IDs and new labels available for planning. Only a positive stage match also admits the rebuilt same-label button. The reasoner can propose one eligible button for independent review on the same view.
 
 A focused field excludes the button shortcut. On a verified new stage, the reasoner can propose the rebuilt button from the current view. A separate review must confirm that exact proposal before dispatch. This path cannot edit the field.
 

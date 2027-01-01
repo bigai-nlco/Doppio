@@ -376,12 +376,9 @@ async def dialog_step(work: Work, text: str, source: str, before: Frame, press: 
         proof = await goal.distinguish_step(work, state, frame)
         if not proof:
             raise UnverifiedReaction("The dialog step was not compared.")
-        if goal.distinct:
-            state["new_buttons"] = [goal.distinct[0]]
-        else:
-            # The comparison ruled out the repeated label. Only genuinely
-            # new controls may be proposed, never the rest of the old batch.
-            goal.constrain(state, set(state["available_ops"]))
+        # Keep new buttons regardless of the comparison. Only a positive
+        # comparison can also admit the rebuilt same-label button.
+        goal.constrain(state, set(state["available_ops"]))
         targets = [
             c["id"]
             for c in state["controls"]
@@ -395,7 +392,11 @@ async def dialog_step(work: Work, text: str, source: str, before: Frame, press: 
         if not targets or "press" not in state["available_ops"]:
             raise UnverifiedReaction("The dialog button is unavailable.")
         state["new_buttons"] = targets
-        planned = not goal.distinct or any(c["role"] == "AXFocusedField" for c in state["controls"])
+        planned = (
+            not goal.distinct
+            or len(targets) > 1
+            or any(c["role"] == "AXFocusedField" for c in state["controls"])
+        )
         try:
             plan = (
                 await plan_dialog_button(work, state, frame)
