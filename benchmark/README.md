@@ -4,6 +4,8 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 
 ## Controller and host checks
 
+See [SkyDive-Arena D1 and D2](skydive_arena/README.md) to check the browser and audio path offline or use `--live` for one officially scored round with configured providers.
+
 | Command | Measurement |
 |---|---|
 | `.venv/bin/python -m benchmark.decision_replay` | [Offline controller replay](../docs/performance.md#paired-controller-replay) with synthetic frames, decisions and receipts |

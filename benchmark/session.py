@@ -13,8 +13,9 @@ HELPER = Path(".build/Doppio.app/Contents/Helpers/doppio-service")
 class Controller:
     """Own one real service for each measured session, with its normal release settings."""
 
-    def __init__(self, *, source=False, observer=None, on_metric=None):
+    def __init__(self, *, source=False, observer=None, on_metric=None, env=None):
         self.command = [sys.executable, "-B", "-m", "doppio"] if source else [str(HELPER)]
+        self.env = env
         self.observer = observer
         self.on_metric = on_metric
         self.seq = 0
@@ -37,6 +38,7 @@ class Controller:
         self.proc = await asyncio.create_subprocess_exec(
             *self.command,
             "serve",
+            env=self.env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             limit=4 * 1024 * 1024,
@@ -105,7 +107,10 @@ class Controller:
                 # when the caller begins a new epoch.
                 if "epoch" in event and event["epoch"] != self.epoch:
                     continue
-                if name in ("error", "mic_error", "pause", "fatal", "closed"):
+                # Only callers that explicitly request scoped errors can handle them.
+                if name in ("mic_error", "pause", "fatal", "closed") or (
+                    name == "error" and name not in names
+                ):
                     raise RuntimeError(name + " " + event.get("message", "").split("·")[-1][:140])
                 if name in names:
                     return event
