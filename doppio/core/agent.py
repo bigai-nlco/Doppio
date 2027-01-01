@@ -482,7 +482,10 @@ async def _execute(
         and work.desktop.frame
         and work.desktop.frame.app == "com.google.Chrome"
     ):
-        await work.desktop.visible_controls()
+        # Navigation needs the source service only. A pending editor scan
+        # can withhold field labels even after that service is known.
+        await work.desktop.visible_controls(route_only=True)
+        work.ui.check_current()
     if intent == "launch" and not guide and source in {"typed", "speech"}:
         try:
             if await launch_only(work, text):

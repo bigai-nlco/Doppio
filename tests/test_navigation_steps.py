@@ -100,7 +100,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         self.desktop.controls = []
         self.desktop.frame = replace(self.frame, received=0.0)
 
-        async def beat(*_):
+        async def beat(*_, **__):
             self.desktop.frame = replace(self.desktop.frame, seq=4, received=1.0)
             return self.desktop.frame
 
@@ -138,7 +138,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     async def test_animated_landing_returns_latest_evidence_for_fresh_planning(self):
         self.desktop.controls = []
 
-        async def beat(*_):
+        async def beat(*_, **__):
             self.desktop.frame = replace(self.desktop.frame, seq=4, received=0.25)
             return self.desktop.frame
 
@@ -156,7 +156,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
     async def test_pending_result_returns_later_evidence_to_planner_without_another_click(self):
         self.desktop.controls = []
 
-        async def beat(*_):
+        async def beat(*_, **__):
             old = self.desktop.frame
             self.desktop.frame = replace(old, seq=old.seq + 1, received=old.received + 0.5)
             return self.desktop.frame
@@ -435,6 +435,22 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.desktop.dispatch.await_args.args[1], self.frame)
         self.work.models.reason.assert_awaited_once()
+
+    async def test_direct_and_planned_navigation_only_need_the_source_service(self):
+        for intent in ("launch", "navigate"):
+            self.setUp()
+            self.desktop.editor = True
+            self.desktop.controls = []
+            self.desktop.service = "gmail"
+            proposal = Plan(alternatives=[Open(op="open", target="chrome")])
+            proposal._routine = proposal.alternatives[0]
+            self.work.models.reason.return_value = proposal
+            self.work.models.select.return_value = proposal._routine
+            self.work.models.ask.return_value = dict(launch="a0", scope="single", remaining="no")
+            await execute(self.work, "Open Chrome", "typed", intent)
+            self.desktop.visible_controls.assert_awaited_once_with(route_only=True)
+            self.desktop.dispatch.assert_awaited_once()
+            self.assertEqual(self.work.models.reason.await_count, int(intent == "navigate"))
 
     async def test_open_only_does_not_activate_a_named_control(self):
         proposal = Plan(alternatives=[Open(op="open", target="chrome")])

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import ValidationError
 
 from doppio.adapters.desktop import NativeDesktop
+from doppio.core.workflows.navigation import ready_page
 from doppio.core.workflows.observation import Observation as ReviewedView
 from doppio.core.workflows.observation import read_current
 from doppio.domain.decisions import ButtonNotPosted, Rejected, UnverifiedReaction
@@ -59,6 +60,39 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
     async def drain(self):
         for _ in range(8):
             await asyncio.sleep(0)
+
+    async def test_page_ready_wakes_on_current_scan_without_advancing_frame_waiters(self):
+        desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
+        frame = Observation(
+            event="frame", epoch=1, seq=1, window="w", app="com.google.Chrome", image="a"
+        )
+        desktop.observe(frame)
+        work = Mock(desktop=desktop)
+        pending = asyncio.create_task(ready_page(work, desktop.frame))
+        heartbeat = asyncio.create_task(desktop.next_frame(1, "w"))
+        self.addAsyncCleanup(self.cancel_pending, pending, heartbeat)
+        await self.drain()
+        desktop.observe(frame.model_copy(update=dict(seq=2, image="b")))
+        await self.drain()
+        self.assertEqual((await heartbeat).seq, 2)
+        strict = asyncio.create_task(desktop.next_frame(2, "w"))
+        self.addAsyncCleanup(self.cancel_pending, strict)
+        button = dict(role="AXButton", label="Start", id="a" * 16)
+        for seq, items in [(1, [button]), (2, [])]:
+            desktop.labels(Controls(event="controls", epoch=1, window="w", seq=seq, items=items))
+            await self.drain()
+            self.assertFalse(pending.done())
+        desktop.labels(Controls(event="controls", epoch=1, window="w", seq=2, items=[button]))
+        await self.drain()
+        self.assertTrue(pending.done())
+        self.assertEqual((await pending).image, "b")
+        self.assertFalse(strict.done())
+
+    @staticmethod
+    async def cancel_pending(*tasks):
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def test_native_post_intervals_are_per_turn_and_exclude_receipt_delivery_time(self):
         async def post(timestamp):

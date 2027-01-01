@@ -187,15 +187,15 @@ async def ready_page(work: Work, current: Frame) -> Frame:
                 work.ui.check_current()
                 if work.desktop.controls or current.received - stable_since >= 0.18:
                     return current
-                later = await work.desktop.next_frame(current.seq, current.window)
-                if not current.same_surface(later):
+                later = await work.desktop.next_frame(current.seq, current.window, or_controls=True)
+                if not current.same_surface(later) or later.surface_seq > current.seq:
                     raise Rejected("Browser window changed during navigation.")
                 if not current.same_view(later):
                     stable_since = later.received
                 current = later
     except TimeoutError:
         work.ui.check_current()
-        if not current.same_surface(work.desktop.frame):
+        if not current.same_surface(work.desktop.frame) or work.desktop.frame.surface_seq > current.seq:
             raise Rejected("Browser window changed during navigation.") from None
         return work.desktop.frame
 
