@@ -163,8 +163,8 @@ class TurnGoal:
             and _label(control) not in self.previous_labels
         )
 
-    async def distinguish_step(self, work: Work, state: dict, frame: Frame) -> Observation | None:
-        """Return the compared view. Only a distinct stage can reuse the last label."""
+    async def distinguish_step(self, work: Work, state: dict, frame: Frame) -> None:
+        """Only a different stage can expose a fresh instance of the last button."""
         if not self.last_button or not self.before or self.distinct or self.approval:
             return
         candidates = [
@@ -226,11 +226,10 @@ class TurnGoal:
             # The old control can be rebuilt alongside a genuinely new prompt.
             # Retire the collision and review only the distinct candidates.
             self.last_button = None
-            return binding
+            return
         if vote.get("matches") != "yes":
             raise UnverifiedReaction("A distinct next step could not be verified.")
         self.distinct = candidate["id"], binding
-        return binding
 
     def constrain(self, state: dict, allowed: set[str]) -> None:
         excluded = self.consumed | self.repeated_buttons(state.get("controls", []))

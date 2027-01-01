@@ -425,6 +425,8 @@ async def replay(case, decision_ms=0, reason_ms=0, *, dialog=None, planned=False
         and fixed.counts["clarify"] == 0
         and counts["work_done"] == 1
     )
+    if scenario in {"review_redraw", "validation_redraw"}:
+        passed = passed and order.count("goal_step_compare") == 2 and counts["dialog_rebound"] == 1
     if transition == "uncertain":
         passed = bool(
             refused

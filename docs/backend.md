@@ -54,14 +54,6 @@ A foreground readback is separate from conversational history. The service disca
 
 Two to four explicit assignments to separate empty fields can be proposed together as verbatim slices in control order. The model checks the entire request against every name and value, including scope and safety. Partial writes cannot qualify for automatic replay.
 
-### Native dialog continuation
-
-A native modal press ends its batch. If completion calls for more work, a current nonmodal scan or independent document focus returns control to ordinary planning in the same window. An incomplete scan alone cannot prove that the sheet closed. No pending action from the old batch carries over.
-
-Inside a continuing modal, compare adjacent stages before offering a rebuilt button with the same label. A positive comparison admits the button for review. Other eligible buttons with new IDs and labels remain available. The existing button selector checks the target, safety and scope. When decision images are disabled, the reasoner checks the continuing dialog and reviews the proposed button separately.
-
-One repaint during nomination may invalidate both the stage comparison and the proposal. Repeat both checks within the original deadline only on the same uninterrupted surface with the same controls, regardless of scan order. Another repaint, a refusal or a changed target stops the operation.
-
 ### Direct and general control
 
 The following sections describe the separate single-proposal interface for standalone clients and guest evaluation. Their comparison and selection budgets do not describe the signed app’s streaming executor. Guidance and read-only workflows keep independent output checks.
@@ -102,7 +94,7 @@ For an outcome, observe the same surface after input, remove consumed controls a
 
 A newly opened prompt can nominate a distinct step. For up to four targets, a single visual request contains a separate safety and scope question for each candidate. A complete scan can include five or six candidates when every candidate is an explicitly enabled modal button. Only the chosen button’s answers can release a routine step. Protected changes keep their independent approval path. Larger menus use the separate review.
 
-If that prompt repaints during review, one fresh nomination is possible per attempted step. The same uninterrupted foreground surface, control inventory and workspace must still be present. The old target and vote expire. A refusal stops the action. When a modal stage reuses a button label, a repaint also retires the stage comparison. Compare the adjacent steps again before a new nomination and scope review. A protected effect, a previously consumed button or an inconclusive outcome cannot take this shortcut.
+In the single-proposal planner (`plan_steps`), a repaint during prompt review allows one fresh nomination per attempted step. The signed Mac client’s continuous action stream uses a separate execution path (`run_computer`). The same uninterrupted foreground surface, control inventory and workspace must still be present. The old target and vote expire. A refusal stops the action. When a modal stage reuses a button label, a repaint also retires the stage comparison. Compare the adjacent steps again before a new nomination and scope review. A protected effect, a previously consumed button or an inconclusive outcome cannot take this shortcut.
 
 A cold Chrome frame can precede its first web document scan. The controller gives that scan up to 420 ms to arrive before committing to a route. Explicit focus traversal can overlap discovery. After a page-reveal key, the controller waits for a document-bound scan with a 120 ms quiet interval inside a single 1.1 s budget. A button-only projection cannot establish a document. On long pages, the Mac may project links to the same path with a different query together with all their same-name peers. If the entire set does not fit, it is omitted. Link activation still requires the full native check.
 

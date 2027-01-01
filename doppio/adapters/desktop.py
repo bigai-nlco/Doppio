@@ -173,7 +173,6 @@ class NativeDesktop:
         self._attempt = 0
         self._settling = False
         self._surface_seq = -1
-        self.previous_image_revision = -1
         self._last_change: tuple[int, int | None] = (-1, None)
         self._changed_at = 0.0
         self.control_revision = 0
@@ -285,7 +284,6 @@ class NativeDesktop:
                 self._surface_seq = msg.seq
             if not same or prior.image != image:
                 self._invalidated.set()
-                self.previous_image_revision = self.image_revision
                 self._last_change = msg.seq, captured
                 changed_at = time.monotonic()
                 if same and was_editable and self._changed_at:
@@ -458,9 +456,6 @@ class NativeDesktop:
             for c in self.controls
             if msg.seq is not None
         )
-        if modal:
-            # AX traversal order can vary between identical modal scans.
-            bindings = tuple(sorted(bindings, key=lambda b: (b.id, b.role, b.label)))
         origin = next((c["id"] for c in self.controls if c.get("tab_origin")), None)
         self.frame = replace(
             frame,
@@ -816,26 +811,12 @@ class NativeDesktop:
         document: bool = False,
         continue_from: str | None = None,
     ) -> str:
-        revision = self.control_revision
         if self.before_input:
             await self.before_input()
         self.ensure_current()
         current = self.frame
         if not self.permitted() or not frame or not current or not frame.same_surface(current):
             raise Rejected("Control requires an approved, current window")
-        if (
-            routine
-            and action["op"] == "press"
-            and frame.app != "com.google.Chrome"
-            and frame.wait_scan
-            and frame.wait_scan.modal
-            and (
-                self.image_revision > frame.seq
-                or revision != self.control_revision
-                or current.wait_scan != frame.wait_scan
-            )
-        ):
-            raise MissingTarget("The native prompt changed before dispatch.")
         if approval is not None and (
             approval not in {"purchase", "admin"}
             or routine
