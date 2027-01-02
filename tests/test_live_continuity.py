@@ -440,9 +440,13 @@ class DeferredControls(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidPlan):
             self.stream.check(first)
         release.set()
-        with self.assertRaises(InvalidPlan):
+        with self.assertRaises(InvalidPlan) as failed:
             await task
         self.assertFalse(self.stream.acknowledged)
+        self.assertTrue(self.stream.failed_before_input(first, failed.exception))
+        self.assertFalse(self.stream.failed_before_input(first, InvalidPlan("rejected by review")))
+        self.stream.received(first)
+        self.assertFalse(self.stream.failed_before_input(first, failed.exception))
 
     async def arm(self):
         first = await self.stream.start(self.state, "first", "mac")

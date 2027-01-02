@@ -108,7 +108,22 @@ class StepStream:
         if self.row.requires_completion:
             await self.producer
             self.work.ui.check_current()
+        # A tail may have failed during the independent review. Detect that
+        # before the controller prepares speech, approval or dispatch.
+        self.check(plan)
         return action
+
+    def failed_before_input(self, plan, error):
+        """Only the producer's own format error can discard this first proposal."""
+        return bool(
+            self.plan is plan
+            and self.row.index == 1
+            and not self.acknowledged
+            and not plan._approval
+            and self.producer.done()
+            and not self.producer.cancelled()
+            and self.producer.exception() is error
+        )
 
     def check(self, plan):
         if self.plan is not plan:

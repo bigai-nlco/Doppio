@@ -132,6 +132,50 @@ class CommonBrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["stream"]["max_receipts_per_stream"], 2)
         self.assertEqual(row["actions"], ["search_window", "press"])
 
+    async def test_invalid_tail_during_review_discards_unissued_prefix_and_rechecks(self):
+        reviewing, failed = asyncio.Event(), asyncio.Event()
+
+        class Interrupted(Replies):
+            supports_streaming = True
+            reviews = 0
+
+            async def prepare_step(self, step, state, image):
+                step._reasoned = True
+
+            async def stream_plans(self, state, image, emit, **options):
+                with model_call("reasoning", "plan"):
+                    decoder = PlanDecoder(state, emit, current_trace().counts.total())
+                    if failed.is_set():
+                        decoder.feed('{"reply":false,"steps":[' + plan().model_dump_json() + "]}")
+                        decoder.finish()
+                        return
+                    first = plan("search", query="unissued")
+                    first.more = True
+                    decoder.feed('{"reply":false,"steps":[' + first.model_dump_json() + ",")
+                    await asyncio.wait_for(reviewing.wait(), 2)
+                    try:
+                        decoder.finish()
+                    finally:
+                        failed.set()
+
+            async def select(self, proposal, state, image="", fmt="jpg"):
+                if proposal.alternatives[0].op == "search":
+                    self.reviews += 1
+                    reviewing.set()
+                    await asyncio.wait_for(failed.wait(), 2)
+                return await super().select(proposal, state, image, fmt)
+
+            async def reason(self, state, image="", **options):
+                if not state.get("correct_plan_format") or not image:
+                    raise AssertionError("Expected a new format-only correction on the current view")
+                return await super().reason(state, image, **options)
+
+        models = Interrupted(["current"], [plan("search", query="Harbor Museum 2024")], follow=True)
+        result = await trial(self.host, task("browser.search_open"), models)
+        self.assertEqual(models.reviews, 2)
+        self.assert_completed(result)
+        self.assertEqual(result["steps"][0]["actions"], ["search_window", "press"])
+
     async def test_invalid_tail_after_landing_never_reissues_the_prefix(self):
         posted = asyncio.Event()
         queries = []

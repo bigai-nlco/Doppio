@@ -1304,6 +1304,36 @@ async def _steps(
                 action = await stream.review(
                     plan, state | {"literal_edit": True} if quick is plan else state, image
                 )
+        except InvalidPlan as error:
+            # The prefix passed review, but the rest of its stream failed
+            # before we could issue anything. Reconstruct one proposal from a
+            # fresh snapshot and review it independently. Never repair a veto.
+            work.ui.check_current()
+            current = work.desktop.frame
+            if (
+                not stream.failed_before_input(plan, error)
+                or corrected_format
+                or corrections >= 3
+                or proactive
+                or step + 1 >= work.max_steps
+                or not frame
+                or not frame.foreground
+                or not frame.image
+                or not frame.same_view(current)
+                or current.surface_seq > frame.seq
+                or frame.document != current.document
+                or time.monotonic() - frame.received >= 6
+                or preflight
+                or selected
+                or table
+            ):
+                raise
+            await stream.aclose()
+            corrections += 1
+            corrected_format = repair_next = reinspected = True
+            navigation_progress = state.get("navigation_progress", "")
+            work.desktop.metric("correction_refresh", 1)
+            continue
         except DiscoverTarget:
             # A question can withdraw itself, never supply an action or approval.
             # Obtain a fresh typed plan, then review it independently. The host
