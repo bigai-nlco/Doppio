@@ -14,6 +14,25 @@ enum RoutineInput {
     var passiveText = false
   }
 
+  /// The OS must identify the same control as a standard button on the focused
+  /// window. Matching an app-supplied title or an in-document button never suffices.
+  static func allowsWindowButton(
+    _ action: Message, control: Control, on surface: Surface,
+    matches: (String) -> Bool
+  ) -> Bool {
+    guard action["op"] as? String == "press", action["id"] as? String == control.id,
+      control.role == "AXButton", control.enabled == true, control.dialog == nil,
+      surface.app != Chrome.bundle, surface.app != "com.apple.PhotoBooth",
+      surface.bounds.contains(control.point), !sensitive(control.title)
+    else { return false }
+    switch control.windowAction {
+    case "close": return matches(kAXCloseButtonAttribute)
+    case "minimize": return matches(kAXMinimizeButtonAttribute)
+    case "zoom": return matches(kAXZoomButtonAttribute)
+    default: return false
+    }
+  }
+
   static func allows(_ action: Message, app: String, target: Target? = nil) -> Bool {
     guard let op = action["op"] as? String else { return false }
     switch op {
@@ -27,6 +46,7 @@ enum RoutineInput {
     case "key":
       guard let key = action["key"] as? String, let mods = action["modifiers"] as? [String]
       else { return false }
+      if ["pageup", "pagedown"].contains(key) { return mods.isEmpty }
       if mods == ["cmd"] {
         return ["f", "plus", "minus"].contains(key)
           || (key == "t" && app == Chrome.bundle)

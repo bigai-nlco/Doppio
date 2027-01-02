@@ -67,7 +67,7 @@ live-mac:
 live-edit:
 	DOPPIO_ROOT="$(CURDIR)" DOPPIO_EDIT_TEST=1 swift test --package-path mac --filter EditingLiveTests
 
-.PHONY: live-ax ax-fixture
+.PHONY: live-ax live-ax-host ax-fixture
 AX_FIXTURE = $(CURDIR)/var/ax-test/Doppio AX Fixture.app
 ax-fixture:
 	@mkdir -p "$(AX_FIXTURE)/Contents/MacOS"
@@ -78,6 +78,9 @@ ax-fixture:
 		xcrun swiftc mac/Fixtures/AX/main.swift -o "$(AX_FIXTURE)/Contents/MacOS/AXFixture" && \
 		codesign --force --sign - "$(AX_FIXTURE)"; \
 	fi
+
+live-ax-host: ax-fixture
+	bash scripts/live-ax-host.sh
 
 live-ax: ax-fixture
 	DOPPIO_AX_FIXTURE="$(AX_FIXTURE)" DOPPIO_AX_PROMPT="$${DOPPIO_AX_PROMPT:-0}" swift test --package-path mac --filter 'AXScanLiveTests.test(AppKit|Disposable)'

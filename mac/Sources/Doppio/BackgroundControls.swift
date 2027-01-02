@@ -5,8 +5,9 @@ import CryptoKit
 /// A covered window can expose a small set of buttons through Accessibility.
 /// The only effect here is one AXPress addressed to a freshly resolved element.
 enum BackgroundControls {
-  private static var allowed: Bool {
-    AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() && !IsSecureEventInputEnabled()
+  private static func allowed(_ target: Surface) -> Bool {
+    DesktopAccess.canControl(target.app) && CGPreflightScreenCaptureAccess()
+      && !IsSecureEventInputEnabled()
   }
 
   struct Button {
@@ -70,7 +71,7 @@ enum BackgroundControls {
     let reader: AXReader
 
     init?(_ target: Surface) {
-      guard allowed, let window = WindowDirectory.axWindow(target) else { return nil }
+      guard allowed(target), let window = WindowDirectory.axWindow(target) else { return nil }
       self.target = target
       self.window = window
       application = AXUIElementCreateApplication(target.pid)
@@ -171,7 +172,7 @@ enum BackgroundControls {
 
   static func scan(_ target: Surface) -> AXScan {
     guard let scope = Scope(target) else { return .incomplete(.unavailable) }
-    let result = scope.reader.walk([scope.root], in: target, limit: 24) { item, role, dialog in
+    let result = scope.reader.walk([scope.root], in: target, limit: 24) { item, role, _, dialog in
       guard dialog == nil else { throw AXScanFailure.ambiguousDialog }
       if role == "AXButton" {
         guard let control = try scope.inspect(item) else { return .skip }
@@ -185,7 +186,7 @@ enum BackgroundControls {
       return .descend
     }
     guard case .complete(let controls) = result else { return result }
-    guard scope.current, allowed else { return .incomplete(.unavailable) }
+    guard scope.current, allowed(target) else { return .incomplete(.unavailable) }
     let kept = uniqueIDs(controls.map { ($0.id, $0.title) })
     return .complete(controls.filter { kept.contains($0.id) })
   }
@@ -196,7 +197,7 @@ enum BackgroundControls {
     -> UInt64
   {
     try Task.checkCancellation()
-    guard valid(), allowed, let front = Surface.front(), front != target else {
+    guard valid(), allowed(target), let front = Surface.front(), front != target else {
       throw Failure("Background control unavailable")
     }
     let lookup = Task.detached(priority: .userInitiated) { () -> (Control, TimeInterval)? in
@@ -217,7 +218,8 @@ enum BackgroundControls {
       checkedAt: checkedAt,
       valid: {
         guard let current = Surface.front(), current != target else { return false }
-        return WindowDirectory.resolve(WindowDirectory.key(target)) == target && allowed && valid()
+        return WindowDirectory.resolve(WindowDirectory.key(target)) == target && allowed(target)
+          && valid()
       },
       prepare: { AXUIElementSetMessagingTimeout(control.element, $0) == .success },
       perform: {

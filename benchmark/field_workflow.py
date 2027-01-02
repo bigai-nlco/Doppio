@@ -114,17 +114,17 @@ async def trial(source=False):
                 try:
                     response = await client.wait("reply", "idle", limit_s=20)
                     outcome = await client.wait("question", "idle", limit_s=2)
-                    final = await client.wait("idle", limit_s=2)
-                    asked = (
-                        bool(response.get("text"))
-                        and outcome["event"] == "question"
-                        and final["event"] == "idle"
+                    reported = (
+                        response["event"] == "reply"
+                        and bool(response.get("text"))
+                        and "?" not in response["text"]
+                        and outcome["event"] == "idle"
                     )
                 except (RuntimeError, TimeoutError):
-                    asked = False
+                    reported = False
                 recovery = {
                     "case": "unchanged",
-                    "passed": asked,
+                    "passed": reported,
                     "ms": round(client.elapsed() - begin),
                 }
         rows.append(recovery)

@@ -44,7 +44,25 @@ final class WindowDirectoryTests: XCTestCase {
     XCTAssertNil(WindowDirectory.resolve(original.identity, in: [original]))
   }
 
-  func testDirectoryRetainsCoveredWindowsAndCapsMetadataInZOrder() {
+  func testTargetGrantNeverIncludesEmptyOrProtectedOwners() {
+    for bundle in [
+      "", "com.apple.SecurityAgent", "dev.doppio.companion", "com.apple.keychainaccess",
+    ] {
+      XCTAssertFalse(DesktopAccess.canControl(bundle))
+    }
+  }
+
+  func testReferenceSurvivesResizeWithoutGrantingInput() {
+    let original = window(7)
+    let reference = WindowDirectory.reference(original)
+    XCTAssertEqual(reference, WindowDirectory.reference(window(7, offset: 24)))
+    XCTAssertNil(WindowDirectory.resolve(reference, in: [original]))
+    for other in [window(8), window(7, pid: 900_012), window(7, app: "example.another")] {
+      XCTAssertNotEqual(reference, WindowDirectory.reference(other))
+    }
+  }
+
+  func testDirectoryIncludesAllEligibleWindowsInZOrder() {
     let windows = (1...22).map { window(CGWindowID($0)) }
     var rows = windows.map(row)
     rows.insert(rows[1], at: 2)
@@ -52,7 +70,10 @@ final class WindowDirectoryTests: XCTestCase {
       guard let id = row[kCGWindowNumber as String] as? CGWindowID else { return nil }
       return self.window(id, pid: pid)
     }
-    XCTAssertEqual(result, Array(windows.prefix(16)))
+    XCTAssertEqual(result, windows)
+    let candidates = WindowCandidate.describe(result, front: windows[19])
+    XCTAssertEqual(candidates.count, 22)
+    XCTAssertTrue(candidates[19].front)
   }
 
   func testHiddenProtectedAndDifferentlyOwnedWindowsCannotBeOffered() {

@@ -65,6 +65,11 @@ class DecisionReplay(unittest.IsolatedAsyncioTestCase):
                 scenario = document.scenario
                 result = await replay("dialog", dialog=document, planned=planned)
                 expected = ["press", "press"]
+                if scenario in {"review_redraw", "validation_redraw"}:
+                    expected = ["press", "goal_step_compare", "goal_step_compare"]
+                    if scenario == "review_redraw":
+                        expected.append("press")
+                    self.assertEqual(result["rebounds"], 1, result)
                 if scenario in {"wizard", "repaint"}:
                     if not document.modal:
                         expected.append("goal_compare")
@@ -73,14 +78,15 @@ class DecisionReplay(unittest.IsolatedAsyncioTestCase):
                         expected.append("press")
                 if scenario in {"resized", "reencoded"}:
                     expected.append("goal_pair_unavailable")
-                elif scenario != "repaint":
+                elif scenario not in {"repaint", "validation_redraw"}:
                     expected += ["goal_compare", "goal_done"]
                 self.assertEqual(result["order"], expected, result)
                 self.assertTrue(result["passed"], result)
                 self.assertEqual(result["plans"], int(planned))
                 self.assertEqual(document.unrelated, 0)
-                self.assertEqual(document.changes, int(scenario != "repaint"))
-                self.assertEqual(document.page, "validation" if scenario == "repaint" else "document")
+                validation = scenario in {"repaint", "validation_redraw"}
+                self.assertEqual(document.changes, int(not validation))
+                self.assertEqual(document.page, "validation" if validation else "document")
 
     def test_replay_model_cannot_substitute_a_press_for_the_requested_effect(self):
         document = DialogFixture(reverse=True)
@@ -199,22 +205,14 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.desktop.metric.assert_any_call("goal_done", 1)
         self.work.ui.reply.assert_not_called()
 
-    async def test_clarification_distinguishes_edit_goal_and_target_without_retry(self):
-        question = Finish(op="ask")
-        self.models.reason.return_value = Plan(alternatives=[question], say="Can you clarify?")
-        self.models.select.side_effect = None
-        self.models.select.return_value = question
-        for problem, reason in [
-            (UnclearTextEdit, "unclear_text_edit"),
-            (UnclearGoal, "unclear_goal"),
-            (MissingTarget, "missing_target"),
-        ]:
-            with self.subTest(reason=reason), patch("doppio.core.agent._execute", side_effect=problem):
+    async def test_review_uncertainty_never_delegates_verification_to_the_user(self):
+        for problem in (UnclearTextEdit, UnclearGoal, MissingTarget):
+            with self.subTest(problem=problem), patch("doppio.core.agent._execute", side_effect=problem):
+                self.work.ui.reply.reset_mock()
                 await execute(self.work, "Update the note", "typed", "command")
-                state, image = self.models.reason.await_args.args
-                self.assertEqual(state["verification"], reason)
-                self.assertEqual(state["available_ops"], ["ask"])
-                self.assertEqual(image, "")
+                self.work.ui.reply.assert_called_once()
+                self.assertIsNone(self.work.state.clarification)
+        self.models.reason.assert_not_awaited()
         self.desktop.dispatch.assert_not_awaited()
 
     async def test_2048_direct_result_continues_past_terminal_hint_and_verifies_board(self):
@@ -738,6 +736,35 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.desktop.dispatch.await_count, 2)
         self.assertIn("completion", self.models.ask.await_args.args[1])
         self.desktop.metric.assert_any_call("goal_reobserve", 1)
+
+    async def test_redrawn_same_label_modal_cannot_reuse_a_vote_or_refresh_twice(self):
+        for failure in ("denied", "second_repaint", "changed_control"):
+            self.setUp()
+            self.second.update(label=self.first["label"], enabled=True)
+            order = []
+
+            def decide(state, questions, image, failure=failure, order=order):
+                if "matches" in questions:
+                    order.append("compare")
+                    return dict(matches="yes", safe="allow")
+                self.assertIn("next_button", questions)
+                order.append("nominate")
+                if len(order) == 4 and failure == "denied":
+                    return dict(self.nomination, scope_b0="routine", check_b0="deny")
+                frame = self.desktop.frame
+                color = "orange" if len(order) == 2 else "purple"
+                self.desktop.frame = replace(frame, seq=frame.seq + 1, image=self.screen(color))
+                if failure == "changed_control":
+                    self.desktop.controls = [dict(self.second, id="e" * 16)]
+                return dict(self.nomination, scope_b0="routine", check_b0="allow")
+
+            self.models.ask.side_effect = decide
+            error = PolicyDenied if failure == "denied" else UnverifiedReaction
+            with self.subTest(failure=failure), self.assertRaises(error):
+                await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
+            self.assertEqual(order, ["compare", "nominate"] * (1 if failure == "changed_control" else 2))
+            self.desktop.dispatch.assert_awaited_once()
+            self.models.reason.assert_not_awaited()
 
     async def test_same_label_stage_proof_cannot_authorize_a_press_or_survive_changes(self):
         for mode in ("missing", "denied", "control", "owner", "scope", "review"):
@@ -1508,85 +1535,55 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 2)
         self.desktop.metric.assert_any_call("editor_plan_refreshed", 1)
 
-    async def test_planned_range_rechecks_repaint_before_single_dispatch(self):
-        self.desktop.controls = [dict(id="d" * 16, role="AXFocusedField", label="Body")]
-        action = SelectText(op="select_text", text="月亮")
-        self.models.reason.return_value = Plan(alternatives=[action])
+    async def test_planned_selection_blink_never_buys_a_second_vote(self):
+        field = dict(id="d" * 16, role="AXFocusedField", label="Body")
+        self.desktop.controls = [field]
+        self.desktop.shortcut_scope = None
+        self.models.reason.return_value = Plan(alternatives=[SelectText(op="select_text", text="North")])
         self.desktop.dispatch.return_value = "Exact selection verified."
 
-        def repaint(*args):
-            if self.votes.ask.await_count == 1:
-                self.desktop.frame = replace(self.frame, seq=2, image="toolbar")
+        def blink(*args):
+            self.desktop.frame = replace(self.frame, seq=2, image="blink")
+            self.desktop.controls = []
             return self.vote(*args)
 
-        self.votes.ask.side_effect = repaint
-        await plan_steps(self.work, "选中月亮", "typed", False)
-        self.assertEqual(
-            [c.args[2] for c in self.votes.ask.await_args_list], [self.frame.image, "toolbar"]
-        )
-        self.desktop.dispatch.assert_awaited_once()
-        self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 2)
+        self.votes.ask.side_effect = blink
+        await plan_steps(self.work, "Select North", "typed", False)
         self.models.reason.assert_awaited_once()
+        self.models.select.assert_awaited_once()
+        self.votes.ask.assert_awaited_once()
+        self.desktop.dispatch.assert_awaited_once()
+        self.assertEqual(self.desktop.dispatch.await_args.args[1], self.frame)
 
-    async def test_repainted_style_plan_binds_both_effects_to_the_new_review(self):
-        self.desktop.controls = [dict(id="d" * 16, role="AXInsertField", label="Body")]
-        style = StyleText(op="style_text", style="bold", enabled=True)
-        action = SelectText(op="select_text", text="Étoile", then=style)
-        self.models.reason.return_value = Plan(alternatives=[action])
-        self.desktop.dispatch.side_effect = ["Exact selection verified.", "Style verified."]
+    async def test_range_refresh_requires_the_original_document_through_review(self):
+        for during_vote in (False, True):
+            for focus in (None, ("b" * 16, 2)):
+                with self.subTest(during_vote=during_vote, focus=focus):
+                    self.setUp()
+                    await self.check_document_loss(during_vote, focus)
 
-        def repaint(*args):
-            if self.votes.ask.await_count == 1:
-                self.desktop.frame = replace(self.frame, seq=2, image="toolbar")
-                self.desktop.image_revision = 2
-                self.desktop.controls = [*self.desktop.controls, self.first]
-                self.desktop.control_revision = 2
+    async def check_document_loss(self, during_vote, focus):
+        self.desktop.controls = [dict(id="d" * 16, role="AXFocusedField", label="Body")]
+        self.repaint_while_planning(SelectText(op="select_text", text="North"))
+        self.desktop.frame = replace(self.desktop.frame, document_focus=("a" * 16, 1))
+        reason = self.models.reason.side_effect
+
+        def plan(*args, **kwargs):
+            result = reason(*args, **kwargs)
+            if not during_vote:
+                self.desktop.frame = replace(self.desktop.frame, document_focus=focus)
+            return result
+
+        def vote(*args):
+            self.desktop.frame = replace(self.desktop.frame, document_focus=focus)
             return self.vote(*args)
 
-        def highlight(before, **kwargs):
-            self.desktop.frame = replace(before, seq=3, image="highlight")
-            self.desktop.image_revision = 3
-            return self.desktop.frame
-
-        self.desktop.settle.side_effect = highlight
-        self.votes.ask.side_effect = repaint
-        await plan_steps(self.work, "Bold Étoile", "typed", False)
-        self.assertEqual(
-            [call.args[0]["requested_style"] for call in self.votes.ask.await_args_list],
-            [style.model_dump(), style.model_dump()],
-        )
-        self.assertEqual(
-            [(c.args[0], c.args[1].seq) for c in self.desktop.dispatch.await_args_list],
-            [(action.model_dump(), 2), (style.model_dump(), 3)],
-        )
-        self.desktop.metric.assert_any_call("style_review_local", 1)
-
-    async def test_planned_range_repaint_cannot_change_editor_or_override_denial(self):
-        field = dict(id="d" * 16, role="AXFocusedField", label="Body")
-        for mode in ("retarget", "incomplete", "deny"):
-            self.desktop.frame = self.frame
-            self.desktop.controls = [field]
-            self.models.reason.return_value = Plan(
-                alternatives=[SelectText(op="select_text", text="Lune")]
-            )
-
-            def repaint(*args, mode=mode):
-                if self.desktop.frame.seq > 1:
-                    return self.vote(*args) | {"safe": "deny"}
-                self.desktop.frame = replace(
-                    self.frame, seq=2, image="toolbar", controls_incomplete=mode == "incomplete"
-                )
-                if mode == "retarget":
-                    self.desktop.controls = [dict(field, id="e" * 16)]
-                return self.vote(*args)
-
-            self.votes.ask.side_effect = repaint
-            with (
-                self.subTest(mode=mode),
-                self.assertRaises(PolicyDenied if mode == "deny" else MissingTarget),
-            ):
-                await plan_steps(self.work, "Select Lune", "typed", False)
-            self.desktop.dispatch.assert_not_awaited()
+        self.models.reason.side_effect = plan
+        self.votes.ask.side_effect = vote
+        with self.assertRaises(MissingTarget):
+            await plan_steps(self.work, "Select North", "typed", False)
+        self.assertEqual(self.models.select.await_count, int(during_vote))
+        self.desktop.dispatch.assert_not_awaited()
 
     async def test_second_repaint_during_tool_review_waits_for_its_scan_before_fresh_vote(self):
         self.desktop.shortcut_scope = "drawing"

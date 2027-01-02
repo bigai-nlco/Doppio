@@ -60,6 +60,28 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         for _ in range(8):
             await asyncio.sleep(0)
 
+    async def test_native_post_intervals_are_per_turn_and_exclude_receipt_delivery_time(self):
+        async def post(timestamp):
+            work = self.session.start(
+                "work", self.session.desktop.dispatch({"op": "key", "key": "left"}, self.session.frame)
+            )
+            await self.drain()
+            self.send("receipt", id=self.output("action")[-1]["id"], result="ok", posted_at_ns=timestamp)
+            await work
+
+        await post(1_000_000_000)
+        await post(3_125_000_000)
+        self.send("cancel")
+        await post(7_000_000_000)
+        self.assertEqual(
+            [
+                call.args[1]
+                for call in self.policy.metric.call_args_list
+                if call.args[0] == "input_gap_ms"
+            ],
+            [2125],
+        )
+
     async def test_obsolete_reads_cancel_only_on_new_evidence(self):
         desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
         frame = Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="a")
@@ -253,6 +275,39 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         await self.assert_waiting()
         self.ack()
         await self.assert_planned_on("after")
+
+    async def test_modal_that_arrives_during_planning_does_not_need_another_transition(self):
+        self.send("controls", window="w", seq=1, items=[])
+
+        async def reason(state, image, **kwargs):
+            if image == "before":
+                self.frame(2, "dialog", 200)
+                button = dict(id="a" * 16, role="AXButton", label="Next", enabled=True, modal=True)
+                self.send("controls", window="w", seq=2, items=[button])
+                waiting = plan("wait", ms=5000, until={"kind": "modal_changed"})
+                waiting.more = True
+                return waiting
+            return plan()
+
+        self.policy.reason.side_effect = reason
+        self.send("say", text="Wait for the dialog")
+        await self.drain()
+        self.assertEqual(self.policy.reason.await_count, 2)
+        state, image = self.policy.reason.await_args.args
+        self.assertEqual((state.get("wait_result"), image), ("observed", "dialog"))
+        self.assertFalse(self.output("action") or self.output("error"))
+
+    async def test_only_relative_native_capture_time_reaches_the_next_planner(self):
+        await self.start()
+        self.frame(2, "after", 138_000_300)
+        self.frame(3, "")
+        self.ack()
+        await self.assert_planned_on("after")
+        state = self.policy.reason.await_args.args[0]
+        self.assertEqual(state["capture_after_input_ms"], 138)
+        self.assertNotIn("posted_at_ns", state)
+        self.assertNotIn("captured_at_ns", state)
+        self.assertNotIn("capture_after_input_ms", self.policy.reason.await_args_list[0].args[0])
 
     async def test_heartbeats_preserve_the_capture_that_changed(self):
         await self.start()
@@ -494,7 +549,9 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         self.ack()
         await self.drain()
         self.assertEqual(self.policy.reason.await_count, 1)
-        self.assertIn("Window changed", self.output("error")[0]["message"])
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertTrue(self.output("reply"))
+        self.assertFalse(self.output("question") or self.output("error"))
 
     async def test_takeover_while_waiting_does_not_resume(self):
         await self.start()

@@ -20,7 +20,7 @@ Obtain consent before connecting providers or enabling audio. These checks may i
 | Startup | Withhold one required grant. The permission window must prevent capture and input. After granting both, open a safe window and verify the badge. The microphone stays off. |
 | Text | Type a request with a physical keyboard and an input method. Press Return. Check one committed turn, then interrupt a second turn with a correction. |
 | Voice | With both system routes available, verify capture during playback. Interrupt with a replacement instruction. Check that playback stops, the new command is recognized and the obsolete action never resumes. |
-| Windows | Try two similarly named documents. An ambiguous choice needs clarification. A foreground change must cancel stale input and clear window-specific guidance. |
+| Windows | Try two similarly named documents. An ambiguous choice must leave both windows untouched, give status and avoid operational questions. Verify a volunteered ordinal can resolve an earlier read. A foreground change must cancel stale input and clear window-specific guidance. |
 | Desktop input | Validate the visible result in the target app after every step. A routine action may proceed silently. An uncertain outcome must never cause automatic repetition. |
 | Confirmations | Use simulated purchase and admin controls. Verify cancellation, focus, stale answers, changed targets and expiry. A generic acknowledgement cannot authorize either action. Verify an explicitly requested replacement, draft edit and reset without a second question. |
 | Editors | Verify the actual document, selection and panel. Keep a second document open and change focus before dispatch. Check that it remains untouched. |

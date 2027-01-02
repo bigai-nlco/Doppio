@@ -152,16 +152,22 @@ enum AudioGraph: String {
 
 /// The tap's actual format can settle after a Bluetooth profile switch.
 /// Keep the converter on the serial tap callback and bind it to that format.
-final class MicrophoneConverter {
-  private let capture = AVAudioFormat(
-    commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!
+typealias MicrophoneConverter = PCMConverter
+
+final class PCMConverter {
+  private let capture: AVAudioFormat
+
+  init(rate: Double = 16000) {
+    capture = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false)!
+  }
   private var converter: AVAudioConverter?
 
   func samples(_ input: AVAudioPCMBuffer) -> (Data, Double)? {
     let format = input.format
     guard format.sampleRate > 0, format.channelCount > 0 else { return nil }
     if converter?.inputFormat != format { converter = AVAudioConverter(from: format, to: capture) }
-    let capacity = Double(input.frameLength) * 16000 / format.sampleRate + 64
+    let capacity = Double(input.frameLength) * capture.sampleRate / format.sampleRate + 64
     guard let converter, capacity <= 65536,
       let out = AVAudioPCMBuffer(pcmFormat: capture, frameCapacity: UInt32(capacity))
     else { return nil }
@@ -194,6 +200,7 @@ class Audio {
   private var device: AudioDevice?
   var level: (Double) -> Void = { _ in }
   var playbackLevel: (Double?) -> Void = { _ in }
+  var audibleBlock: () -> Void = {}
   var interrupted: () -> Void = {}
   var running: Bool { device?.running == true }
   private(set) var inputMode = "none"
@@ -243,6 +250,10 @@ class Audio {
       guard let self, let active, self.device === active else { return }
       self.playbackLevel(level)
     }
+    active.audibleBlock = { [weak self, weak active] in
+      guard let self, let active, self.device === active else { return }
+      self.audibleBlock()
+    }
     active.level = { [weak self, weak active] level in
       guard let self, let active, self.device === active else { return }
       self.level(level)
@@ -287,6 +298,7 @@ class Audio {
   }
 
   func play(_ data: Data) -> Bool { device?.play(data) ?? false }
+  func setPlaybackHeld(_ held: Bool) { device?.setPlaybackHeld(held) }
   func silence() { device?.silence() }
   func stop() {
     device?.stop()
@@ -322,6 +334,7 @@ private final class AudioDevice {
   var level: (Double) -> Void = { _ in }
   /// The playing buffer's RMS, or nil when silent. Playback may outlive the model task.
   var playbackLevel: (Double?) -> Void = { _ in }
+  var audibleBlock: () -> Void = {}
 
   init(route: AudioRoute, meter: PlaybackMeter?, graph: AudioGraph) {
     self.route = route
@@ -332,6 +345,8 @@ private final class AudioDevice {
   private func attachOutput(to hardware: AVAudioEngine, dedicated: Bool) throws {
     let speaker = try SpeechOutput(engine: hardware, dedicated: dedicated, meter: meter)
     speaker.level = { [weak self] in self?.playbackLevel($0) }
+    speaker.audibleBlock = { [weak self] in self?.audibleBlock() }
+    speaker.setHeld(held)
     output = speaker
     if dedicated {
       outputObserver = NotificationCenter.default.addObserver(
@@ -482,7 +497,15 @@ private final class AudioDevice {
     return true
   }
 
+  private var held = false
+
+  func setPlaybackHeld(_ value: Bool) {
+    held = value
+    output?.setHeld(value)
+  }
+
   func silence() {
+    held = false
     pending.removeAll()
     pendingSamples = 0
     output?.silence()

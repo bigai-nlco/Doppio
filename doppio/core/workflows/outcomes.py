@@ -75,7 +75,6 @@ class TurnGoal:
             not self.surface
             or not self.attempted
             or self.approval
-            or self.distinct
             or self.incomplete
             or self.refreshed_at == len(self.attempted)
             or not desk.frame
@@ -88,9 +87,22 @@ class TurnGoal:
             await desk.visible_controls(budget=0.35)
             work.ui.check_current()
             self.check(desk.frame)
-        if not reviewed.current(desk, transition=True) or not any(
-            self._new_button(c) for c in desk.controls
-        ):
+        if not reviewed.current(desk, transition=True) or desk.frame.controls_incomplete:
+            return False
+        if self.distinct:
+            # A same-label modal already passed a read-only stage comparison.
+            # The repaint retires that proof as well as the nomination. The
+            # next iteration must compare adjacent stages again before the
+            # repeated label can even enter the menu.
+            target, proof = self.distinct
+            if (
+                proof != reviewed
+                or not self.inspect_first(desk.controls)
+                or not any(c["id"] == target and c.get("modal") for c in desk.controls)
+            ):
+                return False
+            self.distinct = None
+        elif not any(self._new_button(c) for c in desk.controls):
             return False
         self.refreshed_at = len(self.attempted)
         desk.metric("dialog_rebound", 1)

@@ -26,6 +26,7 @@ struct ControlScan {
   let items: [Message]
   let page: URL?
   var incomplete = false
+  var documentFocus: String?
   // Only locally classified navigation buttons can survive a repaint of
   // a registered inbox. A label supplied by the service is never sufficient.
   var inboxNavigation: Set<String> = []
@@ -78,7 +79,22 @@ struct ControlScan {
     var result = fields
     for role in ["AXButton", "AXSearchResult", "AXLink"] {
       let group = controls.filter { $0.role == role }
-      if group.count + result.count <= 50 { result += group }
+      if group.count + result.count <= 50 {
+        result += group
+      } else if role == "AXLink" {
+        // A large site footer can make the whole link group overflow.
+        // Preserve same-document query alternatives, including every
+        // duplicate label, or expose none of the group. Never slice by rank.
+        func name(_ control: Control) -> String {
+          control.title.folding(
+            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil
+          )
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let labels = Set(group.filter(\.sameListing).map(name))
+        let peers = group.filter { labels.contains(name($0)) }
+        if peers.count + result.count <= 50 { result += peers }
+      }
     }
     return result.isEmpty ? nil : result
   }
@@ -93,7 +109,11 @@ struct ControlScan {
       return Self(items: buttons.map(\.json), page: nil)
     }
     guard target.app == Chrome.bundle else {
-      guard case .complete(let controls) = Accessibility.scan(target) else { return invalidation }
+      guard case .complete(let controls) = Accessibility.scan(target) else {
+        var result = invalidation
+        result.documentFocus = FocusedEditor.nativeFocus(on: target)
+        return result
+      }
       var result = Self(items: controls.map(\.json), page: nil)
       if !result.items.contains(where: { $0["modal"] as? Bool == true }),
         !IsSecureEventInputEnabled(), !Task.isCancelled
@@ -103,6 +123,12 @@ struct ControlScan {
           result.timeline = try? PremiereWorkspace.inspect(target, image: image)
         } else {
           result.drawing = EditorShortcut.workspace(target)
+        }
+        let fields = controls.filter { $0.role.hasSuffix("Field") }
+        if !result.drawing, result.timeline == nil, fields.count == 1,
+          fields[0].role == "AXFocusedField", fields[0].enabled != false
+        {
+          result.documentFocus = FocusedEditor.nativeFocus(on: target, matching: fields[0].element)
         }
       }
       return result
@@ -157,7 +183,7 @@ struct ControlScan {
       }
       return ClientMessage.controls(
         epoch: epoch, window: start.surface.identity, seq: end.seq, items: items, page: page,
-        incomplete: incomplete,
+        incomplete: incomplete, documentFocus: start.foreground ? documentFocus : nil,
         shortcutScope: start.foreground && start.seq <= end.seq
           ? (timeline != nil ? "timeline" : drawing ? "drawing" : nil) : nil)
     }

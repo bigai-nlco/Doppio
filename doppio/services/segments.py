@@ -168,4 +168,7 @@ async def listen(
                 advanced.set()
                 if silence * FRAME_MS >= cfg.silence_ms and not candidate:
                     revision += 1
+                    # Notify the client as soon as a candidate exists. The transcript
+                    # and endpoint vote are deliberately not on the feedback clock.
+                    emit("boundary", str(silence * FRAME_MS))
                     candidate = jobs.create_task(decide(revision, last_voice))

@@ -36,9 +36,11 @@ class VoiceInput:
         self.queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=120)
         self.listening = self.busy = self.ignored = False
         self.started: float | None = None
+        self.boundary: float | None = None
 
     def supersede(self) -> None:
         self.ignored = self.busy
+        self.boundary = None
         self.intents.cancel()
 
     def enqueue(self, base64_pcm: str) -> None:
@@ -84,19 +86,27 @@ class VoiceInput:
             self.listening = True
             self.emit("listening")
         elif event == "start":
+            self.boundary = None
             self.started = time.monotonic()
             self.ignored = False
             self.busy = True
             self.intents.cancel()
             self.interrupt()
             self.emit("status", message="Listening…")
-        elif event == "resume":
-            self.preview("")
-            self.intents.cancel()
-            self.emit("partial", text="")
         elif self.ignored:
             if event == "final":
                 self._discard_ignored()
+        elif event == "boundary":
+            quiet_ms = int(text)
+            self.boundary = time.monotonic() - quiet_ms / 1000
+            if not self.answering():
+                self.emit("status", message="Listening…", voice_elapsed_ms=quiet_ms)
+        elif event == "resume":
+            self.boundary = None
+            self.emit("status", message="Listening…")
+            self.preview("")
+            self.intents.cancel()
+            self.emit("partial", text="")
         elif event == "partial":
             self.emit("partial", text=text[:600])
             if self.answering():

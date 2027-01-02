@@ -114,13 +114,19 @@ struct WindowCandidate {
   let name: String
   let front: Bool
 
-  var message: Message { ["key": key, "name": name, "front": front] }
+  var reference: String?
+
+  var message: Message {
+    var value: Message = ["key": key, "name": name, "front": front]
+    if let reference { value["reference"] = reference }
+    return value
+  }
 
   static func describe(_ windows: [Surface], front: Surface) -> [WindowCandidate] {
-    windows.prefix(16).map {
+    windows.map {
       WindowCandidate(
         key: WindowDirectory.key($0), name: WindowDirectory.applicationName($0),
-        front: $0 == front)
+        front: $0 == front, reference: WindowDirectory.reference($0))
     }
   }
 }

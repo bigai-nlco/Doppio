@@ -6,6 +6,11 @@ import Carbon
 struct BrowserLink {
   struct Identity: Equatable {
     private let surface: Surface
+    private let destination: URL?
+
+    func arrived(at page: URL?, on current: Surface) -> Bool {
+      surface == current && destination != nil && destination == page
+    }
     let id: String
     let role: String
     let label: String
@@ -24,6 +29,7 @@ struct BrowserLink {
       else { return nil }
       let host = Chrome.resultHost(page: page, link: url)
       self.surface = surface
+      destination = url != page ? url : nil
       role = host == nil ? "AXLink" : "AXSearchResult"
       label = host.map { String(($0 + " · " + title).prefix(450)) } ?? title
       id = Accessibility.controlID(
@@ -175,8 +181,11 @@ struct BrowserLink {
     let result = await Task.detached(priority: .userInitiated) { () -> Self? in
       guard surface.app == Chrome.bundle, !IsSecureEventInputEnabled(),
         (control == nil ? "click" : "press") == action["op"] as? String,
-        let page = Accessibility.document(surface),
-        let element = control?.element ?? surface.point(action).flatMap({ hit($0, on: surface) }),
+        // Prime Chromium's asynchronous hit test at the proposed anchor, not
+        // at the window center. The page alone still cannot prove ownership.
+        let seed = control?.point ?? surface.point(action),
+        let page = Accessibility.document(surface, at: seed),
+        let element = control?.element ?? hit(seed, on: surface),
         let identity = read(element, page: page, on: surface)
       else { return nil }
       let point: CGPoint

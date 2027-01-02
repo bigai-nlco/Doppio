@@ -13,9 +13,9 @@ from .audio import RATE, resample
 from .interrupt_work import focused_field
 
 
-async def spoken_clips(prompts):
+async def spoken_clips(prompts, *, language="Chinese"):
     async with Models(load()) as models:
-        cfg = models.config.tts.model_copy(update={"language": "Chinese"})
+        cfg = models.config.tts.model_copy(update={"language": language})
         clips = []
         for text in prompts:
             chunks = [p async for p in synthesize(models.pool["tts"], cfg, text)]

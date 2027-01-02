@@ -4,11 +4,12 @@ from collections.abc import Callable
 
 from .core.ports import Voice
 from .domain.context import Frame
+from .providers.desktop import DesktopModels
 from .providers.gateway import Models
 from .services.session import SessionController, describe
 from .speech import ConfiguredVoice
 
-__all__ = ["Frame", "Session", "describe"]
+__all__ = ["Frame", "Session", "NativeSession", "describe"]
 
 
 class Session(SessionController):
@@ -38,3 +39,14 @@ class Session(SessionController):
 
     def start(self, name, coro):
         return self.scheduler.start(name, coro)
+
+
+class NativeSession(Session):
+    """Signed Mac service. Standalone and guest clients retain their single-proposal port."""
+
+    def __init__(
+        self, models: DesktopModels, output: Callable[[dict], None], *, voice: Voice | None = None
+    ):
+        super().__init__(models, output, voice=voice)
+        self.computer = models
+        models.memory = lambda: self.state.decision_memory(self.desktop.frame, self.desktop.windows)

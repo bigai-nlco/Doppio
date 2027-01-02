@@ -4,6 +4,78 @@ import XCTest
 
 /// Offline event delivery. Never connect a service, start a sensor or launch an application.
 final class ClientSessionTests: XCTestCase {
+  func testAudioAndActionAreTimedIndependentlyOncePerTurn() {
+    var timing = TurnTiming(from: 12.5)
+    XCTAssertEqual(timing.firstAudio(), 12.5)
+    XCTAssertNil(timing.firstAudio())
+    XCTAssertEqual(timing.firstAction(), 12.5)
+    XCTAssertNil(timing.firstAction())
+    timing = TurnTiming(from: 18)
+    XCTAssertEqual(timing.firstAction(), 18)
+    XCTAssertEqual(timing.firstAudio(), 18)
+    timing = TurnTiming()
+    XCTAssertNil(timing.firstAction())
+    XCTAssertNil(timing.firstAudio())
+  }
+
+  @MainActor func testLatencyPrefersNativeReceiptOverAudioOrProposal() {
+    let model = listeningSession()
+    func metric(_ name: String, _ value: Double) {
+      model.receive(["event": "metric", "epoch": 0, "turn": 1, "name": name, "ms": value])
+    }
+    metric("first_output_ms", 120)
+    XCTAssertTrue(model.latency.isEmpty)
+    metric("first_audible_ms", 930)
+    XCTAssertEqual(model.latency, "First audio 930 ms")
+    metric("first_applied_ms", 2350)
+    XCTAssertEqual(model.latency, "First action receipt 2350 ms")
+    metric("first_audible_ms", 2500)
+    XCTAssertEqual(model.latency, "First action receipt 2350 ms")
+    model.receive(["event": "invalidate", "epoch": 0, "turn": 2])
+    metric("first_applied_ms", 100)
+    XCTAssertTrue(model.latency.isEmpty)
+  }
+
+  @MainActor func testSlowTurnsNeverInventStatusOrAudio() async throws {
+    let audio = TestPlayback()
+    let model = Companion(
+      defaults: UserDefaults(suiteName: UUID().uuidString)!,
+      readDesktopAccess: { DesktopAccess(accessibility: true, screenRecording: true) },
+      capture: IsolatedCapture(), activity: IsolatedActivity(), audio: audio)
+    model.bindSession()
+    model.ready = true
+    model.keepFocus = true
+    model.start()
+    defer { model.stop() }
+    model.draft = "下一页"
+    model.submit()
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+    model.receive([
+      "event": "status", "message": "Thinking…", "epoch": 1, "turn": 1, "progress_voice": true,
+    ])
+    try await Task.sleep(for: .milliseconds(1350))
+    XCTAssertEqual(model.status, "Thinking…")
+    XCTAssertTrue(model.reply.isEmpty)
+    XCTAssertEqual(audio.blocks, 0)
+
+    model.mic = true
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 2, "voice_commit": true])
+    model.receive(["event": "utterance", "epoch": 1, "turn": 2, "text": "Next page"])
+    model.receive([
+      "event": "status", "message": "Thinking…", "epoch": 1, "turn": 2,
+      "progress_voice": true, "voice_elapsed_ms": 3100,
+    ])
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(model.status, "Thinking…")
+    XCTAssertEqual(audio.blocks, 0)
+    model.receive(["event": "reply", "epoch": 1, "turn": 2, "text": "Answer", "spoken": true])
+    model.receive(["event": "idle", "epoch": 1, "turn": 2])
+    XCTAssertFalse(model.busy)
+    XCTAssertEqual(audio.blocks, 0)
+    model.receive(["event": "pcm", "epoch": 1, "turn": 2, "pcm": "AAA="])
+    XCTAssertEqual(audio.blocks, 1)
+  }
+
   @MainActor private func listeningSession() -> Companion {
     let model = Companion()
     model.active = true

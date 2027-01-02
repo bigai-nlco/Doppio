@@ -11,7 +11,11 @@ import SwiftUI
   private var request: (epoch: Int, turn: Int, text: String)?
   @Published var draft = "" {
     didSet {
-      if draft != oldValue && waitingForStart { startupInput = nil }
+      if draft != oldValue {
+        if waitingForStart { startupInput = nil }
+        refreshDraft?.cancel()
+        refreshDraft = nil
+      }
       if draft.isEmpty {
         draftingFor = nil
       } else if oldValue.isEmpty {
@@ -39,6 +43,8 @@ import SwiftUI
   private var takeoverSerial = 0
   private var awaitingTakeover: Int?
   private var committedAt: TimeInterval?
+  private var turnTiming = TurnTiming()
+  private var submittedAt: TimeInterval?
   private var reviewAt: TimeInterval?
   private var draftingFor: UUID?
   @Published private var answeringByVoice: String?
@@ -115,7 +121,13 @@ import SwiftUI
   private var frameReady = false
   private var annotationWindow: String?
   private var displayedCaptions: [Message] = []
-  private var queuedDraft: String?
+  private var refreshDraft: Task<Void, Never>?
+  private var queuedDraft: String? {
+    didSet {
+      refreshDraft?.cancel()
+      refreshDraft = nil
+    }
+  }
 
   init(
     defaults: UserDefaults = .standard,
@@ -186,8 +198,12 @@ import SwiftUI
       if let start = self.approvedAt { self.timing("approved_ms", since: start) }
       self.approvedAt = nil
       self.bridge.send(receipt.message(epoch: self.epoch))
-      if receipt.result != "ok" && receipt.refusal == nil { self.status = receipt.result }
-      if receipt.info.contains("delivery unknown") { self.reply = receipt.info }
+      if receipt.result == "ok" {
+        if let start = self.turnTiming.firstAction() {
+          self.timing("first_applied_ms", since: start)
+        }
+        if receipt.info != "Exact selection verified." { self.gate.readback = nil }
+      }
     }
     gate.fail = { [weak self] why in self?.pause(why) }
     capture.lost = { [weak self] why in self?.pause(why) }
@@ -208,7 +224,7 @@ import SwiftUI
       self.display(self.displayedCaptions, target.cocoa)
       self.scope = ""
       self.frameReady = false
-      self.queuedDraft = nil
+      if self.queuedDraft != nil { self.queuedDraft = nil }
       self.bridge.send(ClientMessage.viewChanged(epoch: self.epoch))
     }
     capture.publish = { [weak self] snap, data in
@@ -242,6 +258,10 @@ import SwiftUI
       self.awaitingService = false
       self.ready = false
       self.pause("Backend offline. Check config and relaunch.")
+    }
+    audio.audibleBlock = { [weak self] in
+      guard let self, self.active, let start = self.turnTiming.firstAudio() else { return }
+      self.timing("first_audible_ms", since: start)
     }
     audio.level = { [weak self] value in self?.level = value }
     audio.interrupted = { [weak self] in
@@ -284,6 +304,11 @@ import SwiftUI
         current || message["service"] == nil && end.digest != snap.digest
       else { return }
       let unchanged = snap.digest == end.digest
+      if unchanged, current,
+        let start = self.gate.linkArrivalStart(at: observation.page, frame: end)
+      {
+        self.timing("link_arrived_ms", since: start)
+      }
       self.scanSchedule.editor = unchanged && observation.editing ? end.surface : nil
       self.gate.recordTimeline(unchanged ? observation.timeline : nil, frame: end)
       self.capture.recordCaret(
@@ -432,6 +457,8 @@ import SwiftUI
   /// Only the acknowledgement for this barrier may re-enable a later task.
   func takeControl() {
     guard active, awaitingTakeover == nil else { return }
+    turnTiming = TurnTiming()
+    submittedAt = nil
     cancelTargeting()
     clearWindowMarks()
     gate.revoke()
@@ -633,16 +660,38 @@ import SwiftUI
       status = "Waiting for first frame…"
       return
     }
-    if share {
-      guard capture.canSubmit() else {
-        status = "Window changed. Send again when the new view is ready."
-        return
+    if share && !capture.canSubmit() {
+      guard let original = capture.current?.surface, refreshDraft == nil else { return }
+      let reference = WindowDirectory.reference(original)
+      let start = uptime
+      refreshDraft = Task { [weak self] in
+        while let self, self.active, !Task.isCancelled {
+          if self.capture.ready, let fresh = self.capture.current?.surface, self.capture.canSubmit()
+          {
+            guard reference == WindowDirectory.reference(fresh) else { break }
+            self.refreshDraft = nil
+            self.submittedAt = start
+            self.submit()
+            return
+          }
+          if self.uptime - start >= 0.8 { break }
+          do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+        }
+        guard let self, self.active, !Task.isCancelled else { return }
+        self.refreshDraft = nil
+        self.reply =
+          Confirmation.chinese(self.draft)
+          ? "原窗口已切换，我保留了指令，没有在其他窗口操作。"
+          : "The original window changed. I kept the draft and left other windows untouched."
       }
+      return
     }
     gate.revoke(keepLease: true)
     audio.silence()
     hold = true
     chinese = Confirmation.chinese(draft)
+    turnTiming = TurnTiming()
+    submittedAt = submittedAt ?? uptime
     request = (epoch, turn + 1, draft)
     bridge.send(ClientMessage.say(epoch: epoch, text: draft))
     draft = ""
@@ -675,6 +724,8 @@ import SwiftUI
   }
 
   func cancelTask() {
+    turnTiming = TurnTiming()
+    submittedAt = nil
     if automaticStartPending {
       pause()
       return
@@ -699,6 +750,7 @@ import SwiftUI
   }
 
   func presentConfirmation(_ proposal: Review?) {
+    if proposal != nil { turnTiming = TurnTiming() }
     if let proposal, review?.token == proposal.token { return }
     if let review {
       audio.silence()
@@ -788,6 +840,8 @@ import SwiftUI
   }
 
   func pause(_ message: String = "Paused", stop: Bool = false) {
+    turnTiming = TurnTiming()
+    submittedAt = nil
     // Revoke locally first. No IPC or model acknowledgement on this path.
     automaticStartPending = false
     startupInput = nil
@@ -967,6 +1021,9 @@ import SwiftUI
       }
       turn = version
       if request?.turn != turn { request = nil }
+      turnTiming = TurnTiming(from: request == nil ? nil : submittedAt)
+      submittedAt = nil
+      latency = ""
       cancelTargeting()
       approvedAt = nil
       committedAt = nil
@@ -990,6 +1047,7 @@ import SwiftUI
     guard version == turn, !hold, awaitingTakeover == nil else { return }
     switch event {
     case .release:
+      turnTiming = TurnTiming()
       cancelTargeting()
       gate.revoke()
       performing = false
@@ -1003,6 +1061,21 @@ import SwiftUI
     case .status:
       status = msg["message"] as? String ?? ""
       busy = true
+      switch msg["playback"] as? String {
+      case "hold":
+        audio.setPlaybackHeld(true)
+      case "resume":
+        audio.setPlaybackHeld(false)
+      case "discard":
+        turnTiming = TurnTiming()
+        audio.silence()
+      default:
+        if status == "Thinking…", let commit = committedAt,
+          let elapsed = msg["voice_elapsed_ms"] as? Int
+        {
+          turnTiming = TurnTiming(from: commit - Double(elapsed) / 1000)
+        }
+      }
     case .confirmationOnset:
       guard mic && listening, let review, review.id == msg["id"] as? String else { return }
       answeringByVoice = review.id
@@ -1020,6 +1093,7 @@ import SwiftUI
       if mic && listening { partial = msg["text"] as? String ?? "" }
     case .utterance:
       committedAt = uptime
+      turnTiming = TurnTiming(from: committedAt)
       if let text = msg["text"] as? String {
         chinese = Confirmation.chinese(text)
         request = (epoch, turn, text)
@@ -1034,25 +1108,38 @@ import SwiftUI
         return
       }
       _ = answer(text, id: id, spoken: true)
-    case .reply: reply = msg["text"] as? String ?? ""
+    case .reply:
+      reply = msg["text"] as? String ?? ""
+      gate.readback = nil
+      if let window = msg["read_window"] as? String, let frame = capture.current,
+        frame.foreground, frame.surface.identity == window, reply.unicodeScalars.count <= 120
+      {
+        gate.readback = ExactText.Readback(window: window, text: reply, expires: uptime + 60)
+      }
     case .question:
       compact = false
       status = "Waiting for your answer"
     case .error:
+      turnTiming = TurnTiming()
       compact = false
       performing = false
       status = msg["message"] as? String ?? "Error"
       busy = false
     case .metric:
-      if msg["name"] as? String == "first_output_ms", let ms = msg["ms"] as? Double {
-        latency = "First response \(Int(ms)) ms"
+      if let ms = msg["ms"] as? Double {
+        switch msg["name"] as? String {
+        case "first_applied_ms": latency = "First action receipt \(Int(ms)) ms"
+        case "first_audible_ms" where latency.isEmpty: latency = "First audio \(Int(ms)) ms"
+        default: break
+        }
       }
     case .pcm:
       guard msg["confirmation"] as? String == review?.id, answeringByVoice == nil else { return }
       if voice, let raw = msg["pcm"] as? String, let data = Data(base64Encoded: raw) {
         play(data)
       }
-    case .overlay: presentOverlay(msg)
+    case .overlay:
+      presentOverlay(msg)
     case .targetWindow: targetWindow(msg)
     case .action:
       compact = false

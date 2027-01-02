@@ -176,7 +176,7 @@ class Scroll(Point):
 class Key(Strict):
     op: Literal["key"]
     key: str = Field(
-        pattern=r"^([a-z0-9]|left|right|up|down|tab|enter|escape|space|backspace|delete|home|end|minus|plus|comma|period|slash|backslash)$"
+        pattern=r"^([a-z0-9]|left|right|up|down|tab|enter|escape|space|backspace|delete|home|end|pageup|pagedown|minus|plus|comma|period|slash|backslash)$"
     )
     modifiers: list[Literal["cmd", "ctrl", "alt", "shift"]] = Field(default_factory=list, max_length=4)
 
@@ -184,6 +184,8 @@ class Key(Strict):
 
     @model_validator(mode="after")
     def check_origin(self):
+        if self.key in {"pageup", "pagedown"} and self.modifiers:
+            raise ValueError("Page navigation cannot carry modifiers")
         if self.origin is not None and (self.key != "tab" or self.modifiers not in ([], ["shift"])):
             raise ValueError("Only field traversal can carry a focus binding")
         return self
@@ -260,9 +262,39 @@ class Fill(Strict):
         return self
 
 
+class ControlCondition(Strict):
+    kind: Literal["control_available", "control_gone"]
+    role: str = Field(min_length=1, max_length=128)
+    label: str = Field(min_length=1, max_length=512)
+
+
+class TransitionCondition(Strict):
+    kind: Literal["focus_changed", "modal_changed"]
+
+
+class RegionCondition(Strict):
+    kind: Literal["region_changed", "region_stable"]
+    x: Unit
+    y: Unit
+    width: Unit
+    height: Unit
+
+    @model_validator(mode="after")
+    def check_bounds(self):
+        if not self.width or not self.height or self.x + self.width > 1 or self.y + self.height > 1:
+            raise ValueError("Wait region must fit inside the shared window")
+        return self
+
+
+WaitCondition = Annotated[
+    ControlCondition | TransitionCondition | RegionCondition, Field(discriminator="kind")
+]
+
+
 class Wait(Strict):
     op: Literal["wait"]
     ms: int = Field(ge=40, le=5000, default=300)
+    until: WaitCondition | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Finish(Strict):
@@ -401,6 +433,32 @@ Action = Annotated[
     | Round,
     Field(discriminator="op"),
 ]
+
+
+class ActionSequence(Strict):
+    """Ordered operations, never alternatives. A navigation ends this observation's scope."""
+
+    actions: list[Action] = Field(min_length=1, max_length=6)
+    say: str = Field(default="", max_length=500)
+    memory: str = Field(default="", max_length=1100)
+
+    @model_validator(mode="after")
+    def structure(self):
+        for index, action in enumerate(self.actions):
+            if isinstance(action, (Finish, Captions, Overlay)) and len(self.actions) != 1:
+                raise ValueError("A terminal response cannot accompany input")
+            if isinstance(action, Key) and action.origin:
+                raise ValueError("Only the host can bind keyboard focus")
+            if (
+                isinstance(action, (Open, Search, Revise, Captions, Overlay))
+                and index != len(self.actions) - 1
+            ):
+                raise ValueError("Obtain a new observation before continuing")
+            if action.op == "ask" and not self.say.strip():
+                raise ValueError("Missing question")
+            if isinstance(action, SelectText) and action.then:
+                raise ValueError("List selection and formatting as separate steps")
+        return self
 
 
 class Plan(Strict):

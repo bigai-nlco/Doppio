@@ -202,7 +202,10 @@ struct Snapshot {
       }
     } else {
       value["target"] = WindowDirectory.key(surface)
-      value["windows"] = windows.map(\.message)
+      value["windows"] = windows.prefix(16).map(\.message)
+      if windows.count > 16 {
+        value["additional_windows"] = windows.dropFirst(16).map(\.message)
+      }
       if let transition, !image.isEmpty {
         value["rebound_from"] = transition.previous
         value["binding_turn"] = transition.turn

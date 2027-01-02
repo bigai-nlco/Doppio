@@ -78,7 +78,8 @@ async def editor_review_frame(work: Work, state: dict, before: Frame, plan: Plan
             or time.monotonic() - before.received >= 12
             or isinstance(action, SelectText)
             and (
-                before.controls_incomplete
+                (before.document_focus and not before.same_document(frame))
+                or before.controls_incomplete
                 or frame.controls_incomplete
                 or frame.incomplete_seq != before.incomplete_seq
                 or desktop.modal_active is True

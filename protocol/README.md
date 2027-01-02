@@ -4,15 +4,22 @@ Run `make setup` and then `make test-protocol` on macOS. For a Python-only check
 `.venv/bin/python -m unittest tests.test_protocol -v`. Both use synthetic data and work
 offline after setup. They need no credentials, desktop permissions or live model calls.
 
+The shared examples include a successful field receipt with `next_input` and the following scoped `continue_from` proposal. Both peers must ship together. The Mac retains all AX ownership evidence locally.
+
 ## What the checks cover
 
-The [v2 schema](doppio-protocol.v2.json) describes one JSON record on either inherited
+The [v3 schema](doppio-protocol.v3.json) describes one JSON record on either inherited
 pipe. Its `$defs.client` and `$defs.service` entries select the direction. The
 [generator](contract.py) uses the service's [inbound validator](../doppio/domain/events.py),
 the [action types](../doppio/domain/actions.py) and the input size limit from the
 [stdio adapter](../doppio/adapters/stdio.py). The outbound declarations describe
 the service dictionaries, including the four operations delegated under a native lease.
+A frame can append `additional_windows` to a full 16-entry `windows` list.
+The service validates the combined directory before choosing any target.
 The version identifies a checked-in contract. There is no version field on the pipe.
+Version 3 extends `Key.key` with `pageup` and `pagedown` and `Timing.name` with
+`first_audible_ms`, `first_applied_ms` and `link_arrived_ms`. The original
+[v2](doppio-protocol.v2.json) and [v1](doppio-protocol.v1.json) schemas are retained.
 
 * [Messages](fixtures/messages.json) cover every event and desktop operation. The
   [Python suite](../tests/test_protocol.py) checks JSON Schema and strict Pydantic
@@ -51,12 +58,16 @@ The version identifies a checked-in contract. There is no version field on the p
 3. Run `make protocol-schema`, review the diff, then run `make test-protocol`.
    Check in the generated file alongside the examples. CI never rewrites it.
 
-The [CI workflow](../.github/workflows/check.yml) compares the schema to its generator
+The Linux [CI workflow](../.github/workflows/check.yml) runs the Python protocol tests,
+compares the schema to its generator
 and checks the [version rules](compatibility.py) against the pull request base or
 previous push. To check locally, run
 `.venv/bin/python -m protocol.compatibility "$(git rev-parse HEAD)"` against a
 committed baseline. A first push with no previous revision or a base without a
 schema starts the history.
+
+Run `make test-protocol` locally on macOS to exercise the Swift exchange. The
+[release checks](../docs/acceptance.md) also cover native tests and packaging.
 
 An optional new property can stay in the current version. Removing or renaming a
 field or event, changing required keys, field constraints, defaults, types or the

@@ -33,17 +33,19 @@ The offline check validates the file and required remote credentials. A configur
 
 ## Reasoning
 
-[GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) uses [streaming Responses](https://developers.openai.com/api/docs/guides/streaming-responses). A root-only base acquires `/v1`. For a path-prefixed proxy supply the full base ending before `/responses`. The request uses text, an optional JPEG or PNG, `store: false`, JSON output, and the configured effort. Only complete successful SSE events produce plans. The client never executes raw generated strings. A schema error aborts the step.
+New profiles use `deepseek/deepseek-v4.1-flash-1214` through OpenRouter with effort set to `none`. Supply `OPENROUTER_API_KEY` through the private environment file. Existing installations keep their configured provider and credentials. To switch an existing profile, update the reasoning role in Settings and select **From config** for model speed.
+
+The reasoning adapter uses streaming Responses. For OpenRouter it requests a compact JSON schema for decisions, read-only answers and the operations currently available to the desktop planner. A root-only base acquires `/v1`. For a path-prefixed proxy supply the full base ending before `/responses`. The request uses text, an optional JPEG or PNG, `store: false`, JSON output, and the configured effort. Only complete successful SSE events produce plans. The client never executes raw generated strings. A schema error aborts the step.
 
 ```yaml
 reasoning:
-  model: gpt-6.1-terra
-  base_url: https://your-gateway.example/v1
-  key_env: LITELLM_API_KEY
-  effort: low
+  model: deepseek/deepseek-v4.1-flash-1214
+  base_url: https://openrouter.ai/api/v1
+  key_env: OPENROUTER_API_KEY
+  effort: none
 ```
 
-The session speed setting can override effort with none, low or medium. The reasoning editor and YAML also offer high. The default low setting balances a short plan with deliberation. [LiteLLM Responses support](https://docs.litellm.ai/docs/response_api_native_passthrough) depends on the gateway's upstream configuration.
+The session speed setting can override effort with none, low or medium. The reasoning editor and YAML also offer high. [LiteLLM Responses support](https://docs.litellm.ai/docs/response_api_native_passthrough) depends on the gateway's upstream configuration.
 
 ## Decisions
 
@@ -72,7 +74,7 @@ decision:
   images: false
 ```
 
-With images off, Terra still sees approved screen evidence. GS1 receives a textual decision snapshot. Direct control selection, label edits and pixel-derived target proposals remain available. Autonomous visual board play, gesture recognition and assisted video scanning require visual decisions.
+With decision images off, the configured reasoner still sees approved screen evidence. GS1 receives a textual decision snapshot. Direct control selection, label edits and pixel-derived target proposals remain available. Autonomous visual board play, gesture recognition and assisted video scanning require visual decisions.
 
 ## Speech
 

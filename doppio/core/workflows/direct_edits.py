@@ -1,4 +1,4 @@
-"""Bind only literal, single-field requests. The decision model never writes free text."""
+"""Nominate verbatim fields for review. The decision model never writes free text."""
 
 import re
 import time
@@ -96,7 +96,7 @@ def remember_insertion(work: Work, frame: Frame | None, action, info: str) -> No
         and frame.same_surface(work.desktop.frame)
     ):
         work.state.insertion = InsertionProof(
-            frame.window, frame.target, action.id, action.text, time.monotonic() + 60
+            frame.window, frame.target, action.id, action.text, time.monotonic() + 60, work.ui.turn
         )
 
 
@@ -137,6 +137,62 @@ def element_rows(choices):
     ]
 
 
+def named_values(request: str, fields: list[dict]) -> list[dict]:
+    """Propose literal assignments in form order. No regex can authorize an edit."""
+    if len(request) > 500 or not request.isprintable():
+        return []
+    # Match only labels outside quoted content. Masking preserves source offsets.
+    surface = QUOTED.sub(lambda match: "·" * len(match[0]), request)
+    labels = []
+    for field in fields:
+        if field["role"] != "AXEmptyField":
+            continue
+        label = field["label"].strip()
+        name = re.escape(label)
+        if label.isascii():
+            name = r"(?<!\w)" + name
+        matches = list(
+            re.finditer(
+                name + r"\s*(?:\b(?:to|as|is)\s+|[:：=]|设为|填入|填写|写入|为)\s*", surface, re.I
+            )
+        )
+        if len(matches) > 1:
+            return []
+        if matches:
+            labels.append((matches[0], field))
+    if not 2 <= len(labels) <= 4:
+        return []
+    labels.sort(key=lambda pair: pair[0].start())
+    values = {}
+    for index, (match, field) in enumerate(labels):
+        start = match.end()
+        if index + 1 < len(labels):
+            end = labels[index + 1][0].start()
+            separator = re.search(
+                r"(?:\s+(?:and|then)\s+(?:the\s+)?|[，,；;、]\s*|和|以及)$", surface[start:end], re.I
+            )
+            if not separator:
+                return []
+            end = start + separator.start()
+        else:
+            # A separate restriction is part of the instruction, never draft text.
+            constraint = re.search(
+                r"\.\s+(?:do not|don't|leave|keep|only|without)\b|[。；，]\s*(?:别|不要|保留|只|无需)",
+                surface[start:],
+                re.I,
+            )
+            end = start + constraint.start() if constraint else len(request)
+        value = request[start:end].strip()
+        if quoted := QUOTED.fullmatch(value):
+            value = quoted.group(quoted.lastindex)
+        elif QUOTED.search(value):
+            return []
+        if not value or len(value) > 220:
+            return []
+        values[field["id"]] = value
+    return [dict(id=f["id"], text=values[f["id"]]) for f in fields if f["id"] in values]
+
+
 async def direct_edit(work: Work, state: dict) -> Plan | None:
     """Generate a narrow candidate from current choices, never grant input authority."""
     if (
@@ -152,6 +208,12 @@ async def direct_edit(work: Work, state: dict) -> Plan | None:
     fields = writable_fields(state.get("controls", ()), state["available_ops"])
     if not fields:
         return None
+    assignments = named_values(state["current_request"], fields)
+    if assignments:
+        # Selection will check the complete set, wording, scope and safety in one
+        # live vote. A separate single-field nomination would discard other fields.
+        work.desktop.metric("direct_edit_candidate", 1)
+        return Plan(alternatives=[Fill(op="fill", fields=[FieldEntry(**a) for a in assignments])])
     labels = [c["label"].strip().casefold() for c in fields]
     prior = state.get("revisable")
     parts = literals(state["current_request"], tuple(labels))
