@@ -18,6 +18,15 @@ import CryptoKit
     "safari": "com.apple.Safari", "gmail": Chrome.bundle,
     "excalidraw": Chrome.bundle,
   ]
+  private static var localApps = [String: InstalledApplication]()
+
+  static func refreshApplications() -> [Message] {
+    let installed = InstalledApplication.discover(
+      excluding: Set(apps.values).union(["com.adobe.PremierePro.27"]))
+    localApps = Dictionary(uniqueKeysWithValues: installed.map { ($0.key, $0) })
+    return installed.map(\.descriptor)
+  }
+
   private var clockID: String?
 
   /// Resolve only known identifiers. Launch Services can return an alias, so
@@ -47,7 +56,7 @@ import CryptoKit
     switch action["op"] as? String {
     case "open":
       guard action.count == 2, let key = action["target"] as? String else { return false }
-      return apps[key] != nil
+      return apps[key] != nil || localApps[key] != nil
     case "search": return (try? Chrome.search(action)) != nil
     default: return false
     }
@@ -62,18 +71,42 @@ import CryptoKit
     }
   }
 
-  func open(_ key: String, capture: Capture) throws {
-    guard let target = Self.installed(key) else {
+  /// Only plain, registered applications may launch without a source editor.
+  /// Page navigation and assisted operations keep their normal review path.
+  static func standaloneLaunch(_ action: Message) -> String? {
+    guard action["op"] as? String == "open", allowsDesktopLaunch(action),
+      let key = action["target"] as? String, key != "photobooth"
+    else { return nil }
+    do { return try launchPage(key) == nil ? key : nil } catch { return nil }
+  }
+
+  func open(_ key: String, capture: Capture, request: String = "", recheck: () throws -> Void = {})
+    throws
+  {
+    let target: (id: String, url: URL)
+    if let local = Self.localApps[key] {
+      guard local.matches(request), InstalledApplication.read(local.url) == local,
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: local.bundle)?
+          .standardizedFileURL.path == local.url.path
+      else { throw Failure("Application identity changed") }
+      target = (local.bundle, local.url)
+    } else if let registered = Self.installed(key) {
+      target = registered
+    } else {
       throw Failure("Install the selected application first")
     }
     let page = try Self.launchPage(key)
+    try recheck()
     try capture.expect(target.id, page: page)
     if let page {
       NSWorkspace.shared.open(
         [page], withApplicationAt: target.url, configuration: NSWorkspace.OpenConfiguration())
     } else {
+      let config = NSWorkspace.OpenConfiguration()
+      config.activates = true
       NSWorkspace.shared.openApplication(
-        at: target.url, configuration: NSWorkspace.OpenConfiguration())
+        at: target.url, configuration: config,
+        completionHandler: capture.activationHandler(for: target.id))
     }
   }
 

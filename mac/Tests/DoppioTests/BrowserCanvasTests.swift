@@ -184,39 +184,48 @@ final class BrowserCanvasTests: XCTestCase {
     XCTAssertNil(Gesture(action, on: other))
   }
 
-  @MainActor func testNoImplicitFallbackFromAnUnverifiedCanvasToReviewedInput() {
+  @MainActor func testNoImplicitFallbackFromAnUnverifiedCanvasToReviewedInput() async {
     let review = Review(
       id: "trial", action: action,
       frame: Snapshot(surface: window, digest: Data(), time: 0, seq: 1),
       expires: 10, preview: "", binding: "")
-    XCTAssertThrowsError(
-      try BrowserCanvas.reviewedDrag(review) {
+    do {
+      _ = try await BrowserCanvas.reviewedDrag(
+        review, pointer: AgentPointer(dragInputAvailable: { true }) { _, _ in XCTFail() }
+      ) {
         XCTFail("Missing review")
         return false
-      })
+      }
+      XCTFail("Unexpected drag")
+    } catch {}
     let automatic = Review(
       id: review.id, action: action, frame: review.frame, expires: 10,
       preview: "Example", binding: "", validation: .scoped)
-    XCTAssertThrowsError(
-      try BrowserCanvas.reviewedDrag(automatic) {
+    do {
+      _ = try await BrowserCanvas.reviewedDrag(
+        automatic, pointer: AgentPointer(dragInputAvailable: { true }) { _, _ in XCTFail() }
+      ) {
         XCTFail("Routine")
         return false
-      })
+      }
+      XCTFail("Unexpected drag")
+    } catch {}
   }
 
-  func testOneTaggedSessionSequenceWithoutHostPosting() throws {
+  @MainActor func testOneTaggedSessionSequenceWithoutHostPosting() async throws {
     guard case .drag(let path) = Gesture(action, on: window) else {
       return XCTFail("Expected path")
     }
     var events = [CGEvent]()
     let before = HostClock.nowNS
     var verified = [CGPoint]()
-    let posted = try BrowserCanvas.drag(
-      path,
-      valid: {
+    let pointer = AgentPointer(dragInputAvailable: { true }) { event, _ in events.append(event) }
+    let posted = try await pointer.drag(
+      path, on: window, valid: { true },
+      owns: {
         verified.append($0)
         return true
-      }, post: { events.append($0) })
+      })
     XCTAssertEqual(verified, [path[0]] + path)
     XCTAssertGreaterThanOrEqual(posted, before)
     XCTAssertEqual(
@@ -231,22 +240,25 @@ final class BrowserCanvasTests: XCTestCase {
       })
   }
 
-  func testRevocationBeforeOrDuringDragNeverMovesPastTheLastValidPoint() throws {
+  @MainActor func testRevocationBeforeOrDuringDragNeverMovesPastTheLastValidPoint() async throws {
     guard case .drag(let path) = Gesture(action, on: window) else {
       return XCTFail("Expected path")
     }
     for cutoff in [0, 1, 2, 4] {
       var events = [CGEvent]()
-      XCTAssertThrowsError(
-        try BrowserCanvas.drag(path, valid: { _ in events.count < cutoff }) {
-          events.append($0)
-        })
+      let pointer = AgentPointer(dragInputAvailable: { true }) { event, _ in events.append(event) }
+      do {
+        _ = try await pointer.drag(
+          path, on: window, valid: { true }, owns: { _ in events.count < cutoff })
+        XCTFail("Unexpected drag")
+      } catch {}
+      XCTAssertFalse(pointer.dragging)
       if cutoff < 2 {
         XCTAssertEqual(events.count, cutoff)
       } else {
         XCTAssertEqual(events.count, cutoff + 1)
         XCTAssertEqual(events.last?.type, .leftMouseUp)
-        XCTAssertEqual(events.last?.location, events[cutoff - 1].location)
+        XCTAssertEqual(events.last?.location, events.dropFirst(cutoff - 1).first?.location)
         XCTAssertEqual(events.filter { $0.type == .leftMouseDown }.count, 1)
       }
     }

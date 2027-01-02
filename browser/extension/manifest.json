@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Doppio Browser",
+  "version": "0.1.0",
+  "description": "Connect Doppio to Chrome for reviewed, foreground browser actions.",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuVYP486sJMO7ws/XvKpBRFg//qWIIxfA3/yJksHEexzoQAsW04CdnOtntODZRUs23y0hvlUxzDzOgHcH6x7WcmZOPCJlNuksGUd+pmadiB1Te8K0ocgiBMAtZWwa0s4f6LcxLBnp2yBFHWoyJFqlBcN2x2zYQE1PAMht+1GzCJ7pJmbUfrrGjLq5ZOg3h4jS/f24VvgWTubNWgHjTIaVmT4RvQtNsCkzOivIgJGlfoBHtSb/iR6h1mY+nLEn5H/ht3jgRSZlqn6WUjUPFdz+loS17+RIh/c0NFRF/j/74qQxfCOy+bCIvWtrJaknG3J44bYPDuwxwmbfoVMcAp6tLQIDAQAB",
+  "permissions": [
+    "debugger",
+    "nativeMessaging",
+    "scripting",
+    "tabs",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  }
+}

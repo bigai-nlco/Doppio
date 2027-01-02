@@ -13,6 +13,7 @@ from pathlib import Path
 import aiohttp
 
 from .domain.decisions import LocalAudioError, Rejected
+from .inference import measured
 from .providers import local_audio
 from .providers.http import checked, read_json
 from .services import segments
@@ -28,6 +29,7 @@ def wav(raw: bytes):
     return buffer.getvalue()
 
 
+@measured("asr", "transcribe")
 async def transcribe(http, cfg, raw):
     if cfg.transport == "system":
         data = json.loads(await local_audio.post(cfg, "transcriptions", wav(raw)))
@@ -165,6 +167,7 @@ class _RetryableClip(Rejected):
     """A complete speech packet never reached the playback queue."""
 
 
+@measured("tts", "phrase")
 async def clip(http, cfg, phrase, voice):
     body = speech_request(cfg, phrase, voice)
     if cfg.transport == "system":

@@ -10,6 +10,7 @@
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSMicrophoneUsageDescription</key><string>Listen for requests and send speech to your configured recognition service.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Work with files and folders on your Desktop when you request it and verify the result.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Reach your configured model services on the local network for speech and computer use.</string>
 <key>NSAppleEventsUsageDescription</key><string>Use approved editor commands in Chrome or Illustrator in assisted mode.</string>
 <key>NSHighResolutionCapable</key><true/>

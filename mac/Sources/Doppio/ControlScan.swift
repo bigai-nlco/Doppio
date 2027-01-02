@@ -36,8 +36,9 @@ struct ControlScan {
   var drawing = false
   var caret: FieldWriter.Caret?
   var tabOrigin: String?
-  // Local lookup hints only. Never encode coordinates in the control message.
   var fieldPoints: [String: CGPoint] = [:]
+  var document: String?
+  var viewport: (above: Bool, below: Bool)?
 
   var editing: Bool {
     !incomplete && (tabOrigin != nil || caret != nil) && timeline == nil && !drawing
@@ -157,7 +158,7 @@ struct ControlScan {
       !IsSecureEventInputEnabled(), Surface.front() == target
     else { return invalidation }
     return Self(
-      items: items.map(\.json), page: url, inboxNavigation: navigation, caret: caret,
+      items: screenOrder(items).map(\.json), page: url, inboxNavigation: navigation, caret: caret,
       tabOrigin: navigationOrigin,
       fieldPoints: Dictionary(
         uniqueKeysWithValues: items.compactMap { item in
@@ -167,7 +168,48 @@ struct ControlScan {
             return nil
           }
           return (item.id, item.point)
-        }))
+        }),
+      document: url.map {
+        Accessibility.controlID(
+          target, role: "AXWebArea", title: "", center: .zero,
+          url: nil, pageURL: $0, root: CFHash(root), element: CFHash(root))
+      }, viewport: scrollState(root)
+    )
+  }
+
+  /// Read only local AX scroll ranges. Missing scrollbars mean unknown extent.
+  private static func scrollState(_ root: AXUIElement) -> (Bool, Bool)? {
+    var node = root
+    for _ in 0..<5 {
+      AXUIElementSetMessagingTimeout(node, 0.025)
+      if let raw = Accessibility.attribute(node, kAXVerticalScrollBarAttribute),
+        CFGetTypeID(raw) == AXUIElementGetTypeID()
+      {
+        let scrollbar = raw as! AXUIElement
+        AXUIElementSetMessagingTimeout(scrollbar, 0.025)
+        guard let min = Accessibility.attribute(scrollbar, kAXMinValueAttribute) as? Double,
+          let max = Accessibility.attribute(scrollbar, kAXMaxValueAttribute) as? Double,
+          let value = Accessibility.attribute(scrollbar, kAXValueAttribute) as? Double, max > min,
+          value >= min, value <= max
+        else { return nil }
+        return (value > min, value < max)
+      }
+      guard let parent = Accessibility.attribute(node, kAXParentAttribute),
+        CFGetTypeID(parent) == AXUIElementGetTypeID()
+      else { return nil }
+      node = parent as! AXUIElement
+    }
+    return nil
+  }
+
+  static func screenOrder(_ items: [Control]) -> [Control] {
+    let indices = items.indices.filter { ["AXSearchResult", "AXLink"].contains(items[$0].role) }
+    let ordered = indices.map { items[$0] }.sorted {
+      ($0.point.y, $0.point.x) < ($1.point.y, $1.point.x)
+    }
+    var result = items
+    for (i, control) in zip(indices, ordered) { result[i] = control }
+    return result
   }
 
   func message(epoch: Int, from start: Snapshot, through end: Snapshot) -> Message? {
@@ -181,11 +223,16 @@ struct ControlScan {
       {
         items[index]["tab_origin"] = true
       }
-      return ClientMessage.controls(
+      var message = ClientMessage.controls(
         epoch: epoch, window: start.surface.identity, seq: end.seq, items: items, page: page,
         incomplete: incomplete, documentFocus: start.foreground ? documentFocus : nil,
         shortcutScope: start.foreground && start.seq <= end.seq
           ? (timeline != nil ? "timeline" : drawing ? "drawing" : nil) : nil)
+      if let viewport, start.foreground, page != nil {
+        message["above"] = viewport.above
+        message["below"] = viewport.below
+      }
+      return message
     }
     guard !incomplete, !items.contains(where: { $0["modal"] as? Bool == true }),
       (0...0.5).contains(end.time - start.time)
@@ -227,6 +274,13 @@ struct ControlScan {
     guard Chrome.service(page) == nil else { return nil }
     let navigation = items.filter {
       guard let role = $0["role"] as? String else { return false }
+      // A named link is a locator only. BrowserLink verifies document, live
+      // identity and hit position again just before posting a real click.
+      if role == "AXLink", document != nil, let id = $0["id"] as? String,
+        id.count == 16, let label = $0["label"] as? String, !label.isEmpty
+      {
+        return true
+      }
       return role == "AXSearchResult" || role == "AXButton"
     }
     guard !navigation.isEmpty else { return nil }

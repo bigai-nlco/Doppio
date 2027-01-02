@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from ...domain.actions import Click, Fill, Insert, Key, Plan, SelectText, TypeText
 from ...domain.capabilities import editor_command
 from ...domain.context import Frame
-from ...domain.decisions import MissingTarget, Rejected, Uncertain, UnconfirmedInsertion, question
+from ...domain.decisions import ExecutionBlocked, Rejected, Uncertain, UnconfirmedInsertion, question
 from ..candidates import Field, range_editor, same_named_field, workspace_controls
 from ..perception import edit_comparison
 from ..ports import Decisions, Desktop
@@ -73,7 +73,7 @@ async def editor_review_frame(work: Work, state: dict, before: Frame, plan: Plan
     def current() -> Frame:
         frame = desktop.frame
         if not frame or not frame.continues(before) or time.monotonic() - before.received >= 12:
-            raise MissingTarget("The editor changed while preparing the review.")
+            raise ExecutionBlocked("The editor changed while preparing the review.")
         return frame
 
     frame = current()
@@ -92,9 +92,9 @@ async def editor_review_frame(work: Work, state: dict, before: Frame, plan: Plan
             )
             or not same_named_field(before, frame, action)
         ):
-            raise MissingTarget("The original field is no longer visible.")
+            raise ExecutionBlocked("The original field is no longer visible.")
     elif not same_editor(desktop, state, action):
-        raise MissingTarget("The editor changed before review.")
+        raise ExecutionBlocked("The editor changed before review.")
     return frame
 
 
@@ -161,12 +161,12 @@ class SelectionView:
             or any(c.get("modal") for c in controls)
             or (self.field and controls and editor != self.field)
         ):
-            raise MissingTarget("The selected editor changed.")
+            raise ExecutionBlocked("The selected editor changed.")
         if not self.frame.same_view(current):
             # The highlight and toolbar often repaint separately. Review the
             # later pixels only if the scan still identifies the same editor.
             if not self.field or editor != self.field or not current.continues(self.frame):
-                raise MissingTarget("The selected text changed.")
+                raise ExecutionBlocked("The selected text changed.")
             work.desktop.metric("text_view_refreshed", 1)
 
 
@@ -210,7 +210,7 @@ async def refresh_named_entry(
         or not before.same_surface(desktop.frame)
         or (isinstance(action, Fill) and len(action.fields) != 1)
     ):
-        raise MissingTarget("I couldn't verify the original field.")
+        raise ExecutionBlocked("I couldn't verify the original field.")
     seq = desktop.frame.seq
     async with asyncio.timeout(1.5):
         await desktop.next_frame(seq, before.window)
@@ -226,7 +226,7 @@ async def refresh_named_entry(
             or desktop.service != service
             or [c for c in desktop.controls if c["id"] == entry.id] != initial
         ):
-            raise MissingTarget("The original field is no longer visible.")
+            raise ExecutionBlocked("The original field is no longer visible.")
         return frame
 
     frame = current()
@@ -259,11 +259,11 @@ async def focus_empty_field(work: Work, state: dict, action: Fill, before: Frame
         or service not in {"gmail", "other"}
         or len(action.fields) != 1
     ):
-        raise MissingTarget("I couldn't focus that field.")
+        raise ExecutionBlocked("I couldn't focus that field.")
     entry = action.fields[0]
     original = [c for c in old if c["id"] == entry.id and c["role"] == "AXEmptyField"]
     if len(original) != 1:
-        raise MissingTarget("The field is unavailable.")
+        raise ExecutionBlocked("The field is unavailable.")
     label = original[0]["label"]
     anchors = [c for c in old if c["role"] == "AXButton"]
 
@@ -280,7 +280,7 @@ async def focus_empty_field(work: Work, state: dict, action: Fill, before: Frame
             or fields[0]["role"] != "AXEmptyField"
             or (fields != original and (not moved or not any(c in controls for c in anchors)))
         ):
-            raise MissingTarget("The original empty field is no longer identifiable.")
+            raise ExecutionBlocked("The original empty field is no longer identifiable.")
         return frame, controls, fields[0]
 
     frame, controls, _ = await observe()
@@ -297,7 +297,7 @@ async def focus_empty_field(work: Work, state: dict, action: Fill, before: Frame
         fresh = await refresh_named_entry(work, state, action, frame)
         _, latest, _ = await observe()
         if not any(anchor in latest for anchor in anchors):
-            raise MissingTarget("The form changed before typing.")
+            raise ExecutionBlocked("The form changed before typing.")
         info = await desktop.dispatch(action.model_dump(), fresh, routine=True)
         work.state.history.append({"action": action.model_dump(), "receipt": info})
         desktop.metric("field_focus_recovered", 1)
@@ -341,14 +341,14 @@ async def focus_empty_field(work: Work, state: dict, action: Fill, before: Frame
         desktop.metric("field_focus_recovered", 1)
         return
     if vote.get("effect") != "focus_only" or vote.get("focus") not in ("next", "previous"):
-        raise MissingTarget("Please focus the requested empty field.")
+        raise ExecutionBlocked("Please focus the requested empty field.")
     key = Key(op="key", key="tab", modifiers=["shift"] if vote["focus"] == "previous" else [])
     move = Plan(alternatives=[key], more=True)
     chosen = await work.models.select(
         move, state | {"controls": controls, "focus_only_target": label}, frame.image
     )
     if chosen != key or move._routine is not chosen:
-        raise MissingTarget("Please focus the requested empty field.")
+        raise ExecutionBlocked("Please focus the requested empty field.")
     await observe()
     info = await desktop.dispatch(key.model_dump(), frame, routine=True)
     work.state.history.append({"action": key.model_dump(), "receipt": info})

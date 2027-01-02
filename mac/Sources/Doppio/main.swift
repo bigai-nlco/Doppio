@@ -26,6 +26,7 @@ final class SessionPanel: NSPanel {
     contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
     defer: false)
   private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+  private lazy var pointerOverlay = PointerOverlay()
   private var dashboard: NSPanel?
   private var permissions: NSWindow?
   private var connected = false
@@ -76,6 +77,10 @@ final class SessionPanel: NSPanel {
               self.panel.constrainFrameRect(frame, to: self.panel.screen), display: true)
           }
         }))
+    model.pointer.draw = { [weak self] sample in
+      guard let self else { return }
+      self.pointerOverlay.present(sample, chinese: self.model.chinese)
+    }
     model.draw = { [weak self] marks, rect in
       guard let self else { return }
       let fallback = NSScreen.main?.visibleFrame ?? self.panel.screen?.visibleFrame ?? .zero

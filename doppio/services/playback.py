@@ -17,6 +17,8 @@ async def play(
     metric: Metric,
     owns_output: Callable[[], bool],
     before_output: Callable[[], Awaitable[None]] | None = None,
+    *,
+    permit: asyncio.Event | None = None,
 ) -> None:
     started = playhead = time.monotonic()
     first = True
@@ -32,6 +34,10 @@ async def play(
                 delay = playhead - time.monotonic() - 0.4
                 if delay > 0:
                     await asyncio.sleep(delay)
+                if permit and not permit.is_set():
+                    frozen = time.monotonic()
+                    await permit.wait()
+                    playhead += time.monotonic() - frozen
                 if before_output:
                     await before_output()
                 if not owns_output():

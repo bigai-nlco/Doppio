@@ -145,6 +145,8 @@ Public release and source review as of 17 December 2026. No external agent was i
 
 ### 7. Evaluate Peekaboo in isolation
 
+The [earlier isolated evaluation](peekaboo.md) records the build and traversal measurements behind this comparison.
+
 No Peekaboo or AXorcist dependency appeared in the tracked tree, [Mac manifest](../mac/Package.swift), packaging scripts or available Git history. [Peekaboo v4.9.12](https://github.com/openclaw/Peekaboo/releases/tag/v4.9.12) has a [double-click command](https://github.com/openclaw/Peekaboo/blob/v4.9.12/docs/commands/click.md) and [snapshot mutation tracking](https://github.com/openclaw/Peekaboo/blob/v4.9.12/Core/PeekabooAutomationKit/Sources/PeekabooAutomationKit/Services/Support/SnapshotManagerProtocol%2BMutation.swift). Its distinction between pre-dispatch refusal and unknown completion is useful now. A second click implementation cannot establish which word was selected.
 
 The [root package](https://github.com/openclaw/Peekaboo/blob/v4.9.12/Package.swift) requires Swift tools 6.2. Xcode 27.3 and Swift 6.4.4 meet that requirement. Doppio keeps its own [native reader](../mac/Sources/Doppio/AXReader.swift) and a single Mac writer. Batch metadata only after role and protected-field checks. Report [incomplete coverage](protocol.md) explicitly. This path adds no external package, daemon, persistent snapshot or new input authority.

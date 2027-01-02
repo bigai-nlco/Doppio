@@ -1,8 +1,22 @@
+import AppKit
 import XCTest
 
 @testable import Doppio
 
 final class ControlScanTests: XCTestCase {
+  func testMixedLinksUseGeometryWithoutReorderingUnrelatedControls() {
+    func item(_ id: String, _ role: String, _ x: Int, _ y: Int) -> Control {
+      Control(
+        id: id, role: role, title: id, point: CGPoint(x: x, y: y),
+        element: AXUIElementCreateSystemWide())
+    }
+    let controls = [
+      item("a", "AXLink", 50, 80), item("x", "AXButton", 20, 4),
+      item("b", "AXSearchResult", 10, 80), item("c", "AXLink", 20, 10),
+    ]
+    XCTAssertEqual(ControlScan.screenOrder(controls).map(\.id), ["c", "x", "b", "a"])
+  }
+
   private func frame(
     _ seq: Int, _ second: Double, _ image: UInt8, window: UInt32 = 7,
     app: String = Chrome.bundle, foreground: Bool = true

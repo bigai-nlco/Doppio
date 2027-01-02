@@ -1,15 +1,18 @@
 """Bounded conversational state and per-session settings."""
 
+import hashlib
+import re
 import time
+import unicodedata
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import NotRequired, TypedDict
 
 from .actions import Captions, Overlay
 from .annotations import resolve_overlay
 from .capabilities import APPLICATIONS, PARENT_SERVICE
 from .captions import CaptionMark, CaptionSurface
-from .events import Control, WindowEntry
+from .events import Control, InstalledApplication, WindowEntry
 from .tasks import Tasks
 
 
@@ -62,6 +65,11 @@ class Frame:
     tab_origin: str | None = field(default=None, repr=False)
     wait_scan: WaitScan | None = field(default=None, repr=False, compare=False)
 
+    document: str | None = field(default=None, repr=False)
+    scan_start: int | None = None
+    # Scoped to the frame returned by settle(), never retained on the observation stream.
+    browser_effect: str | None = field(default=None, compare=False)
+
     def same_form(self, earlier: "Frame") -> bool:
         return bool(
             self.foreground
@@ -83,6 +91,17 @@ class Frame:
     def same_focus(self, earlier: "Frame", origin: str) -> bool:
         return bool(
             origin and origin == self.tab_origin == earlier.tab_origin and self.same_form(earlier)
+        )
+
+    def same_browser_document(self, other: "Frame | None") -> bool:
+        return bool(
+            self.document
+            and self.same_surface(other)
+            and self.document == other.document
+            and self.surface_seq == other.surface_seq
+            and self.foreground
+            and self.image
+            and other.image
         )
 
     def rebound(self, prior: "Frame", turn: int) -> bool:
@@ -158,6 +177,8 @@ class DispatchTiming:
     # Dispatch can rebind a reviewed control to a newer paint than the planner saw.
     button_frame: Frame | None = field(default=None, repr=False, compare=False)
 
+    browser_effect: str | None = field(default=None, kw_only=True)
+
     def elapsed_ms(self, frame: Frame) -> int | None:
         """Age of these exact pixels relative to the last input on the same native clock."""
         if (
@@ -182,6 +203,27 @@ class DispatchTiming:
         )
 
 
+def application_labels(item: InstalledApplication) -> set[str]:
+    labels = {item.name, *item.aliases}
+    # A publisher's product identifier may abbreviate a multiword display name.
+    product = item.bundle.rsplit(".", 1)[-1]
+    words = item.name.split()
+    if len(product) >= 4 and len(words) > 1:
+        for i in range(1, len(words)):
+            compact = "".join(w[0] for w in words[:i]) + "".join(words[i:])
+            if compact.casefold() == product.casefold():
+                labels.add(product)
+    return labels
+
+
+def matches_label(label: str, request: str) -> bool:
+    chars = "".join(unicodedata.normalize("NFKC", label).casefold().split())
+    return bool(
+        chars
+        and re.search(r"(?<![a-z0-9])" + r"\s*".join(map(re.escape, chars)) + r"(?![a-z0-9])", request)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Created only on a new control epoch. Model output cannot change these."""
@@ -196,6 +238,66 @@ class Settings:
     effort: str
     continuous: bool = False
     revision: bool = False
+    desktop_folders: bool = False
+    folder_transfer: bool = False
+    window_close: bool = False
+    window_placement: bool = False
+    window_search: bool = False
+    pointer_hover: bool = False
+    file_control: bool = False
+    tab_control: bool = False
+    key_sequences: bool = False
+    launchables: tuple[InstalledApplication, ...] = field(default=(), repr=False)
+
+    def for_request(self, text: str) -> "Settings":
+        """Limit native candidates to a unique name the user actually supplied."""
+        if not self.launchables:
+            return self
+        request = unicodedata.normalize("NFKC", text).casefold()
+        matches = []
+        for item in self.launchables:
+            if any(matches_label(label, request) for label in application_labels(item)):
+                matches.append(item)
+        candidates = tuple(matches) if len(matches) == 1 else ()
+        return replace(
+            self,
+            launchables=candidates,
+            applications=self.applications.intersection(APPLICATIONS).union(
+                item.key for item in candidates
+            ),
+        )
+
+    def launch_options(self, text: str) -> frozenset[str]:
+        """An explicit unique name narrows a launch vote, never authorizes it."""
+        available = self.applications.difference({"photobooth"})
+        labels = self.labels()
+        request = unicodedata.normalize("NFKC", text).casefold()
+        matches = frozenset(
+            key
+            for key in available
+            if re.search(
+                r"(?<![a-z0-9])"
+                + re.escape(unicodedata.normalize("NFKC", labels.get(key, key)).casefold())
+                + r"(?![a-z0-9])",
+                request,
+            )
+        )
+        matches |= frozenset(
+            item.key
+            for item in self.launchables
+            if item.key in available and any(matches_label(s, request) for s in application_labels(item))
+        )
+        return matches if len(matches) == 1 else available
+
+    def labels(self) -> dict[str, str]:
+        return {item.key: item.name for item in self.launchables if item.key in self.applications}
+
+    def destination(self, key: str) -> str:
+        if key in APPLICATIONS:
+            return APPLICATIONS[key]
+        return next(
+            item.bundle for item in self.launchables if item.key == key and key in self.applications
+        )
 
     @classmethod
     def start(cls, request: Control) -> "Settings":
@@ -210,10 +312,23 @@ class Settings:
             control=request.control,
             continuous=request.control and request.continuous,
             revision=request.control and request.continuous and request.revision,
+            desktop_folders=request.control and request.continuous and request.desktop_folders,
+            folder_transfer=request.control
+            and request.continuous
+            and request.desktop_folders
+            and request.folder_transfer,
+            window_placement=request.control and request.continuous and request.window_placement,
+            window_close=request.control and request.continuous and request.window_close,
+            window_search=request.control and request.continuous and request.window_search,
+            pointer_hover=request.control and request.continuous and request.pointer_hover,
+            file_control=request.control and request.continuous and request.file_control,
+            tab_control=request.control and request.continuous and request.tab_control,
+            key_sequences=request.control and request.continuous and request.key_sequences,
             assisted=request.assisted and request.control,
             voice=request.voice,
             proactive=request.proactive,
             applications=apps,
+            launchables=tuple(request.launchables) if request.control and request.continuous else (),
             instructions=request.instructions[:2000],
             pace={"slow": 0.55, "normal": 0.2, "fast": 0.07}[request.pace],
             effort=request.effort,
@@ -317,6 +432,14 @@ class SelectionRef:
 
 @dataclass(slots=True, repr=False)
 class Conversation:
+    # Task facts, never credentials, pixels, control IDs or authority. Replacements
+    # clear this context. Explicit cross-window requests read their source afresh.
+    file_reference: tuple[float, dict] | None = None
+    task_goal: str = ""
+    amendments: deque[str] = field(default_factory=lambda: deque(maxlen=4))
+    task_started: float = 0
+    reference: tuple[str, str, float, str] | None = None
+    continuing: bool = False
     memory: str = ""
     destination: str = ""
     task_window: str | None = None
@@ -326,10 +449,14 @@ class Conversation:
     screen_answer: ScreenAnswer | None = None
     unresolved_read: tuple[str, tuple[WindowEntry, ...], float] | None = None
     clarification: Clarification | None = None
+    # Private and short-lived. No window or field identity goes to the planner.
+    question_scope: tuple = ()
     delegation: str = ""
     play_until: float = 0
+    pause_generation: int = 0
     history: deque[dict] = field(default_factory=lambda: deque(maxlen=12))
     spans: deque[dict] = field(default_factory=lambda: deque(maxlen=20))
+    chat: deque[dict[str, str]] = field(default_factory=lambda: deque(maxlen=3))
     marks: dict[str, dict] = field(default_factory=dict)
     captions: CaptionSurface = field(default_factory=CaptionSurface)
     scores: dict[str, int] = field(default_factory=dict)
@@ -425,13 +552,140 @@ class Conversation:
         if self.tasks.active:
             self.tasks.active.subject = self.subject
 
-    def ask(self, request: str, question: str, previous: Clarification | None) -> None:
+    # Never retain an image or expose its identity to a provider. The prior
+    # answer is a hint for resolving references, never evidence or authority.
+    reading: tuple[tuple, str, str] | None = None
+    creation: str | None = None
+    # Ephemeral task discourse, separate from exact-pixel answers and native authority.
+    _progress: deque = field(default_factory=lambda: deque(maxlen=4), repr=False)
+    _search: tuple[tuple, float, str] | None = field(default=None, repr=False)
+
+    def remember_search(self, frame: Frame, query: str) -> None:
+        if frame.foreground and frame.image and not frame.desktop:
+            self._search = (self._scope(frame), time.monotonic(), query)
+
+    def search_context(self, frame: Frame | None) -> dict:
+        if self._search and frame and frame.image:
+            scope, at, query = self._search
+            if scope == self._scope(frame) and time.monotonic() - at < 120:
+                return {"last_public_query": query}
+        return {}
+
+    @staticmethod
+    def _scope(frame: Frame) -> tuple:
+        return (
+            frame.window,
+            frame.app,
+            frame.target,
+            frame.foreground,
+            frame.desktop,
+            frame.surface_seq,
+        )
+
+    def remember_step(self, frame: Frame | None, request: str, operation: str) -> None:
+        if frame and frame.foreground and not frame.desktop and frame.image:
+            self._progress.append((self._scope(frame), time.monotonic(), request[:300], operation))
+
+    def task_context(self, frame: Frame | None) -> dict:
+        """Share semantic references only. Never expose a control, window ID or old coordinates."""
+        if not frame or not frame.foreground or frame.desktop or not frame.image:
+            return {}
+        scope = self._scope(frame)
+        now = time.monotonic()
+        steps = [
+            {"request": text, "posted": op}
+            for key, at, text, op in self._progress
+            if key == scope and now - at < 120
+        ]
+        hints = {"recent_steps": steps} if steps else {}
+        if self.reading and self.reading[0][:-1] == scope:
+            hints["last_subject"] = self.reading[1]
+        return {"surface_context": hints} if hints else {}
+
+    prior_visual_reference: str = field(default="", repr=False)
+
+    def begin_task(self, text: str, *, amend=False) -> None:
+        self.prior_visual_reference = ""
+        if amend and self.task_goal and time.monotonic() - self.task_started < 120:
+            self.amendments.append(text[:500])
+        else:
+            self.task_goal = text[:700]
+            self.amendments.clear()
+            self.reference = None
+            self.task_started = time.monotonic()
+        self.continuing = False
+
+    def goal_context(self) -> dict:
+        if not self.task_goal or time.monotonic() - self.task_started >= 120:
+            return {}
+        return {"task_goal": self.task_goal, "amendments": list(self.amendments)}
+
+    def reference_for(self, frame: Frame | None, windows) -> dict:
+        if not self.reference or not frame or not frame.foreground:
+            return {}
+        origin, destination, expires, note = self.reference
+        if (
+            frame.target != destination
+            or time.monotonic() >= expires
+            or {origin, destination} - {entry.key for entry in windows}
+        ):
+            return {}
+        evidence = {"visual_reference": note}
+        if self.prior_visual_reference:
+            evidence["prior_visual_reference"] = self.prior_visual_reference
+        return evidence
+
+    def forget_task(self) -> None:
+        self.task_goal = ""
+        self.prior_visual_reference = ""
+        self.continuing = False
+        self.amendments.clear()
+        self.reference = None
+        self._progress.clear()
+        self._search = None
+        self.reading = None
+
+    @staticmethod
+    def view_key(frame: Frame) -> tuple:
+        return (
+            frame.window,
+            frame.app,
+            frame.target,
+            frame.foreground,
+            frame.desktop,
+            frame.surface_seq,
+            hashlib.sha256(frame.image.encode()).digest(),
+        )
+
+    def remember_reading(self, frame: Frame, request: str, reply: str) -> None:
+        self.reading = (self.view_key(frame), request[:500], reply[:500])
+
+    def references(self, frame: Frame | None, *, reading=False) -> dict:
+        hints = {}
+        if self.creation is not None and not reading:
+            hints["created_desktop_folder"] = {"requested_name": self.creation}
+        if self.reading and frame and frame.image and not frame.desktop_unavailable:
+            key, request, reply = self.reading
+            if key == self.view_key(frame):
+                hints["previous_question"] = request
+                if reading:
+                    hints["previous_answer"] = reply
+        return {"references": hints} if hints else {}
+
+    def ask(
+        self, request: str, question: str, previous: Clarification | None, *, scope: tuple = ()
+    ) -> None:
         """Keep earlier missing details in order without turning answers into permissions."""
         current: Clarification = {"request": request, "question": question}
         if previous:
             prior = {"request": previous["request"], "question": previous["question"]}
             current["earlier"] = [*previous.get("earlier", []), prior][-3:]
         self.clarification = current
+        self.question_scope = scope
+
+    def close_question(self) -> None:
+        self.clarification = None
+        self.question_scope = ()
 
     def interrupt(self, turn: int, *, awaiting_evidence: bool) -> None:
         self.tasks.end(turn, "interrupted", uncertain=awaiting_evidence)
@@ -464,6 +718,8 @@ class Conversation:
         self.tasks.suspend()
         self.preferences = ()
         self.selection = None
+        self.forget_task()
+        self.reading = self.creation = None
         self.insertion = None
         self.task_window = None
         self.subject = None
@@ -479,9 +735,11 @@ class Conversation:
 
     def forget(self) -> None:
         self.suspend()
+        self.close_question()
+        self.preferences = ()
         self.tasks.recent.clear()
-        self.clarification = None
         self.history.clear()
         self.spans.clear()
+        self.chat.clear()
         self.scores.clear()
         self.memory = ""

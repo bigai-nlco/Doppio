@@ -317,9 +317,11 @@ struct ExactText {
     return copy
   }
 
-  @MainActor func perform(valid: () -> Bool) async throws -> (String, UInt64?) {
+  @MainActor func perform(pointer: AgentPointer, valid: () -> Bool) async throws -> (
+    String, UInt64?
+  ) {
     try await Self.apply(
-      editor, span: span, initial: styling ? span.range : initial,
+      editor, pointer: pointer, span: span, initial: styling ? span.range : initial,
       style: styling ? intended : nil, prior: initialStyle
     ) {
       valid() && ProcessInfo.processInfo.systemUptime < expires
@@ -328,9 +330,8 @@ struct ExactText {
 
   /// Exactly one possible mutation. Poll only readbacks, including on AX lag.
   @MainActor static func apply(
-    _ editor: some RangeEditor, span: FieldRevision.Span,
-    initial: NSRange, style: Style?, prior: Bool?,
-    clock: some Clock<Duration> = ContinuousClock(), valid: () -> Bool
+    _ editor: some RangeEditor, pointer: AgentPointer, span: FieldRevision.Span,
+    initial: NSRange, style: Style?, prior: Bool?, clock: some Clock<Duration> = ContinuousClock(), valid: () -> Bool
   ) async throws -> (String, UInt64?) {
     guard !Task.isCancelled, valid(), editor.current(span), editor.selection == initial, valid()
     else { throw Failure("Exact text unavailable") }
@@ -342,7 +343,7 @@ struct ExactText {
       if prior == style.enabled { return ("Style already set.", nil) }
       posted = try editor.post(style)
     } else {
-      posted = initial == span.range ? nil : try editor.select(span, valid: valid)
+      posted = initial == span.range ? nil : try editor.select(span, pointer: pointer, valid: valid)
     }
     let deadline = clock.now.advanced(by: .milliseconds(320))
     var sawRequestedStyle = false
@@ -388,7 +389,8 @@ protocol RangeEditor {
   var selection: NSRange? { get }
   func current(_ span: FieldRevision.Span) -> Bool
   func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool?
-  @MainActor func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64
+  @MainActor func select(_ span: FieldRevision.Span, pointer: AgentPointer, valid: () -> Bool)
+    throws -> UInt64
   @MainActor func post(_ style: ExactText.Style) throws -> UInt64
 }
 
@@ -841,7 +843,9 @@ struct FocusedEditor: RangeEditor {
         .intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty
   }
 
-  @MainActor func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64 {
+  @MainActor func select(_ span: FieldRevision.Span, pointer: AgentPointer, valid: () -> Bool)
+    throws -> UInt64
+  {
     guard let writable, neutral, valid() else { throw Failure("Text selection unavailable") }
     if !writable {
       guard let box = bounds(span.range), !box.isEmpty, surface.bounds.contains(box),
@@ -849,7 +853,7 @@ struct FocusedEditor: RangeEditor {
         let hit = try? DoubleClick.resolve(CGPoint(x: box.midX, y: box.midY), on: surface),
         hit.belongs(to: node)
       else { throw Failure("Text bounds unavailable") }
-      return try BrowserButton.selectWord(hit, on: surface, valid: valid)
+      return try pointer.selectWord(hit, on: surface, valid: valid)
     }
     var range = CFRange(location: span.range.location, length: span.range.length)
     guard let value = AXValueCreate(.cfRange, &range), focused,

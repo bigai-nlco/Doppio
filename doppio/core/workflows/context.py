@@ -18,4 +18,7 @@ class Work:
     max_steps: int
     submitted_at: float | None = None
     visibility: str = ""
+    bound_target: str | None = None
+    desktop_target: bool = False
+    objective: str = ""
     computer: ComputerUse | None = None

@@ -1,6 +1,13 @@
 import AppKit
 import Carbon
 
+enum LinkRefusal: String, Error {
+  case document = "link_document"
+  case identity = "link_identity"
+  case hit = "link_hit"
+  case unavailable = "link_unavailable"
+}
+
 /// A foreground web link is bound to one page, one AX element, and one
 /// locally proven hit. Neither the URL nor the hit point is sent to a model.
 struct BrowserLink {
@@ -56,6 +63,7 @@ struct BrowserLink {
   }
 
   let identity: Identity
+  let browserOwned: Bool
   let point: CGPoint
   private let element: AXUIElement
   private let page: AXUIElement
@@ -178,53 +186,79 @@ struct BrowserLink {
   static func resolve(
     _ action: Message, control: Control? = nil, on surface: Surface
   ) async throws -> Self {
-    let result = await Task.detached(priority: .userInitiated) { () -> Self? in
+    let browserOwned = ChromeBridge.available
+    let result = try await Task.detached(priority: .userInitiated) { () throws -> Self in
       guard surface.app == Chrome.bundle, !IsSecureEventInputEnabled(),
         (control == nil ? "click" : "press") == action["op"] as? String,
-        // Prime Chromium's asynchronous hit test at the proposed anchor, not
-        // at the window center. The page alone still cannot prove ownership.
-        let seed = control?.point ?? surface.point(action),
-        let page = Accessibility.document(surface, at: seed),
-        let element = control?.element ?? hit(seed, on: surface),
+        let page = Accessibility.document(surface)
+      else { throw LinkRefusal.document }
+      guard
+        let element = control?.element ?? surface.point(action).flatMap({ hit($0, on: surface) }),
         let identity = read(element, page: page, on: surface)
-      else { return nil }
+      else { throw LinkRefusal.unavailable }
       let point: CGPoint
       if let control {
         guard control.id == identity.id, control.role == identity.role,
           control.title == identity.label
-        else { return nil }
-        let start = ProcessInfo.processInfo.systemUptime
-        let owned = hitPoint(
-          bounds: identity.bounds, window: surface.bounds,
-          children: children(of: element, pid: surface.pid, until: start + 0.065)
-        ) { point in
-          guard ProcessInfo.processInfo.systemUptime < start + 0.18,
-            let candidate = hit(point, on: surface)
-          else { return false }
-          return CFEqual(candidate, element)
+        else { throw LinkRefusal.identity }
+        if browserOwned {
+          // Only a proposal. Chrome must bind this exact destination to a
+          // visible DOM target and hit-test it again before pointer down.
+          point = CGPoint(x: identity.bounds.midX, y: identity.bounds.midY)
+        } else {
+          let start = ProcessInfo.processInfo.systemUptime
+          let owned = hitPoint(
+            bounds: identity.bounds, window: surface.bounds,
+            children: children(of: element, pid: surface.pid, until: start + 0.065)
+          ) { point in
+            guard ProcessInfo.processInfo.systemUptime < start + 0.18,
+              let candidate = hit(point, on: surface)
+            else { return false }
+            return CFEqual(candidate, element)
+          }
+          guard let owned else { throw LinkRefusal.hit }
+          point = owned
         }
-        guard let owned else { return nil }
-        point = owned
       } else {
-        guard let requested = surface.point(action) else { return nil }
+        guard let requested = surface.point(action) else { throw LinkRefusal.hit }
         point = requested
       }
-      guard identity.accepts(action, point: point, on: surface) else { return nil }
-      return Self(identity: identity, point: point, element: element, page: page)
+      guard identity.accepts(action, point: point, on: surface) else { throw LinkRefusal.identity }
+      return Self(
+        identity: identity, browserOwned: browserOwned, point: point, element: element, page: page)
     }.value
     try Task.checkCancellation()
-    guard let result else { throw Failure("Cannot verify the visible link") }
     return result
   }
 
   /// Recheck after any review and immediately before the single click.
-  func verified(on surface: Surface) -> Bool {
-    guard let current = Accessibility.document(surface), CFEqual(current, page),
-      let web = Chrome.webTarget(point, on: surface), !web.send,
-      Accessibility.attribute(current, kAXURLAttribute) as? URL == web.page,
+  func resource(on surface: Surface) -> URL? {
+    guard failure(on: surface) == nil,
+      let source = Accessibility.attribute(page, kAXURLAttribute) as? URL,
+      let link = Accessibility.attribute(element, kAXURLAttribute) as? URL,
+      Chrome.safeLink(source), Chrome.safeLink(link),
+      source.host?.lowercased() == link.host?.lowercased(), link.query == nil, link.fragment == nil
+    else { return nil }
+    return link
+  }
+
+  func destination(on surface: Surface) -> URL? {
+    guard browserOwned, let current = Accessibility.document(surface), CFEqual(current, page),
       Self.read(element, page: current, on: surface) == identity,
-      let hit = Self.hit(point, on: surface), CFEqual(hit, element)
-    else { return false }
-    return true
+      let url = Accessibility.attribute(element, kAXURLAttribute) as? URL, Chrome.safeLink(url)
+    else { return nil }
+    return url
+  }
+
+  func failure(on surface: Surface) -> LinkRefusal? {
+    guard !browserOwned else { return .unavailable }
+    guard let current = Accessibility.document(surface), CFEqual(current, page)
+    else { return .document }
+    guard let web = Chrome.webTarget(point, on: surface), !web.send else { return .unavailable }
+    guard Accessibility.attribute(current, kAXURLAttribute) as? URL == web.page
+    else { return .document }
+    guard Self.read(element, page: current, on: surface) == identity else { return .identity }
+    guard let hit = Self.hit(point, on: surface), CFEqual(hit, element) else { return .hit }
+    return nil
   }
 }

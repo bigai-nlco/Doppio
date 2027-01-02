@@ -15,7 +15,7 @@ enum PipeRecord {
 
 enum ServiceEvent: String, CaseIterable {
   case ready, fatal, idle, release, listening, question, status, pause, error
-  case reply, partial, utterance, invalidate, overlay, pcm, metric, action
+  case playback, reply, partial, utterance, invalidate, overlay, pcm, metric, action
   case frameAck = "frame_ack"
   case micError = "mic_error"
   case pcmEnd = "pcm_end"
@@ -43,6 +43,14 @@ enum ServiceEvent: String, CaseIterable {
     if self == .ready || self == .fatal { return }
     guard Self.counter(record["epoch"]), Self.counter(record["turn"]) else { return nil }
     switch self {
+    case .playback:
+      guard Self.counter(record["stream"]), Self.counter(record["serial"]),
+        let serial = record["serial"] as? Int, serial > 0, serial <= Int(UInt32.max),
+        let stream = record["stream"] as? Int, stream <= Int(UInt32.max),
+        let phase = record["phase"] as? String,
+        ["start", "pause", "resume", "aside", "discard", "task_pause", "task_resume"].contains(
+          phase)
+      else { return nil }
     case .confirmationOnset, .confirmationText:
       guard let id = record["id"] as? String, (1...128).contains(id.utf8.count) else { return nil }
       if self == .confirmationText {
@@ -97,7 +105,7 @@ enum ServiceEvent: String, CaseIterable {
 enum ClientMessage {
   static func start(
     epoch: Int, mic: Bool, voice: Bool, control: Bool, proactive: Bool, assisted: Bool,
-    pace: String, effort: String, instructions: String, apps: [String]
+    pace: String, effort: String, instructions: String, apps: [String], launchables: [Message] = []
   ) -> Message {
     var data: Message = [
       "event": "control", "mode": "start", "epoch": epoch, "mic": mic,
@@ -107,7 +115,19 @@ enum ClientMessage {
       "continuous": control, "voice": voice, "control": control, "proactive": proactive,
       "assisted": assisted,
     ]
-    if control { data["revision"] = true }
+    if control {
+      if !launchables.isEmpty { data["launchables"] = launchables }
+      data["revision"] = true
+      data["desktop_folders"] = true
+      data["folder_transfer"] = true
+      data["window_close"] = true
+      data["window_placement"] = true
+      data["window_search"] = true
+      data["pointer_hover"] = true
+      data["file_control"] = true
+      data["tab_control"] = true
+      data["key_sequences"] = true
+    }
     return data
   }
 
@@ -172,6 +192,15 @@ enum ClientMessage {
   }
 
   static func viewChanged(epoch: Int) -> Message { ["event": "view_changed", "epoch": epoch] }
+
+  static func playbackReport(
+    epoch: Int, turn: Int, stream: Int, serial: Int, phase: String, samples: Int
+  ) -> Message {
+    [
+      "event": "playback_report", "epoch": epoch, "turn": turn, "stream": stream, "serial": serial,
+      "phase": phase, "samples": samples,
+    ]
+  }
 
   static func timing(epoch: Int, turn: Int, name: String, ms: Double) -> Message {
     ["event": "timing", "epoch": epoch, "turn": turn, "name": name, "ms": max(0, ms)]

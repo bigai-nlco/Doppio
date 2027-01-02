@@ -19,30 +19,8 @@ final class BrowserCanvas {
         else { return nil }
         self = .tool(key)
       case "drag":
-        func point(_ raw: Message) -> CGPoint? {
-          for key in ["x", "y"] {
-            guard let value = raw[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
-              value.doubleValue.isFinite
-            else { return nil }
-          }
-          return surface.point(raw)
-        }
-        guard data.count == 4, let end = data["end"] as? Message, end.count == 2,
-          let a = point(data), let b = point(end)
-        else { return nil }
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        let length = hypot(dx, dy)
-        guard (6...1920).contains(length) else { return nil }
-        // Use the exact same samples for ownership and dispatch. An even
-        // number of segments keeps the midpoint in every path.
-        let count = max(4, 2 * Int(ceil(length / 40)))
-        var path = [a]
-        for i in 1..<count {
-          let t = CGFloat(i) / CGFloat(count)
-          path.append(CGPoint(x: a.x + t * dx, y: a.y + t * dy))
-        }
-        self = .drag(path + [b])
+        guard let path = AgentPointer.path(data, on: surface) else { return nil }
+        self = .drag(path)
       default: return nil
       }
     }
@@ -246,7 +224,8 @@ final class BrowserCanvas {
   /// same drawing before selecting Text and again after closing Stroke.
   /// The general shortcut and click paths never receive this permission.
   @MainActor static func label(
-    _ request: CanvasText, on surface: Surface, unchanged: () -> Bool, valid: () -> Bool
+    _ request: CanvasText, on surface: Surface, pointer: AgentPointer, unchanged: () -> Bool,
+    valid: () -> Bool
   ) async throws -> UInt64 {
     guard surface.app == Chrome.bundle, permitted(surface), valid(), unchanged(),
       NSEvent.pressedMouseButtons == 0,
@@ -277,7 +256,6 @@ final class BrowserCanvas {
     else { throw Failure("Canvas text target unavailable") }
     _ = try Input.key("t", [], surface)
     try await request.selectColor(in: site.page, on: surface, valid: samePage)
-    let events = try BrowserButton.makeEvents(at: request.point)
     // Reacquire a structural proof. The exposed AX node may now have a
     // different identity. An old hit is never authority for a new click.
     for _ in 0..<10 {
@@ -286,11 +264,9 @@ final class BrowserCanvas {
         CFEqual(restored.page, site.page), restored.address == site.address,
         restored.bounds == site.bounds, restored.owns(request.point, root: root)
       {
-        _ = try BrowserButton.deliver(
-          events,
-          permitted: {
-            samePage() && restored.owns(request.point, root: root) && valid()
-          }, post: { $0.post(tap: .cgSessionEventTap) })
+        _ = try pointer.perform(.click, at: request.point, on: surface, valid: valid) {
+          samePage() && restored.owns(request.point, root: root)
+        }
         return try await request.write(in: site.page, on: surface, valid: samePage)
       }
       try await Task.sleep(for: .milliseconds(25))
@@ -299,8 +275,8 @@ final class BrowserCanvas {
   }
 
   @MainActor func perform(
-    _ action: Message, on target: Surface, valid: () -> Bool
-  ) throws -> UInt64 {
+    _ action: Message, on target: Surface, pointer: AgentPointer, valid: () -> Bool
+  ) async throws -> UInt64 {
     guard !consumed else { throw Failure("Canvas permission expired") }
     consumed = true
     guard surface == target, Gesture(action, on: target) == gesture, valid(),
@@ -314,15 +290,15 @@ final class BrowserCanvas {
     case .drag(let path):
       let root = AXUIElementCreateSystemWide()
       AXUIElementSetMessagingTimeout(root, 0.02)
-      return try Self.post(path, on: target, valid: valid) { current.owns($0, root: root) }
+      return try await pointer.drag(path, on: target, valid: valid) { current.owns($0, root: root) }
     }
   }
 
   /// Some sites expose only a WebArea for painted pixels. Never promote that
   /// to a routine canvas. A reviewed drag still needs a real pointer sequence.
   @MainActor static func reviewedDrag(
-    _ review: Review, valid: () -> Bool
-  ) throws -> UInt64 {
+    _ review: Review, pointer: AgentPointer, valid: () -> Bool
+  ) async throws -> UInt64 {
     let target = review.frame.surface
     guard review.validation == .bound, review.frame.foreground,
       case .drag(let path) = Gesture(review.action, on: target),
@@ -341,68 +317,6 @@ final class BrowserCanvas {
     let deadline = ProcessInfo.processInfo.systemUptime + 0.45
     guard path.allSatisfy({ ProcessInfo.processInfo.systemUptime < deadline && owned($0) })
     else { throw Failure("Canvas changed before input") }
-    return try post(path, on: target, valid: valid, owns: owned)
-  }
-
-  @MainActor static func post(
-    _ path: [CGPoint], on target: Surface, valid: () -> Bool, owns: (CGPoint) -> Bool
-  ) throws -> UInt64 {
-    let deadline = ProcessInfo.processInfo.systemUptime + 0.65
-    return try drag(
-      path,
-      valid: { point in
-        ProcessInfo.processInfo.systemUptime < deadline
-          && !IsSecureEventInputEnabled() && owns(point) && valid()
-          && !CGEventSource.buttonState(.hidSystemState, button: .left)
-          && !CGEventSource.buttonState(.hidSystemState, button: .right)
-          && CGEventSource.flagsState(.combinedSessionState)
-            .intersection([
-              .maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn,
-            ])
-            .isEmpty
-      },
-      post: { $0.post(tap: .cgSessionEventTap) })
-  }
-
-  /// Allocate the complete sequence before moving. After mouse-down any
-  /// failure releases at the last approved position and ends this action.
-  static func drag(
-    _ path: [CGPoint], valid: (CGPoint) -> Bool, post: (CGEvent) -> Void
-  ) throws -> UInt64 {
-    guard (5...97).contains(path.count), let start = path.first, let end = path.last
-    else { throw Failure("Invalid canvas drag") }
-    func event(_ type: CGEventType, _ point: CGPoint) throws -> CGEvent {
-      guard
-        let event = CGEvent(
-          mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-      else { throw Failure("Input unavailable") }
-      event.flags = []
-      event.setIntegerValueField(.eventSourceUserData, value: Input.tag)
-      event.setIntegerValueField(.mouseEventClickState, value: type == .mouseMoved ? 0 : 1)
-      return event
-    }
-    let move = try event(.mouseMoved, start)
-    let down = try event(.leftMouseDown, start)
-    let steps = try path.dropFirst().map { try event(.leftMouseDragged, $0) }
-    let up = try event(.leftMouseUp, end)
-    func check(_ point: CGPoint) throws {
-      guard !Task.isCancelled, valid(point) else { throw Failure("Canvas drag interrupted") }
-    }
-    try check(start)
-    let timestamp = HostClock.nowNS
-    post(move)
-    try check(start)
-    post(down)
-    var last = start
-    defer {
-      up.location = last
-      post(up)
-    }
-    for step in steps {
-      try check(step.location)
-      post(step)
-      last = step.location
-    }
-    return timestamp
+    return try await pointer.drag(path, on: target, valid: valid, owns: owned)
   }
 }

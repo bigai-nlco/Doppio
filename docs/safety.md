@@ -21,7 +21,14 @@ Live inference proposes actions. The native writer checks current session owners
 | Delegated controls | Explicit request and a bounded lease. Visible board arrows and assisted movie scans may qualify for routine control. Repeated target clicks must stay in scope and avoid protected controls. | Revoke on cancellation, takeover, expiry or scope loss. |
 | Assisted email | Verify the explicit send request and bind a draft snapshot, compare again in the page and create a local unresolved marker before attempting send. | Any change fails. Unknown delivery blocks a repeated assisted send on the same account and draft ID. |
 | Visible Gmail send | The ordinary Chrome profile checks an explicit current send request, unchanged pixels, the visible button label and the HTTPS Gmail origin in the accessibility tree. | Missing or changed evidence blocks dispatch. The same screen digest is blocked for this process. Delivery remains unknown. Check Sent before any further action. |
-| Search | Independently check whether the instruction calls for public lookup, then require relevance and safe disclosure before opening the submitted query in Chrome. Separate the instruction to navigate from the ranking of live results. | URLs come from the local builder or a verified visible link. |
+| Search | Check relevance and disclosure before opening the submitted query in Chrome. Separate the instruction to navigate from the ranking of live results. | URLs come from the local builder or a verified visible link. |
+| Read a reference window | Require two distinct named surfaces, direction and permission review, a checked source image and a separate foreground target. Treat visual facts as untrusted data. | No input to the reference, no hidden page inventory and no use after expiry or loss of the binding. |
+| Place a window | Require an explicit placement request, a reviewed display side and the same writable foreground standard window. Verify size and position on the Mac. | Refuse protected, modal, ambiguous or changed targets. Stop on uncertain delivery. |
+| Search in a selected Chrome window | Verify the exact foreground window, new tab and empty focused toolbar field before writing the locally built public query URL. Require an exact readback before submission. | Check the new document and query. A partial attempt never falls back to a global launch. |
+| Additional installed apps | Resolve an explicitly named, unambiguous GUI application within a local catalog. Recheck the bundle, executable identity, launch path and source owner. No arguments, files, links or scripts. | The full catalog stays local. Ineligible, changed or mismatched applications are unavailable. A launch needs a matching foreground capture. |
+| Close window | Require an explicit request and review for the current standard window, verify focus and use its native AX close button. | Never quit, dismiss dialogs or press save or discard. Missing evidence that the original window was removed leaves delivery uncertain. |
+| Directory transfer | Require the two named, existing local Desktop directories, an independent direction review, unchanged owner and identities, and an exclusive no-replace rename. | No symlinks, packages, paths, replacements or cross-volume copies. Verify disappearance and destination identity. A race with another filesystem writer remains possible. Never retry uncertain results. |
+| Desktop folder | A reviewed user request permits one empty directory under the OS Desktop. Any explicit name must occur in the committed request. Recheck control after any access prompt. | Open the owner’s desktop without following a final symlink. Use exclusive creation and verify type and owner. Never replace an item or try another name. |
 | Conditional photo | Require a current request for one named outcome with all participants' consent. Bind Photo Booth, point, winning side and a six-second validity interval. | No match, tie, ambiguous decision, timeout or missing visual support prevents release |
 | Sensitive input | Suppress capture and input on protected event state. Exclude known sensitive bundle IDs. | Pause for user handling |
 
@@ -34,6 +41,10 @@ The [native routine policy](../mac/Sources/Doppio/RoutineInput.swift) accepts a 
 **Run routine actions** authorizes ordinary browser interactions for the active session. The model must still identify a requested step. [BrowserChoice](../mac/Sources/Doppio/BrowserChoice.swift) checks the actual HTTPS document, target role and labels. The mailbox retains narrower controls. Autocomplete requires an expanded field linked to the visible list. Unresolved targets and operating system permission sheets remain unavailable.
 
 A routine named button press is scoped to the exact foreground window, AX document, URL, element, role, full label and center point. An unrelated repaint can proceed while the Mac checks that identity. The writer classifies the button itself, verifies the ancestor chain at the point and rejects intervening controls and sensitive children. Hotkey hints can be omitted for matching a user request, but the Mac still checks the original label. The routine grant never follows a changed ID to a similarly named control. A missing proof of ownership stops dispatch.
+
+[AgentPointer](../mac/Sources/Doppio/AgentPointer.swift) sends mouse events directly to the validated process with the bound window ID, desktop point and window-relative point. It never moves or restores the system cursor. The activity monitor recognizes Doppio events by both the process ID and a random launch tag. User takeover cancels pending input. An interrupted drag sends exactly one release to its original process at the last verified point.
+
+The writer resolves `CGEventSetWindowLocation` at runtime. This CoreGraphics export is absent from public SDK headers. If unavailable, the gesture fails before mouse-down. There is no global event fallback. Repeat the [native pointer check](../benchmark/README.md#independent-pointer-check) on each macOS version before relying on delivery.
 
 [BrowserCanvas](../mac/Sources/Doppio/BrowserCanvas.swift) binds a drawing gesture to one visible, non-editing canvas, window and page. A tool shortcut requires the registered Excalidraw site. Both ends and the intervening drag path must be on the same canvas. The writer rechecks ownership during motion and releases the button at the last valid point on interruption. A reviewed drag can use the visible page when structural canvas evidence is missing. Never repeat an unconfirmed gesture.
 
@@ -87,3 +98,12 @@ In a development run, raising a photo editor in the background left the coding c
 ## Residual risk
 
 A GUI click cannot be atomic with another process’s state changes. A user may approve a bad action. Generic input cannot prove an exact business effect. The visible Gmail send checks the current page and button. The assisted path additionally binds a draft and records unresolved sends across launches. Neither guard covers every website, client or shortcut. Use controlled mailboxes and expendable assets. Production rollout requires an independent safety review, stronger application-specific receipts and verified authorization trials.
+
+## Chrome integration
+
+The optional [Doppio Browser extension](../browser/README.md) has persistent
+debugger and all-site permissions. Use a trusted checkout. Site access is
+independent of consent for an effect. The local host accepts only the registered
+extension origin and the configured executable path. The foreground, protected
+input, expiry and confirmation rules still apply. Never retry through a different
+writer after an uncertain commit. Disconnect the extension to withdraw access.

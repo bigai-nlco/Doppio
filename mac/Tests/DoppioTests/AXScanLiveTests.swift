@@ -354,6 +354,7 @@ final class AXScanLiveTests: XCTestCase {
       !fixture.isTerminated && fixture.isActive && Surface.front() == target
         && !InputEvidence.held && DesktopAccess.canControl(bundle)
     }
+    let pointer = AgentPointer()
     let stream = board.map { FormStream(target, $0) }
     defer { stream?.bridge.stop(waitForCleanup: true) }
     try await stream?.start()
@@ -374,13 +375,13 @@ final class AXScanLiveTests: XCTestCase {
         switch index {
         case 0:
           if ProcessInfo.processInfo.environment["DOPPIO_AX_FORM"] == "pointer" {
-            stamp = try Input.pointer(action, target)
+            stamp = try pointer.perform(action, on: target, valid: valid)
             break
           }
           let point = try XCTUnwrap(target.point(action))
           let control = try XCTUnwrap(FieldWriter.clickTarget(at: point, on: target))
           guard CFEqual(control.element, nodes[0]) else { return XCTFail("Empty input changed") }
-          let posted = try await FieldWriter.focus(control, target: target, valid: valid)
+          let posted = try await FieldWriter.focus(control, target: target, pointer: pointer, valid: valid)
           stamp = try XCTUnwrap(posted)
         case 2: stamp = try Input.key("tab", [], target)
         default:

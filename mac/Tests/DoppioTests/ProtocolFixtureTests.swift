@@ -10,7 +10,7 @@ final class ProtocolFixtureTests: XCTestCase {
     url.deletingLastPathComponent()
   }
   private let screen = Surface(
-    app: "test", pid: 1, id: 7, bounds: CGRect(x: 0, y: 0, width: 640, height: 400))
+    app: Chrome.bundle, pid: 1, id: 7, bounds: CGRect(x: 0, y: 0, width: 640, height: 400))
 
   private func fixtures(_ name: String) throws -> Message {
     let url = root.appendingPathComponent("protocol/fixtures/\(name).json")
@@ -38,7 +38,9 @@ final class ProtocolFixtureTests: XCTestCase {
     var transition = frame(3)
     transition.foreground = true
     transition.windows = [
-      WindowCandidate(key: key, name: "Test", front: true, reference: "3333333333333333")
+      WindowCandidate(
+        key: key, name: "Test", front: true, relations: ["right"], focused: true,
+        focusEvidence: .matched, reference: "3333333333333333")
     ]
     transition.transition = ("1111111111111111", 1)
     for record in [pixels, heartbeat] {
@@ -58,6 +60,10 @@ final class ProtocolFixtureTests: XCTestCase {
         pace: "normal", effort: "default", instructions: "", apps: ["notes"]),
       ClientMessage.end(epoch: 2, stop: false),
       ClientMessage.end(epoch: 3, stop: true),
+      Snapshot(
+        surface: Surface(app: "doppio.desktop", pid: 0, id: 0, bounds: .zero),
+        digest: Data(), time: 2, seq: 4
+      ).message(epoch: 1, image: Data()),
       pixels, heartbeat,
       transition.message(epoch: 1, image: Data([121])),
       ClientMessage.controls(
@@ -104,9 +110,11 @@ final class ProtocolFixtureTests: XCTestCase {
       ClientMessage.confirmation(epoch: 1, turn: 1, id: "r2", phase: .redirect),
       InputReceipt(id: "r1", result: "ok", info: "dispatched", postedAtNS: 9_007_199_254_740_993)
         .message(epoch: 1),
+      InputReceipt(id: "br", result: "ok", info: "", postedAtNS: 100, browserEffect: .navigation)
+        .message(epoch: 1),
       InputReceipt(id: "r2", result: "Declined or expired", info: "", postedAtNS: nil)
         .message(epoch: 1),
-      InputReceipt.refused("r3", .foreground).message(epoch: 1),
+      InputReceipt.refused("r3", .foreground, cause: .retired).message(epoch: 1),
       InputReceipt.refused("r4", .interrupted, .unknown).message(epoch: 1),
       InputReceipt.refused("r5", .interrupted, .started, completedFields: 1).message(epoch: 1),
       ClientMessage.timing(epoch: 1, turn: 2, name: "review_clarify_ms", ms: 11.25),
@@ -119,6 +127,8 @@ final class ProtocolFixtureTests: XCTestCase {
         id: "r6", result: "ok", info: "", postedAtNS: 42, focusVerified: true,
         nextInput: .type
       ).message(epoch: 1),
+      ClientMessage.playbackReport(
+        epoch: 1, turn: 2, stream: 1, serial: 3, phase: "resume", samples: 128),
     ]
   }
 

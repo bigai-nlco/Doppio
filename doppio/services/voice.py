@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from ..core.ports import Emit, Metric, Voice
 from ..domain.decisions import AudioStalled, Rejected
+from ..inference import TurnCalls, bind_recognition
 from .intent import IntentCache
 
 
@@ -21,6 +22,8 @@ class VoiceInput:
         answering: Callable[[], bool] = lambda: False,
         consume_final: Callable[[str], bool] = lambda text: False,
         preview: Callable[[str], None] = lambda text: None,
+        *,
+        onset: Callable[[], None] | None = None,
     ):
         self.emit = emit
         self.metric = metric
@@ -30,6 +33,7 @@ class VoiceInput:
         self.answering = answering
         self.consume_final = consume_final
         self.preview = preview
+        self.onset = onset
         self.reset()
 
     def reset(self) -> None:
@@ -37,6 +41,7 @@ class VoiceInput:
         self.listening = self.busy = self.ignored = False
         self.started: float | None = None
         self.boundary: float | None = None
+        self.trace: TurnCalls | None = None
 
     def supersede(self) -> None:
         self.ignored = self.busy
@@ -56,6 +61,10 @@ class VoiceInput:
             # A replacement session uses a new queue, even if a socket ignores cancellation.
             if queue is self.queue:
                 self.heard(kind, text)
+                if kind == "start":
+                    bind_recognition(self.trace)
+                elif kind == "final" and not text.strip() and self.trace and not self.trace.committed:
+                    self.trace.finish("discarded")
 
         def short_turn(text: str) -> bool:
             return (
@@ -90,8 +99,11 @@ class VoiceInput:
             self.started = time.monotonic()
             self.ignored = False
             self.busy = True
-            self.intents.cancel()
+            if self.onset is None:
+                self.intents.cancel()
             self.interrupt()
+            if self.onset:
+                self.onset()
             self.emit("status", message="Listening…")
         elif self.ignored:
             if event == "final":

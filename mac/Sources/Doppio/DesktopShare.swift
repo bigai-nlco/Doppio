@@ -10,7 +10,7 @@ enum DesktopShare {
   static func includes(
     _ scope: Surface, bundle: String, pid: pid_t, layer: Int, frame: CGRect, display: CGRect
   ) -> Bool {
-    guard scope.isDesktop, pid > 0, !frame.isEmpty, frame.intersects(display),
+    guard scope.isDesktop, !scope.windowless, pid > 0, !frame.isEmpty, frame.intersects(display),
       (wallpaper...icons).contains(layer)
     else { return false }
     if bundle == scope.app { return pid == scope.pid }
@@ -23,7 +23,7 @@ enum DesktopShare {
   ) -> (
     filter: SCContentFilter, bounds: CGRect
   )? {
-    guard scope.isDesktop,
+    guard scope.isDesktop, !scope.windowless,
       let main = content.displays.first(where: { $0.displayID == displayID }),
       !main.frame.isEmpty
     else { return nil }

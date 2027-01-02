@@ -296,7 +296,27 @@ class NativeDesktop:
         else:
             self._clear_controls()
             raise ValueError("Missing first image for this surface")
-        self.windows = tuple(msg.directory)
+        windows = tuple(msg.directory)
+        if any(e.front and e.focused is False for e in self.windows) != any(
+            e.front and e.focused is False for e in windows
+        ):
+            # Retire bindings even on identical pixels when the focus probe
+            # starts or stops contradicting the advertised foreground.
+            self._document = None
+            self._invalidate_inventory()
+            self._clear_controls()
+            if prior:
+                prior = replace(
+                    prior,
+                    bindings=(),
+                    document=None,
+                    scan_start=None,
+                    document_focus=None,
+                    control_revision=None,
+                    tab_origin=None,
+                    wait_scan=None,
+                )
+        self.windows = windows
         if not same:
             self._controls_changed.set()
         self.frame = Frame(
@@ -320,6 +340,8 @@ class NativeDesktop:
             wait_scan=prior.wait_scan
             if same and not msg.image and not msg.desktop_unavailable
             else None,
+            document=prior.document if same and not msg.image else None,
+            scan_start=prior.scan_start if same and not msg.image else None,
             transition=prior.transition if same else transition,
         )
         self.changed.set()
@@ -408,6 +430,8 @@ class NativeDesktop:
                 frame,
                 document_focus=focus,
                 controls_incomplete=True,
+                document=None,
+                scan_start=None,
                 incomplete_seq=msg.seq,
                 bindings=(),
                 control_revision=None,
@@ -460,6 +484,8 @@ class NativeDesktop:
         self.frame = replace(
             frame,
             controls_incomplete=False,
+            document=msg.document if frame.app == "com.google.Chrome" and not modal else None,
+            scan_start=msg.scan_start,
             document_focus=self._focus(frame, msg),
             bindings=bindings if sequenced else (),
             control_revision=self.control_revision if sequenced else None,

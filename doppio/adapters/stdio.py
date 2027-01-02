@@ -7,8 +7,8 @@ import sys
 
 from ..domain.events import MESSAGES, Observation
 from ..metrics import Metrics
-from ..providers.desktop import DesktopModels
-from ..runtime import NativeSession
+from ..providers.gateway import Models
+from ..runtime import LiveSession
 
 MAX_LINE = 4 * 1024 * 1024
 
@@ -17,14 +17,17 @@ def write(message: dict) -> None:
     print(json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(",", ":")), flush=True)
 
 
-async def serve(models: DesktopModels) -> int:
-    session = NativeSession(models, write)
+async def serve(models: Models, *, configure=None) -> int:
+    session = LiveSession(models, write)
     override = os.getenv("DOPPIO_METRICS_PATH", "")
     models.metric = Metrics(
         lambda name, ms: session.emit("metric", name=name, ms=ms),
         override if override.endswith(".jsonl") else models.config.runtime.metrics_path,
         context=lambda: (session.epoch, session.turn),
     )
+    session.new_trace = models.metric.turn_calls
+    if configure is not None:
+        configure(session)
     session.ready()
     if models.config.asr.wire == "batch" and models.config.asr.prewarm:
         models.detector.prewarm(models.metric)

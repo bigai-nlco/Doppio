@@ -4,22 +4,25 @@ Run `make setup` and then `make test-protocol` on macOS. For a Python-only check
 `.venv/bin/python -m unittest tests.test_protocol -v`. Both use synthetic data and work
 offline after setup. They need no credentials, desktop permissions or live model calls.
 
-The shared examples include a successful field receipt with `next_input` and the following scoped `continue_from` proposal. Both peers must ship together. The Mac retains all AX ownership evidence locally.
+The optional [browser evidence](../docs/protocol.md#chrome-readback) is paired with the v4 host. Fixtures exercise a timestamped navigation receipt and rejection of invalid effects and unclocked claims.
 
 ## What the checks cover
 
-The [v3 schema](doppio-protocol.v3.json) describes one JSON record on either inherited
+The [v4 schema](doppio-protocol.v4.json) describes one JSON record on either inherited
 pipe. Its `$defs.client` and `$defs.service` entries select the direction. The
 [generator](contract.py) uses the service's [inbound validator](../doppio/domain/events.py),
 the [action types](../doppio/domain/actions.py) and the input size limit from the
 [stdio adapter](../doppio/adapters/stdio.py). The outbound declarations describe
 the service dictionaries, including the four operations delegated under a native lease.
-A frame can append `additional_windows` to a full 16-entry `windows` list.
-The service validates the combined directory before choosing any target.
+The optional `window_placement` capability enables the reviewed host-only `place_window` operation on the left or right. Older hosts omit it. The controller never sends placement when the flag is absent.
+The optional `file_control`, `tab_control` and `key_sequences` flags enable the corresponding reviewed object and gesture operations. The optional `above` and `below` fields of a scan distinguish known boundaries from missing evidence. See [object effects](../docs/protocol.md#object-effects-and-continued-navigation).
 The version identifies a checked-in contract. There is no version field on the pipe.
-Version 3 extends `Key.key` with `pageup` and `pagedown` and `Timing.name` with
-`first_audible_ms`, `first_applied_ms` and `link_arrived_ms`. The original
-[v2](doppio-protocol.v2.json) and [v1](doppio-protocol.v1.json) schemas are retained.
+The [v3](doppio-protocol.v3.json), [v2](doppio-protocol.v2.json) and [v1](doppio-protocol.v1.json) contracts remain available for compatibility checks. The host sends the first 16 window entries in `windows` and the remainder in `additional_windows`.
+Upgrade both peers together for ordered playback controls and position reports. Desktop directory creation, verified directory opening and window-scoped public search
+require the corresponding host capability at session start and a reviewed routine action.
+Optional `folder_transfer` and `window_close` add reviewed directory moves and single-window closing. The control record can additionally carry a private installed application catalog. Controls can carry a document token and scan start. See [observation and effect extensions](../docs/protocol.md#observation-and-effect-extensions).
+The optional `pointer_hover` capability enables a reviewed foreground `hover` without
+clicking. [Pointer tests](../tests/test_pointer.py) cover its scope and receipt timing.
 
 * [Messages](fixtures/messages.json) cover every event and desktop operation. The
   [Python suite](../tests/test_protocol.py) checks JSON Schema and strict Pydantic

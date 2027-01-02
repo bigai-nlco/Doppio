@@ -190,10 +190,10 @@ final class ConfirmationTests: XCTestCase {
   }
 
   @MainActor func testWordSelectionNeverPostsAfterRevocation() throws {
-    let events = try BrowserButton.makeEvents(at: CGPoint(x: 20, y: 20), selectWord: true)
+    let events = try AgentPointer.events(for: .doubleClick, at: CGPoint(x: 20, y: 20), on: window)
     XCTAssertEqual(events.map { $0.getIntegerValueField(.mouseEventClickState) }, [0, 1, 1, 2, 2])
     XCTAssertThrowsError(
-      try BrowserButton.deliver(events, permitted: { false }, post: { _ in XCTFail() }))
+      try AgentPointer.deliver(events, permitted: { false }, post: { _ in XCTFail() }))
   }
 
   @MainActor func testSpeechNeedsMatchingOnsetAndCommittedAnswerInCurrentTurn() {

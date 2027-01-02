@@ -13,9 +13,19 @@ from doppio.domain.events import MESSAGES, Epoch, Window, WindowKey
 from doppio.domain.schema import Strict
 
 ROOT = Path(__file__).resolve().parent
-VERSION = 3
+VERSION = 4
 SPEC = ROOT / f"doppio-protocol.v{VERSION}.json"
 Counter = Annotated[int, Field(ge=0, le=2**63 - 1)]
+
+
+class WindowSearch(a.Search):
+    """Wire-only narrowing. A model cannot choose or remove the window fence."""
+
+    op: Literal["search_window"]
+
+
+class CurrentSearch(a.Search):
+    op: Literal["search_current"]
 
 
 class Move(Strict):
@@ -40,6 +50,7 @@ class Photo(a.Point):
 # Exclude conversational, overlay and wait operations. The last four are lease-only.
 DesktopAction = Annotated[
     a.Click
+    | a.Hover
     | a.Drag
     | a.CanvasText
     | a.Scroll
@@ -52,7 +63,18 @@ DesktopAction = Annotated[
     | a.Revise
     | a.Press
     | a.Open
+    | a.CreateFolder
+    | a.OpenFolder
+    | a.MoveFolder
+    | a.CloseWindow
+    | a.PlaceWindow
     | a.Search
+    | a.SaveImage
+    | a.FileOperation
+    | a.KeySequence
+    | a.BrowserTab
+    | CurrentSearch
+    | WindowSearch
     | a.Play
     | a.Track
     | a.Clock
@@ -85,6 +107,13 @@ class Ready(Envelope):
     endpoints: dict[str, str]
     missing: list[str]
     minutes: int = Field(ge=1, le=240)
+
+
+class PlaybackControl(Envelope):
+    event: Literal["playback"]
+    phase: Literal["start", "pause", "resume", "discard", "aside", "task_pause", "task_resume"]
+    stream: int = Field(ge=0, le=4294967295)
+    serial: int = Field(ge=1, le=4294967295)
 
 
 class Signal(Envelope):
@@ -211,6 +240,33 @@ class Proposal(BoundRequest):
                         },
                     },
                 },
+                {
+                    "if": {
+                        "properties": {
+                            "action": {
+                                "properties": {
+                                    "op": {
+                                        "enum": [
+                                            "save_image",
+                                            "file",
+                                            "keys",
+                                            "browser_tab",
+                                            "search_current",
+                                            "create_folder",
+                                            "open_folder",
+                                            "move_folder",
+                                            "close_window",
+                                            "place_window",
+                                            "search_window",
+                                            "hover",
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "then": {"required": ["routine"], "properties": {"routine": {"const": True}}},
+                },
             ],
             "if": {"required": ["approval"], "properties": {"approval": {"type": "string"}}},
             "then": {
@@ -244,6 +300,18 @@ class Proposal(BoundRequest):
             and self.action.key not in {"pageup", "pagedown"}
         ):
             raise ValueError("Invalid document focus")
+        if isinstance(self.action, a.Hover) and not self.routine:
+            raise ValueError("Hover requires a reviewed foreground target")
+        if (
+            isinstance(
+                self.action,
+                (WindowSearch, CurrentSearch, a.BrowserTab, a.FileOperation, a.KeySequence, a.SaveImage),
+            )
+            and not self.routine
+        ):
+            raise ValueError("Window search requires an independent review")
+        if isinstance(self.action, (a.DesktopLeaf, a.CloseWindow, a.PlaceWindow)) and not self.routine:
+            raise ValueError("Window and folder actions require a reviewed user request")
         if self.approval and (self.routine or self.action.op not in a.APPROVAL_OPS):
             raise ValueError("Invalid approval scope")
         return self
@@ -259,6 +327,7 @@ OUTBOUND = TypeAdapter(
     Annotated[
         Fatal
         | Ready
+        | PlaybackControl
         | Signal
         | Notice
         | Text

@@ -2,6 +2,21 @@ import AppKit
 import Carbon
 import SwiftUI
 
+/// Transport evidence only. No view identity, pixel data or control labels.
+struct ObservationTiming: Encodable, Sendable {
+  let epoch: Int
+  let turn: Int
+  let seq: Int
+  let phase: String
+  let uptime: TimeInterval
+  var capturedAtNS: UInt64? = nil
+  var through: Int? = nil
+  var scanMS: Int? = nil
+  var accepted: Bool? = nil
+  var reason: String? = nil
+  var elapsedMS: Int? = nil
+}
+
 @MainActor final class Companion: ObservableObject {
   @Published var status = "Starting…"
   @Published var reply = ""
@@ -48,7 +63,7 @@ import SwiftUI
   private var reviewAt: TimeInterval?
   private var draftingFor: UUID?
   @Published private var answeringByVoice: String?
-  private var chinese = false
+  private(set) var chinese = false
   private var approvedAt: TimeInterval?
   private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
   @Published var compact = false
@@ -58,6 +73,7 @@ import SwiftUI
   @Published var instructions: String { didSet { defaults.set(instructions, forKey: "guidance") } }
   private var axRead: Task<ControlScan, Never>?
   private var scanSchedule = ControlScan.Schedule()
+  var onObservationTiming: ((ObservationTiming) -> Void)?
   @Published var busy = false
   @Published var ready = false
   private enum StartupInput { case submit, microphone }
@@ -111,8 +127,14 @@ import SwiftUI
   private var sharedActivity = SharedActivity()
   @Published private(set) var waitingToPresent = false
   private lazy var gate = Gate(capture)
+  var pointer: AgentPointer { gate.pointer }
   private var epoch = 0
   private var turn = 0
+  private var speechStream = 0
+  private var playbackSerial = 0
+  private var awaitingDrain = false
+  private var playingAside = false
+  private var taskPaused = false
   private var lastEsc = 0.0
   private var minutes = 30
   private let activity: ActivityMonitoring
@@ -185,7 +207,7 @@ import SwiftUI
       self?.presentConfirmation(proposal)
     }
     gate.permitted = { [weak self] in
-      guard let self, self.active, self.control, self.share, !self.hold,
+      guard let self, self.active, self.control, self.share, !self.hold, !self.taskPaused,
         self.awaitingTakeover == nil
       else { return false }
       return self.activity.available
@@ -204,15 +226,17 @@ import SwiftUI
         }
         if receipt.info != "Exact selection verified." { self.gate.readback = nil }
       }
+      if receipt.result != "ok" && receipt.refusal == nil { self.status = receipt.result }
+      if receipt.info.contains("delivery unknown") { self.reply = receipt.info }
     }
     gate.fail = { [weak self] why in self?.pause(why) }
     capture.lost = { [weak self] why in self?.pause(why) }
     capture.preserveTask = { [weak self] frame in
       guard let self, self.taskActive, self.targeting == nil else { return nil }
-      self.axRead?.cancel()
       self.gate.rebind(from: frame)
       self.clearWindowMarks()
       self.frameReady = false
+      self.axRead?.cancel()
       self.scanSchedule = ControlScan.Schedule()
       return self.turn
     }
@@ -245,7 +269,13 @@ import SwiftUI
       self.scanControls(snap, changed: !data.isEmpty)
       let scope = snap.badge
       if self.scope != scope { self.scope = scope }
-      if !self.bridge.send(snap.message(epoch: self.epoch, image: data), media: true) {
+      let accepted = self.bridge.send(snap.message(epoch: self.epoch, image: data), media: true)
+      self.onObservationTiming?(
+        ObservationTiming(
+          epoch: self.epoch, turn: self.turn, seq: snap.seq,
+          phase: data.isEmpty ? "heartbeat" : "image", uptime: self.uptime,
+          capturedAtNS: data.isEmpty ? nil : snap.capturedAtNS, accepted: accepted))
+      if !accepted {
         self.pause("Sensor backpressure")
       }
     }
@@ -267,7 +297,10 @@ import SwiftUI
     audio.interrupted = { [weak self] in
       self?.audioInterrupted()
     }
-    audio.playbackLevel = { [weak self] value in self?.playbackLevel = value }
+    audio.playbackLevel = { [weak self] value in
+      self?.playbackLevel = value
+      if value == nil { self?.reportDrain() }
+    }
   }
 
   @discardableResult private func scanControls(
@@ -277,6 +310,8 @@ import SwiftUI
       scanSchedule.start(snap, changed: changed)
     else { return false }
     let ticket = epoch
+    let readTurn = turn
+    let began = uptime
     let pixels =
       snap.foreground && capture.current?.digest == snap.digest
         && PremiereWorkspace.accepts(snap.surface.app)
@@ -288,6 +323,17 @@ import SwiftUI
     Task {
       let observation = await read.value
       self.axRead = nil
+      var accepted = false
+      var reason = observation.incomplete ? "scan_unavailable" : "snapshot_retired"
+      defer {
+        if self.epoch == ticket {
+          self.onObservationTiming?(
+            ObservationTiming(
+              epoch: ticket, turn: readTurn, seq: snap.seq, phase: "scan", uptime: self.uptime,
+              through: self.capture.published?.seq, scanMS: Int((self.uptime - began) * 1000),
+              accepted: accepted, reason: accepted ? nil : reason))
+        }
+      }
       guard !read.isCancelled, self.active, self.control, self.share, self.epoch == ticket,
         self.capture.snapshots[snap.seq] != nil,
         let end = self.capture.published, self.capture.current?.surface == end.surface,
@@ -300,7 +346,8 @@ import SwiftUI
         self.scanSchedule.editor = end.surface
         if self.scanControls(end, changed: true, catchUp: false) { return }
       }
-      guard let message = observation.message(epoch: ticket, from: snap, through: end),
+      reason = snap.digest == end.digest ? "binding_changed" : "repaint_filtered"
+      guard var message = observation.message(epoch: ticket, from: snap, through: end),
         current || message["service"] == nil && end.digest != snap.digest
       else { return }
       let unchanged = snap.digest == end.digest
@@ -314,7 +361,10 @@ import SwiftUI
       self.capture.recordCaret(
         unchanged ? observation.caret : nil,
         points: unchanged ? observation.fieldPoints : [:], for: end)
-      self.bridge.send(message)
+      message["scan_start"] = snap.seq
+      if let document = observation.document { message["document"] = document }
+      reason = "bridge_busy"
+      accepted = self.bridge.send(message)
     }
     return true
   }
@@ -384,7 +434,7 @@ import SwiftUI
   }
 
   private func input(_ event: NSEvent, local: Bool) {
-    if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == Input.tag { return }
+    guard event.type != .mouseMoved, !Input.isOwn(event.cgEvent) else { return }
     if event.type == .keyDown && !event.isARepeat {
       if local && event.modifierFlags.contains(.command) && event.keyCode == 2 && compact
         && event.window is SessionPanel
@@ -405,31 +455,21 @@ import SwiftUI
         return
       }
     }
-    if !local && active && (event.type != .mouseMoved || gate.takeover) {
-      if event.type != .mouseMoved { gate.forgetInsertion() }
+    if !local && active {
+      gate.pointer.reset()
+      gate.forgetInsertion()
       let escape = event.type == .keyDown && event.keyCode == 53
-      let sharing = taskActive || (capture.current?.foreground == false && !proactive)
       if !escape && !IsSecureEventInputEnabled() && annotationWindow == nil,
-        sharing || capture.initialCapture != nil,
-        let target = presenting ?? capture.taskSurface ?? capture.initialCapture?.target
+        taskActive || (capture.current?.foreground == false && !proactive),
+        let target = presenting ?? capture.taskSurface, let front = Surface.front()
       {
-        if event.type == .mouseMoved { return }
         let recipient = event.cgEvent.flatMap {
           pid_t(exactly: $0.getIntegerValueField(.eventTargetUnixProcessID))
         }
-        let point = event.type == .keyDown ? nil : event.cgEvent?.location
-        if sharing, let front = Surface.front(),
-          SharedActivity.elsewhere(
-            target: target, front: front, recipient: recipient, point: point,
-            windows: WindowDirectory.list())
-        {
-          sharedActivity.note(at: uptime)
-          return
-        }
-        // A macOS sharing alert can receive the click while the task or a
-        // different app remains frontmost. It is never in the shareable list.
-        if SystemAlert.receivedInput(
-          target: target.pid, recipient: recipient, hit: SystemAlert.inputOwner(at: point))
+        if SharedActivity.elsewhere(
+          target: target, front: front, recipient: recipient,
+          point: event.type == .keyDown ? nil : event.cgEvent?.location,
+          windows: WindowDirectory.list())
         {
           sharedActivity.note(at: uptime)
           return
@@ -472,6 +512,21 @@ import SwiftUI
     awaitingTakeover = takeoverSerial
     status = listening ? "Listening" : "Ready"
     bridge.send(ClientMessage.takeover(epoch: epoch, serial: takeoverSerial))
+  }
+
+  private func reportPlayback(_ phase: String) {
+    guard active, playbackSerial > 0 else { return }
+    bridge.send(
+      ClientMessage.playbackReport(
+        epoch: epoch, turn: turn, stream: speechStream, serial: playbackSerial, phase: phase,
+        samples: audio.renderedSamples))
+  }
+
+  private func reportDrain() {
+    if awaitingDrain && !audio.playbackPending {
+      awaitingDrain = false
+      reportPlayback("drained")
+    }
   }
 
   private func timing(_ name: String, since: TimeInterval) {
@@ -532,10 +587,16 @@ import SwiftUI
     }
     guard let front = capture.initialSurface() else {
       mic = false
-      status = "Bring a permitted app to the front"
+      status =
+        IsSecureEventInputEnabled()
+        ? "Protected input is active. Leave the secure field to start."
+        : "The foreground app or desktop is unavailable. Check sharing permissions."
       return
     }
     epoch += 1
+    gate.forgetFiles()
+    gate.createdFolder = nil
+    taskPaused = false
     let session = epoch
     turn = 0
     lastUtteranceTurn = 0
@@ -555,7 +616,7 @@ import SwiftUI
       ClientMessage.start(
         epoch: session, mic: mic, voice: voice, control: control, proactive: proactive,
         assisted: assisted, pace: pace, effort: effort, instructions: instructions,
-        apps: Adapters.availableApps))
+        apps: Adapters.availableApps, launchables: control ? Adapters.refreshApplications() : []))
     capture.start(front)
     frameReady = capture.ready
     scheduleDeadline(session)
@@ -856,6 +917,7 @@ import SwiftUI
     queuedDraft = nil
     compact = false
     epoch += 1
+    gate.forgetFiles()
     cancelTargeting()
     gate.revoke()
     hold = false
@@ -905,19 +967,36 @@ import SwiftUI
     sharedActivity = SharedActivity()
   }
 
+  private func presentAllowed(_ msg: Message) -> Bool {
+    msg["present"] as? Bool == false || (control && activity.available)
+  }
+
   private func targetWindow(_ msg: Message) {
     guard let id = msg["id"] as? String else { return }
-    func acknowledge(_ result: String) {
+    let began = uptime
+    let sourceSeq = msg["seq"] as? Int ?? 0
+    let sourceEpoch = epoch
+    let sourceTurn = turn
+    func record(_ phase: String, reason: String? = nil, accepted: Bool? = nil) {
+      self.onObservationTiming?(
+        ObservationTiming(
+          epoch: sourceEpoch, turn: sourceTurn, seq: sourceSeq,
+          phase: phase, uptime: self.uptime, accepted: accepted, reason: reason,
+          elapsedMS: Int((self.uptime - began) * 1000)))
+    }
+    record("window_received")
+    func acknowledge(_ result: String, _ reason: String = "") {
+      record("window_receipt", reason: reason.isEmpty ? nil : reason, accepted: result == "ok")
       bridge.send(
-        InputReceipt(id: id, result: result, info: "", postedAtNS: nil).message(epoch: epoch))
+        InputReceipt(id: id, result: result, info: reason, postedAtNS: nil).message(epoch: epoch))
     }
     guard targeting == nil, review == nil, !gate.takeover,
       let key = msg["key"] as? String, let present = msg["present"] as? Bool,
-      !present || (control && activity.available),
+      presentAllowed(msg),
       let seq = msg["seq"] as? Int, let origin = capture.snapshots[seq],
       origin.surface.identity == msg["window"] as? String, uptime - origin.time <= 2
     else {
-      acknowledge("Window changed")
+      acknowledge("Window changed", presentAllowed(msg) ? "origin_stale" : "permission")
       return
     }
     let session = epoch
@@ -941,14 +1020,16 @@ import SwiftUI
             try Task.checkCancellation()
             waitingToPresent = true
             if uptime >= deadline {
-              acknowledge("User active")
+              acknowledge("User active", "operator_busy")
               return
             }
             try await Task.sleep(for: .milliseconds(40))
           }
           waitingToPresent = false
         }
-        try await capture.select(key: key, present: present, from: origin) {
+        try await capture.select(
+          key: key, present: present, from: origin, stage: { record("window_" + $0.rawValue) }
+        ) {
           self.active && self.epoch == session && self.turn == request && !self.hold
             && self.awaitingTakeover == nil && !Task.isCancelled && (!present || self.mayPresent)
         }
@@ -958,7 +1039,9 @@ import SwiftUI
           acknowledge("ok")
         }
       } catch {
-        if !Task.isCancelled { acknowledge("Window changed") }
+        if !Task.isCancelled {
+          acknowledge("Window changed", (error as? WindowIssue)?.rawValue ?? "revoked")
+        }
       }
     }
   }
@@ -1020,6 +1103,11 @@ import SwiftUI
         awaitingTakeover = nil
       }
       turn = version
+      taskPaused = false
+      playbackSerial = 0
+      awaitingDrain = false
+      playingAside = false
+      speechStream = 0
       if request?.turn != turn { request = nil }
       turnTiming = TurnTiming(from: request == nil ? nil : submittedAt)
       submittedAt = nil
@@ -1047,7 +1135,6 @@ import SwiftUI
     guard version == turn, !hold, awaitingTakeover == nil else { return }
     switch event {
     case .release:
-      turnTiming = TurnTiming()
       cancelTargeting()
       gate.revoke()
       performing = false
@@ -1079,7 +1166,28 @@ import SwiftUI
     case .confirmationOnset:
       guard mic && listening, let review, review.id == msg["id"] as? String else { return }
       answeringByVoice = review.id
-      audio.silence()
+    case .playback:
+      guard let phase = msg["phase"] as? String,
+        let stream = msg["stream"] as? Int, let serial = msg["serial"] as? Int,
+        serial > playbackSerial, stream >= speechStream,
+        stream == speechStream || phase == "start" || speechStream == 0
+      else { return }
+      playbackSerial = serial
+      speechStream = stream
+      if phase == "task_pause" || phase == "task_resume" {
+        taskPaused = phase == "task_pause"
+        status = taskPaused ? "Task paused" : "Thinking…"
+        return
+      }
+      if phase == "resume" { answeringByVoice = nil }
+      if phase == "start" || phase == "discard" {
+        awaitingDrain = false
+        playingAside = false
+      }
+      if phase == "aside" { playingAside = true }
+      if phase == "resume" { playingAside = false }
+      audio.playback(phase, stream: stream, serial: serial)
+      if phase == "pause" || phase == "resume" { reportPlayback(phase) }
     case .idle:
       cancelTargeting()
       request = nil
@@ -1146,8 +1254,10 @@ import SwiftUI
       performing = true
       gate.propose(msg)
     case .pcmEnd:
-      // The producer has finished. The device still owns its queued audio.
-      break
+      if !playingAside {
+        awaitingDrain = true
+        reportDrain()
+      }
     case .ready, .fatal, .frameAck, .invalidate, .micError, .pause:
       break  // Handled before the active-turn check.
     }

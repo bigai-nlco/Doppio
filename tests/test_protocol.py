@@ -15,8 +15,11 @@ from unittest.mock import AsyncMock, Mock
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
+from doppio.core.live.windows import WindowRoute
 from doppio.core.selection import select
 from doppio.domain.actions import Plan
+from doppio.domain.context import Frame
+from doppio.domain.events import WindowEntry
 from doppio.runtime import Session
 from doppio.services.playback import play
 from protocol.compatibility import incompatible
@@ -154,15 +157,20 @@ class ProtocolContract(unittest.TestCase):
             {m["action"]["op"] for m in EXAMPLES["service"] if m["event"] == "action"}, verbs
         )
         gate = (ROOT.parent / "mac/Sources/Doppio/Gate.swift").read_text()
-        # The main switch handles reviewed operations. Four delegated verbs have early guards.
+        # Delegated verbs and scoped browser navigation have early guards.
         body = gate.split("switch r.op {", 1)[1].split("default:", 1)[0]
         cases = re.findall(r"^\s*case (.*?):", body, re.MULTILINE)
         native = {op for group in cases for op in re.findall(r'"(\w+)"', group)}
-        native.update(re.findall(r'\bop == "(move|hit|sample|photo)"', gate))
+        native.update(
+            re.findall(
+                r'\bop == "(move|hit|sample|photo|search_window|search_current|save_image|file|keys|browser_tab|close_window|place_window)"',
+                gate,
+            )
+        )
         self.assertEqual(native, verbs)
 
     def test_python_receives_and_emits_documented_events(self):
-        session = ast.parse((ROOT.parent / "doppio/services/session.py").read_text())
+        session = ast.parse((ROOT.parent / "doppio/services/live.py").read_text())
         receive = next(
             n for n in ast.walk(session) if isinstance(n, ast.FunctionDef) and n.name == "accept"
         )
@@ -198,6 +206,18 @@ class ProtocolScenarios(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.session.desktop.frame.controls_incomplete)
         self.session.accept(empty)
         self.assertFalse(self.session.desktop.frame.controls_incomplete)
+
+    def test_layout_evidence_is_required_for_unique_spatial_reference(self):
+        for case in CASES["window_references"]:
+            entries = tuple(
+                WindowEntry(key=str(i) * 16, name="Example", front=i == 0, relations=positions)
+                for i, positions in enumerate(case["positions"])
+            )
+            route = WindowRoute.snapshot(
+                Frame(1, "local", "example", "image", 1, target=entries[0].key), entries, None
+            )
+            route.choose({"window": "app0", "distinction": case["relation"]}, "command")
+            self.assertEqual(route.choice, case["choice"])
 
     async def test_native_desktop_builds_the_documented_requests(self):
         records = [record async for record in service_records(EXAMPLES)]

@@ -6,6 +6,10 @@ enum InputDelivery: String {
   case none, started, unknown
 }
 
+enum ForegroundCause: String {
+  case retired, background, owner, unreadable, mismatch, nonunique, conflict
+}
+
 enum InputReason: String {
   case repaint, held, obscured, foreground, background, target, permission, expired, interrupted
 

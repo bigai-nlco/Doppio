@@ -328,7 +328,7 @@ enum FieldWriter {
   }
 
   @MainActor static func focus(
-    _ field: Control, target: Surface, valid: () -> Bool, didPost: () -> Void = {}
+    _ field: Control, target: Surface, pointer: AgentPointer, valid: () -> Bool, didPost: () -> Void = {}
   ) async throws -> UInt64? {
     let node = field.element
     guard !Task.isCancelled, valid(), !IsSecureEventInputEnabled() else {
@@ -340,7 +340,7 @@ enum FieldWriter {
     }
     let posted: UInt64?
     if target.app == Chrome.bundle {
-      posted = try BrowserButton.click(field, on: target, valid: valid)
+      posted = try pointer.click(field, on: target, valid: valid)
       didPost()
     } else {
       guard
@@ -379,7 +379,7 @@ enum FieldWriter {
   }
 
   @MainActor static func insert(
-    _ entries: [Entry], fields: [Control], target: Surface,
+    _ entries: [Entry], fields: [Control], target: Surface, pointer: AgentPointer,
     expectedCaret: Caret? = nil,
     starting: () -> Void = {},
     completed: (Int) -> Void = { _ in },
@@ -398,7 +398,7 @@ enum FieldWriter {
         entry.insertion || empty(node)
       else { throw Failure("Field changed. Check for partial input.") }
       starting()
-      _ = try await focus(field, target: target, valid: valid)
+      _ = try await focus(field, target: target, pointer: pointer, valid: valid)
       let length = Accessibility.attribute(node, kAXNumberOfCharactersAttribute) as? Int
       guard valid(), samePanel(field, on: target), focused(node, target: target),
         entry.insertion || empty(node),
