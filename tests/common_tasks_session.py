@@ -71,6 +71,15 @@ class SessionAcceptance(unittest.IsolatedAsyncioTestCase):
             model.route, cold.route, "The first routing decision has no object reference"
         )
 
+    async def test_spoken_tail_does_not_discard_a_new_command_with_missing_relation(self):
+        case = task("context.scroll_during_reply")
+        model = Replies(
+            ["inspect", dict(window="current"), "current"], [plan("scroll", x=0.38, y=0.5, lines=-3)]
+        )
+        result = await trial(self.host, case, model)
+        self.assertEqual(result["steps"][-1]["actions"], ["scroll"])
+        self.assertTrue(result["passed"])
+
     async def test_conflicting_keep_cannot_silently_discard_a_command(self):
         for case in ("context.scroll_during_reply", "context.search_during_reply"):
             with self.subTest(case=case):

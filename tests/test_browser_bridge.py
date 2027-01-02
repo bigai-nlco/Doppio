@@ -69,6 +69,43 @@ class BrowserContract(unittest.TestCase):
         self.assertEqual(result["first_action"], {"n": 1, "p50_ms": 300, "p95_ms": 300})
         self.assertEqual(latency([]), {"n": 0})
 
+    def test_report_keeps_review_dispatch_and_landing_separate(self):
+        case = {
+            "task": "interaction",
+            "passed": False,
+            "steps": [
+                dict(
+                    calls=[dict(stage="plan", status="ok", ms=138, first_delta_ms=101)],
+                    execution=dict(
+                        counts={
+                            "stream_review_overlap": 1,
+                            "stream_eligible": 1,
+                            "stream_receipt": 2,
+                            "game_policy_fast": 4,
+                            "play_decision": 5,
+                        },
+                        steps=[
+                            dict(
+                                operation="move",
+                                ms=213,
+                                attempt_ms=321,
+                                sent_ms=325,
+                                observed_ms=567,
+                                receipt_ms=546,
+                            )
+                        ],
+                    ),
+                    stream=dict(plans_with_delta=1, dispatches_during_plan=0, max_receipts_per_stream=2),
+                )
+            ],
+        }
+        summary = summarize([case])
+        self.assertEqual(summary["review_overlap"], 1)
+        self.assertEqual(summary["dispatches_during_plan"], 0)
+        self.assertEqual(summary["first_delta_by_stage"]["plan"]["p95_ms"], 101)
+        self.assertEqual(summary["motion"]["fast_choices"], 4)
+        self.assertEqual(summary["motion"]["receipt_to_observation"]["p50_ms"], 21)
+
     def test_wrong_clicks_are_not_missing_clicks(self):
         check = Check("browser", clicks=("/x", "/y"))
         self.assertEqual(click_audit(check, []), {"clicks": 0, "wrong_clicks": 0})

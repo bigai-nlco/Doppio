@@ -90,7 +90,7 @@ from .navigation import (
     open_result,
     result_page,
 )
-from .outcomes import TurnGoal
+from .outcomes import TurnGoal, observe_change
 from .shortcuts import DirectChoices
 from .windows import InputRecovery, WindowRoute
 
@@ -1301,7 +1301,7 @@ async def _steps(
             if preselected:
                 action = plan.alternatives[0]
             else:
-                action = await work.models.select(
+                action = await stream.review(
                     plan, state | {"literal_edit": True} if quick is plan else state, image
                 )
         except DiscoverTarget:
@@ -1750,6 +1750,10 @@ async def _steps(
                         "search_current" if work.objective == "current_search" else "search_window"
                     )
                 stream.check(plan)
+                # A prior visual relation is evidence for at most one subsequent
+                # effect. Even an uncertain receipt consumes it.
+                goal.previous_change = work.state.last_change
+                work.state.last_change = None
                 if isinstance(action, CreateFolder):
                     # The native gate invalidates the old creation before mkdir.
                     work.state.creation = None
@@ -1988,6 +1992,10 @@ async def _steps(
                     )
                     work.ui.check_current()
                     goal.observed(frame, current, focused=focused)
+                    if not focused:
+                        change = await observe_change(frame, current, action.op)
+                        work.ui.check_current()
+                        work.state.last_change = change
                     if focused and stream.has_next(plan):
                         # Discard any speculative tail on a focus-only receipt.
                         await stream.aclose()
@@ -2035,7 +2043,10 @@ async def _steps(
                     or data.get("key") == "enter"
                 ):
                     # A visible reaction is useful even on a final click. It cannot prove delivery.
-                    await work.desktop.settle(frame)
+                    current = await work.desktop.settle(frame)
+                    change = await observe_change(frame, current, action.op)
+                    work.ui.check_current()
+                    work.state.last_change = change
         if not plan.more:
             return
     if not proactive:

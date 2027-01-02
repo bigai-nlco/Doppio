@@ -3,10 +3,18 @@
 import asyncio
 import time
 
-from ...domain.actions import Finish, OpenFolder, Plan, Press, Scroll, Search
+from ...domain.actions import FieldEntry, Fill, Finish, OpenFolder, Plan, Press, Scroll, Search
 from ...domain.context import Frame
-from ...domain.decisions import ExecutionBlocked, NeedsEvidence, Rejected, question
-from ...domain.sequence import MAX_STEPS, FollowLink, Proposal, ScrollView
+from ...domain.decisions import ExecutionBlocked, InvalidPlan, NeedsEvidence, Rejected, question
+from ...domain.sequence import (
+    MAX_STEPS,
+    FollowLink,
+    NamedControl,
+    NamedField,
+    Proposal,
+    ScrollView,
+    can_defer_controls,
+)
 from .context import Work
 from .visual_links import unique_link, visible_links
 
@@ -53,19 +61,20 @@ class StepStream:
             or not state.get("continuous")
             or state.get("background")
             or state.get("resolve_launch")
-            # Dynamic forms require new evidence after each edit. Avoid a second
-            # grammar when no deferred operation can be admitted.
-            or state.get("application_lookup")
+            or (state.get("application_lookup") and not can_defer_controls(state))
             or state.get("verify_commit")
             or state.get("visual_reference")
             or getattr(work.models, "supports_streaming", False) is not True
         ):
+            work.desktop.metric("stream_terminal", 1)
             return await work.models.reason(state, image, mode=mode, effort=work.settings.effort)
 
         started = time.monotonic()
 
         def emit(row):
             if row.index == 1:
+                if row.early:
+                    work.desktop.metric("stream_eligible", row.call)
                 work.desktop.metric("stream_first_ms", (time.monotonic() - started) * 1000)
             if row.index == 2 and not row.follows and isinstance(row.step, FollowLink):
                 self.single_link = True
@@ -85,13 +94,29 @@ class StepStream:
         await work.models.prepare_step(self.plan, state, image)
         return self.plan
 
+    async def review(self, plan, state, image):
+        if self.plan is not plan:
+            return await self.work.models.select(plan, state, image)
+        call = self.row.call
+        self.work.desktop.metric("stream_review_start", call)
+        if self.producer and not self.producer.done():
+            self.work.desktop.metric("stream_review_overlap", call)
+        try:
+            action = await self.work.models.select(plan, state, image)
+        finally:
+            self.work.desktop.metric("stream_review_end", call)
+        if self.row.requires_completion:
+            await self.producer
+            self.work.ui.check_current()
+        return action
+
     def check(self, plan):
         if self.plan is not plan:
             return
         if self.producer.done():
             self.producer.result()
-        else:
-            self.work.desktop.metric("stream_review_overlap", self.row.call)
+        elif self.row.requires_completion:
+            raise InvalidPlan("The edit still needs a complete response.")
 
     def dispatching(self, plan):
         if self.plan is plan and self.producer and not self.producer.done():
@@ -225,6 +250,50 @@ class StepStream:
             or any(c.get("modal") for c in self.work.desktop.controls)
         ):
             return None
+        if isinstance(step, (NamedControl, NamedField)):
+            # Later effects carry no stale handles. Bind exact, unique identities
+            # on the current scan only. The ordinary independent reviewer and
+            # native gate still see the complete action and the latest evidence.
+            if (
+                not self.lookup
+                or not frame.document
+                or frame.controls_incomplete
+                or not state.get("application_lookup")
+            ):
+                return None
+            label = " ".join(step.label.casefold().split())
+            if not label:
+                return None
+
+            def matches(controls):
+                return [
+                    (c["id"], c["role"])
+                    for c in controls
+                    if " ".join(c["label"].casefold().split()) == label
+                ]
+
+            found = matches(state.get("controls", ()))
+            if len(found) != 1 or matches(self.work.desktop.controls) != found:
+                return None
+            ident, role = found[0]
+            if ident in state.get("consumed_controls", ()):
+                return None
+            if isinstance(step, NamedControl):
+                if role != "AXButton" or "press" not in allowed:
+                    return None
+                action = Press(op="press", id=ident)
+                self.work.desktop.metric("stream_control_bound", row.call)
+            else:
+                if (
+                    role != "AXEmptyField"
+                    or "fill" not in allowed
+                    or not step.text.strip()
+                    or step.text not in state["current_request"]
+                ):
+                    return None
+                action = Fill(op="fill", fields=[FieldEntry(id=ident, text=step.text)])
+                self.work.desktop.metric("stream_field_bound", row.call)
+            return Plan(alternatives=[action], more=True)
         if step.op == "gesture":
             from ...domain.actions import KeySequence
 

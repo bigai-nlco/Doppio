@@ -382,6 +382,8 @@ class NativeDesktop(DesktopTransport):
         finally:
             # Revocation may already have advanced the metric sink to a new turn.
             if self._timing is timing:
+                if self.frame and (elapsed := timing.elapsed_ms(self.frame)) is not None:
+                    self.metric("capture_after_input_ms", elapsed)
                 self.metric("settle_frames", self._frames)
                 self.metric("settle_images", self._images)
                 self.metric("settle_changes", self._changes)
@@ -590,6 +592,7 @@ class NativeDesktop(DesktopTransport):
             frame = current
         self._attempt += 1
         self.metric("dispatch_review_seq", reviewed.seq)
+        self.metric("dispatch_attempt", self._attempt)
         self.metric("dispatch_frame_seq", frame.seq)
         self.metric("dispatch_image_seq", self.image_seq)
         if self.controls_seq is not None:
@@ -598,7 +601,6 @@ class NativeDesktop(DesktopTransport):
         if reviewed.image != current.image:
             self.metric("dispatch_repaint", 1)
         self._frames = self._images = self._changes = 0
-        self.metric("dispatch_attempt", self._attempt)
         token = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
         self.pending[token] = future

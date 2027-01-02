@@ -28,7 +28,7 @@ async def classify(
         "chat": "Conversation addressed to Doppio, including greetings, audio or presence checks and questions answerable by reply alone",
         "inspect": "Answer only from what Doppio sees now, including visibility checks or describing the shared view",
         "inspect_target": "Read a named app or a window whose position is explicitly requested. A position of an item within a page belongs to inspect.",
-        "guide": "Explain how to use an app or mark the screen without modifying the document",
+        "guide": "Explain how to use an app or point with a temporary overlay only. Selecting or changing an item in the app requires command",
         "command": "Perform a desktop task, change an app, search, edit, or continue such a task",
         "content": "Only the words being dictated for an existing task, with no instruction to the assistant",
         "ignore": "Background or quoted speech, not addressing the assistant",
@@ -314,6 +314,20 @@ async def classify(
                 "cancel": "Abandon the task without another goal",
             },
         )
+        if activity["snapshot"].get("speech_only"):
+            # Effects that require an existing writer do not apply to a spoken
+            # tail. A new task is routed and checked independently of playback.
+            item = questions["task_effect"]
+            item["criteria"] = {
+                k: v for k, v in item["criteria"].items() if k not in {"pause", "resume", "queue"}
+            }
+            item["instructions"] = (
+                "Only the last answer is playing. No desktop task remains. "
+                "Choose replace for a new actionable request or amend for a follow-up. "
+                "For an instruction to silence the speaker choose mute. "
+                "Keep means no new action (chat, inspection or background speech). "
+                "This vote never grants permission for an operation."
+            )
     try:
         if len(routes) == 1 and source == "typed":
             questions.pop("intent")

@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 
 from ...domain.context import Frame
@@ -11,7 +11,10 @@ from ..ports import Desktop
 
 
 async def read_current(
-    desktop: Desktop, request: Coroutine[None, None, dict[str, str]]
+    desktop: Desktop,
+    request: Coroutine[None, None, dict[str, str]],
+    *,
+    still_current: Callable[[], bool] | None = None,
 ) -> dict[str, str] | None:
     """Race only read-only inference against revocation. Preserve completed vetoes."""
     changed = getattr(desktop, "invalidated", None)
@@ -20,11 +23,19 @@ async def read_current(
     decision = asyncio.create_task(request)
     invalidation = asyncio.create_task(changed.wait())
     try:
-        await asyncio.wait((decision, invalidation), return_when=asyncio.FIRST_COMPLETED)
-        if decision.done():
-            return decision.result()
-        desktop.metric("review_superseded", 1)
-        return None
+        while True:
+            await asyncio.wait((decision, invalidation), return_when=asyncio.FIRST_COMPLETED)
+            if decision.done():
+                return decision.result()
+            if still_current is None or not still_current():
+                desktop.metric("review_superseded", 1)
+                return None
+            # A control-only rescan need not retire a pixel-only prediction.
+            signal = desktop.invalidated
+            if signal is changed:
+                return await decision
+            changed = signal
+            invalidation = asyncio.create_task(changed.wait())
     finally:
         for task in (decision, invalidation):
             if not task.done():

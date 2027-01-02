@@ -430,11 +430,62 @@ class SelectionRef:
         )
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class AreaFingerprint:
+    size: tuple[int, int]
+    box: tuple[int, int, int, int]
+    digest: bytes
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ObservedChange:
+    """A single local before/after comparison. Never an input capability."""
+
+    before: tuple
+    after: tuple
+    operation: str
+    expires: float
+    area: AreaFingerprint | None = None
+
+    @staticmethod
+    def _key(frame: Frame):
+        return Conversation.view_key(frame), frame.document, frame.document_focus
+
+    @classmethod
+    def between(cls, before: Frame, after: Frame, operation: str):
+        if (
+            operation not in {"drag", "keys", "key", "click", "press", "scroll"}
+            or not before.foreground
+            or before.desktop
+            or not before.image
+            or not after.continues(before)
+            or before.same_view(after)
+            or before.surface_seq != after.surface_seq
+            or before.document != after.document
+        ):
+            return None
+        return cls(cls._key(before), cls._key(after), operation, time.monotonic() + 120)
+
+    def comparable(self, origin: Frame, current: Frame) -> bool:
+        return (
+            time.monotonic() < self.expires
+            and current.continues(origin)
+            and origin.surface_seq == current.surface_seq
+            and self.after == self._key(origin)
+            and self.before[1:] == (current.document, current.document_focus)
+        )
+
+    def reversed_by(self, origin: Frame, current: Frame) -> bool:
+        return self.comparable(origin, current) and self.before == self._key(current)
+
+
 @dataclass(slots=True, repr=False)
 class Conversation:
     # Task facts, never credentials, pixels, control IDs or authority. Replacements
     # clear this context. Explicit cross-window requests read their source afresh.
-    file_reference: tuple[float, dict] | None = None
+    file_reference: tuple[float, dict] | None = field(default=None, repr=False)
+    discarded_item: tuple[float, dict] | None = field(default=None, repr=False)
+    last_change: ObservedChange | None = field(default=None, repr=False)
     task_goal: str = ""
     amendments: deque[str] = field(default_factory=lambda: deque(maxlen=4))
     task_started: float = 0
@@ -636,6 +687,7 @@ class Conversation:
         return evidence
 
     def forget_task(self) -> None:
+        self.last_change = None
         self.task_goal = ""
         self.prior_visual_reference = ""
         self.continuing = False
@@ -688,6 +740,7 @@ class Conversation:
         self.question_scope = ()
 
     def interrupt(self, turn: int, *, awaiting_evidence: bool) -> None:
+        self.last_change = None
         self.tasks.end(turn, "interrupted", uncertain=awaiting_evidence)
         if not self.spans or self.spans[-1]["turn"] != turn:
             return
@@ -716,6 +769,7 @@ class Conversation:
 
     def suspend(self) -> None:
         self.tasks.suspend()
+        self.file_reference = self.discarded_item = None
         self.preferences = ()
         self.selection = None
         self.forget_task()

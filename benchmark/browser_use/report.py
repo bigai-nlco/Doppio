@@ -55,6 +55,18 @@ def summarize(rows):
             hits += state.get("trustedClicks", 0)
             wrong += state.get("wrongClicks", 0)
     streams = [s["stream"] for s in steps if "stream" in s]
+    signals = Counter()
+    deltas = {}
+    observed = []
+    for step in steps:
+        execution = step.get("execution", {})
+        signals.update(execution.get("counts", {}))
+        for call in step.get("calls", ()):
+            if "first_delta_ms" in call:
+                deltas.setdefault(call["stage"], []).append(call["first_delta_ms"])
+        for item in execution.get("steps", ()):
+            if item.get("operation") == "move" and "observed_ms" in item and "receipt_ms" in item:
+                observed.append(round(item["observed_ms"] - item["receipt_ms"], 2))
     result = dict(
         attempted=len(rows),
         passed=sum(r["passed"] for r in rows),
@@ -77,6 +89,23 @@ def summarize(rows):
             for s in steps
             for item in s.get("execution", {}).get("steps", [])
             if item.get("sent") and "ms" in item
+        ),
+        first_delta_by_stage={k: latency(v) for k, v in deltas.items()},
+        instrumented_turns=sum("counts" in step.get("execution", {}) for step in steps),
+        omitted_calls=sum(s.get("omitted_calls", 0) for s in steps),
+        omitted_events=sum(s.get("execution", {}).get("omitted", 0) for s in steps),
+        eligible_prefixes=signals["stream_eligible"],
+        review_overlap=signals["stream_review_overlap"],
+        dispatch_overlap=signals["stream_dispatch_overlap"],
+        continued_steps=signals["stream_continuation"],
+        stream_receipts=signals["stream_receipt"],
+        motion=dict(
+            decisions=signals["play_decision"],
+            fast_choices=signals["game_policy_fast"],
+            direct_reasoning=signals["game_policy_direct"],
+            retired=signals["game_prediction_retired"],
+            expired=signals["game_prediction_expired"],
+            receipt_to_observation=latency(observed),
         ),
         planning_streams=sum(s["plans_with_delta"] for s in streams),
         dispatches_during_plan=sum(s["dispatches_during_plan"] for s in streams),

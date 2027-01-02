@@ -96,7 +96,14 @@ async def play(client, stats, *, limit=5, instruction=STEPS[-1]):
         stats.setdefault("first_move_ms", round(1000 * (time.monotonic() - start)))
         posted = time.monotonic_ns()
         counters = await fixture.command("move", direction=event["action"]["direction"])
-        if counters["changed"] > stats.get("changed", 0):
+        interval = {
+            "index": counters["keys"],
+            "sent_ms": round(posted / 1e6 - start * 1000, 2),
+            "host_ms": round((time.monotonic_ns() - posted) / 1e6, 2),
+            "changed": counters["changed"] > stats.get("changed", 0),
+        }
+        stats.setdefault("input_samples", []).append(interval)
+        if interval["changed"]:
             if previous:
                 gaps.append(round((posted - previous) / 1e6, 2))
                 stats["effective_gaps_ms"] = gaps
@@ -114,7 +121,9 @@ async def play(client, stats, *, limit=5, instruction=STEPS[-1]):
             if session.desktop.running.is_set():
                 raise AssertionError("Pause ignored")
         client.send("receipt", id=event["id"], result="ok", posted_at_ns=posted)
+        interval["receipt_ms"] = round((time.monotonic() - start) * 1000, 2)
         await fixture.observe(client.send)
+        interval["observed_ms"] = round((time.monotonic() - start) * 1000, 2)
         if pause:
             # Keep publishing evidence while paused, so lack of frames cannot mask a key.
             for _ in range(5):

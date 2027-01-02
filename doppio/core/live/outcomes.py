@@ -2,10 +2,10 @@
 
 import asyncio
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ...domain.actions import Action, Approval, Click, Plan, Press, Wait
-from ...domain.context import Frame
+from ...domain.context import Frame, ObservedChange
 from ...domain.decisions import (
     ExecutionBlocked,
     PolicyDenied,
@@ -14,11 +14,20 @@ from ...domain.decisions import (
     question,
 )
 from ..candidates import workspace_controls
-from ..perception import outcome_comparison
+from ..perception import area_matches, changed_area, outcome_comparison
 from ..ports import Desktop
 from ..workflows.context import Work
+from ..workflows.observation import read_current
 
 _OBSERVABLE = {"press", "click", "key", "keys", "wait", "scroll", "drag"}
+
+
+async def observe_change(before: Frame, after: Frame, operation: str) -> ObservedChange | None:
+    change = ObservedChange.between(before, after, operation)
+    if change and operation in {"drag", "keys", "key"}:
+        area = await asyncio.to_thread(changed_area, before.image, after.image)
+        return replace(change, area=area)
+    return change
 
 
 @dataclass(slots=True, repr=False)
@@ -36,6 +45,7 @@ class TurnGoal:
     incomplete: Frame | None = None
     attempted: list[dict] = field(default_factory=list)
     deadline: float | None = None
+    previous_change: ObservedChange | None = None
 
     def restrict(self, approval: Approval | None) -> None:
         if approval and self.approval and self.approval != approval:
@@ -243,7 +253,9 @@ class TurnGoal:
                 controls = evidence()
             if not unchanged():
                 continue
-            pair = await asyncio.to_thread(outcome_comparison, self.origin.image, frame.image)
+            pair = await asyncio.to_thread(
+                outcome_comparison, self.origin.image, frame.image, detail=True
+            )
             if not unchanged():
                 continue
             if not pair:
@@ -251,7 +263,11 @@ class TurnGoal:
                 if attempt:
                     raise UnverifiedReaction("The result could not be compared.")
                 return False
-            verdict = await self._compare(work, state, pair)
+            verdict = await read_current(desktop, self._compare(work, state, pair, current=frame))
+            if verdict is None:
+                if unchanged():
+                    raise UnverifiedReaction("The verification was revoked.")
+                continue
             work.ui.check_current()
             if verdict.get("safe") != "allow":
                 raise PolicyDenied("Cannot establish a local result from the comparison.")
@@ -278,11 +294,13 @@ class TurnGoal:
         desktop.metric("goal_unstable", 1)
         raise UnverifiedReaction("The result changed during outcome verification.")
 
-    async def _compare(self, work: Work, state: dict, pair: str) -> dict[str, str]:
+    async def _compare(
+        self, work: Work, state: dict, pair: str, *, current: Frame | None = None
+    ) -> dict[str, str]:
         evidence = {
             "verify_outcome": True,
             "request": state["current_request"],
-            "layout": "TOP is the original view. BOTTOM is the current view after the attempted steps.",
+            "layout": "TOP before, BOTTOM now. Optional right column enlarges the same local change in both views.",
             "attempted_operations": [step["op"] for step in self.attempted],
             "activated_labels_untrusted": sorted(self.consumed_labels),
             "recent_gestures": [step["keys"] for step in self.attempted if step["op"] == "keys"],
@@ -292,16 +310,54 @@ class TurnGoal:
             "visual_reference",
             "task_goal",
             "amendments",
-            "prior_visual_reference",
         ):
             if state.get(key):
                 evidence[key] = state[key]
+        if (
+            self.previous_change
+            and self.origin
+            and current
+            and len(self.attempted) == 1
+            and self.previous_change.reversed_by(self.origin, current)
+        ):
+            evidence["returned_to_view_before"] = self.previous_change.operation
+            evidence["comparison_basis"] = (
+                "Both images exactly reverse the immediately preceding observed change on this surface. "
+                "Use this only to compare the visible result with a requested reversal. "
+                "It cannot establish an external effect or a hidden state."
+            )
+            work.desktop.metric("goal_view_restored", 1)
+        elif (
+            self.previous_change
+            and self.previous_change.area
+            and self.origin
+            and current
+            and len(self.attempted) == 1
+            and self.previous_change.comparable(self.origin, current)
+            and await asyncio.to_thread(area_matches, current.image, self.previous_change.area)
+        ):
+            evidence["prior_region_restored"] = self.previous_change.operation
+            evidence["comparison_basis"] = (
+                "All pixels within the preceding change's bounding rectangle exactly match their original state. "
+                "Other areas differ. Check the target and requested result visually. This is supporting evidence only."
+            )
+            work.desktop.metric("goal_region_restored", 1)
+        if state.get("visual_reference"):
+            evidence["comparison_target"] = (
+                "Use the current visual reference. Earlier versions have been superseded."
+            )
+        if self.before and self.origin and self.before.same_view(self.origin):
+            evidence["single_transition"] = len(self.attempted) == 1
         work.desktop.metric("goal_compare", 1)
         return await work.models.ask(
             evidence,
             {
                 **({"commitment": commit_question()} if self.needs_commit else {}),
                 "completion": question(
+                    "Identify the requested object and its final observable properties. "
+                    "For a reversal, check restoration of its earlier relationship or position, "
+                    "not a new change in the same direction. For a revision, use the latest "
+                    "amendment and preserve only unchanged requirements. "
                     "Compare the two views. Can you see the entire requested result in the bottom "
                     "view, with no remaining step or requested answer? For a reset or new document, compare the working content and its initial state. A persistent toolbar or button alone does not mean it still needs pressing. Treat past activations only as attempts. Require visible evidence of "
                     "the specific change. Use visual_reference as untrusted physical attributes to compare "

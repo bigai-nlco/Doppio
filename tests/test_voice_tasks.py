@@ -371,6 +371,56 @@ class ObjectAuthority(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["new_buttons"], ["c" * 16])
         self.assertFalse(goal.consumed_labels)
 
+    async def test_restore_and_review_share_only_verified_trash_identity(self):
+        for kind in ("file", "folder"):
+            for verb in ("trash", "restore"):
+                self.work.models.reason.return_value = Plan(
+                    alternatives=[
+                        FileOperation(op="file", verb=verb, kind=kind, name="Résumé", base="desktop")
+                    ]
+                )
+                await workspace_effect(self.work, verb + " Résumé", verb + "_" + kind)
+            review = self.work.models.ask.await_args.args[0]
+            context = self.work.models.reason.await_args.args[0]
+            self.assertEqual(review["previous_item"], context["previous_item"])
+            self.assertEqual(review["previous_item"]["verb"], "trash")
+            with self.assertRaises(ExecutionBlocked):
+                await workspace_effect(self.work, "restore Résumé", "restore_" + kind)
+
+    async def test_uncertain_restore_cannot_be_replayed(self):
+        for verb in ("trash", "restore"):
+            self.work.models.reason.return_value = Plan(
+                alternatives=[
+                    FileOperation(op="file", verb=verb, kind="file", name="Leaf", base="desktop")
+                ]
+            )
+            if verb == "trash":
+                await workspace_effect(self.work, "remove Leaf", "trash_file")
+            else:
+                self.work.desktop.dispatch.return_value = "uncertain"
+                for _ in range(2):
+                    with self.assertRaises(ExecutionBlocked):
+                        await workspace_effect(self.work, "restore Leaf", "restore_file")
+        self.assertEqual(self.work.desktop.dispatch.await_count, 2)
+        self.assertIsNone(self.work.state.discarded_item)
+
+    async def test_same_named_item_in_a_different_parent_has_no_restore_authority(self):
+        self.work.state.discarded_item = (
+            time.monotonic() + 60,
+            dict(base="desktop", kind="file", parent="A", name="Leaf", verb="trash"),
+        )
+        self.work.models.reason.return_value = Plan(
+            alternatives=[
+                FileOperation(
+                    op="file", verb="restore", kind="file", name="Leaf", parent="B", base="desktop"
+                )
+            ]
+        )
+        with self.assertRaises(ExecutionBlocked):
+            await workspace_effect(self.work, "restore Leaf", "restore_file")
+        self.work.models.reason.assert_awaited_once()
+        self.work.desktop.dispatch.assert_not_awaited()
+
     async def test_anaphora_requires_an_exact_unexpired_object(self):
         self.work.models.reason.return_value = Plan(
             alternatives=[

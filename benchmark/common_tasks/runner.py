@@ -327,6 +327,8 @@ class Controller:
                     for e in trace["execution"]["events"]
                     if e["event"]
                     in {
+                        "stream_review_start",
+                        "stream_review_end",
                         "stream_record",
                         "stream_receipt",
                         "stream_continuation",
@@ -338,8 +340,13 @@ class Controller:
             stats["stream"] = stream_observation(stats["timeline"])
             if trace:
                 stats["models"] = {key: trace[key] for key in ("counts", "total_ms", "status")}
+                stats["omitted_calls"] = trace["omitted"]
                 stats["calls"] = [
-                    {k: call[k] for k in ("role", "stage", "status", "ms") if k in call}
+                    {
+                        k: call[k]
+                        for k in ("id", "role", "stage", "status", "ms", "start_ms", "first_delta_ms")
+                        if k in call
+                    }
                     for call in trace["calls"]
                 ]
                 stats["signals"] = [
@@ -400,8 +407,23 @@ async def trial(host, task, policy=None):
         desktop.mkdir()
         travel = "travel" in task.tags
         fixture = (TravelFixture if travel else Fixture)(host, desktop)
-        await fixture.reset(task)
-        before = await fixture.snapshot()
+        phases = {}
+        for phase, load in (("reset", lambda: fixture.reset(task)), ("snapshot", fixture.snapshot)):
+            started = time.monotonic()
+            try:
+                before = await load()
+            except (TimeoutError, RuntimeError) as exc:
+                phases[phase] = round((time.monotonic() - started) * 1000, 2)
+                return dict(
+                    task=task.name,
+                    passed=False,
+                    steps=[],
+                    skipped=len(task.steps),
+                    blocked=type(exc).__name__,
+                    blocked_phase=phase,
+                    setup_ms=phases,
+                )
+            phases[phase] = round((time.monotonic() - started) * 1000, 2)
         controller = Controller(fixture, policy, root / "metrics.jsonl") if policy else None
         rows = []
         try:
@@ -468,6 +490,7 @@ async def trial(host, task, policy=None):
         return dict(
             task=task.name,
             tags=task.tags,
+            setup_ms=phases,
             steps=rows,
             skipped=len(task.steps) - len(rows),
             passed=all(not r["failures"] for r in rows),

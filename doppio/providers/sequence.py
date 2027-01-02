@@ -3,12 +3,13 @@
 import json
 import re
 from collections.abc import Callable
+from dataclasses import replace
 
 from pydantic import ValidationError
 
 from ..domain.actions import Plan, Press
 from ..domain.decisions import InvalidPlan
-from ..domain.sequence import CONTINUATION, MAX_STEPS, Proposal
+from ..domain.sequence import CONTINUATION, MAX_STEPS, Proposal, can_defer_controls, form_continuations
 
 _HEADER = re.compile(r'\s*\{\s*"reply"\s*:\s*(true|false)\s*,\s*"steps"\s*:\s*\[')
 
@@ -46,8 +47,8 @@ def validation_issue(error: ValidationError) -> str:
 class PlanDecoder:
     """A delimiter seals a proposal. A terminal item always needs response.completed.
 
-    Only allow reversible navigation prefixes to start review early. Deferring all
-    other prefixes also prevents a side effect on a truncated editing response.
+    Reversible prefixes may run during generation. A structured form prefix
+    can start read-only review, but its writer must join the complete response.
     """
 
     def __init__(self, state: dict, emit: Callable[[Proposal], None], call: int):
@@ -102,7 +103,9 @@ class PlanDecoder:
             self.closed = token == "]"
             self._append(value, not self.closed)
             if self.early and not self.closed:
-                self._publish()
+                self._publish(early=True)
+            elif len(self.rows) == 1 and not self.closed and self.state.get("application_lookup"):
+                self._publish(early=True, requires_completion=True)
 
     def _append(self, value, follows):
         try:
@@ -111,13 +114,19 @@ class PlanDecoder:
                 action = step.alternatives[0]
                 if follows:
                     self.issue = "prefix"
-                    if self.state.get("application_lookup"):
+                    lookup = self.state.get("application_lookup")
+                    if lookup and (
+                        not can_defer_controls(self.state)
+                        or not step.more
+                        or action.op not in {"press", "scroll", "click", "fill"}
+                    ):
                         raise _invalid()
                     if (
                         len(step.alternatives) != 1
                         or step.say
                         or action.op
-                        not in {"search", "press", "scroll", "click", "create_folder", "keys"}
+                        not in {"search", "press", "scroll", "click", "create_folder", "keys", "fill"}
+                        or (action.op == "fill" and not lookup)
                         or action.op == "keys"
                         and not (
                             self.state.get("native_item_scope")
@@ -136,6 +145,10 @@ class PlanDecoder:
             else:
                 self.issue = "tail"
                 step = CONTINUATION.validate_python(value)
+                if (
+                    self.state.get("application_lookup") or step.op in {"control", "field"}
+                ) and step.op not in form_continuations(self.state):
+                    raise _invalid()
                 if (step.op == "gesture") != (self.rows[0].step.alternatives[0].op == "keys"):
                     raise _invalid()
                 folder = self.rows[0].step.alternatives[0].op == "create_folder"
@@ -149,11 +162,13 @@ class PlanDecoder:
             self.issue = validation_issue(error)
             raise _invalid() from None
 
-    def _publish(self):
+    def _publish(self, *, early=False, requires_completion=False):
         while self.published < len(self.rows):
             row = self.rows[self.published]
             self.published += 1
-            self.publish(row)
+            self.publish(
+                replace(row, early=True, requires_completion=requires_completion) if early else row
+            )
 
     def finish(self) -> Plan:
         if self.reply is None:

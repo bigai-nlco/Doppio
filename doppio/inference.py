@@ -12,6 +12,7 @@ from functools import wraps
 from .domain.decisions import Rejected, Uncertain
 
 _current = ContextVar("model_calls", default=None)
+_span = ContextVar("model_span", default=None)
 ROLES = ("asr", "decision", "reasoning", "tts")
 STAGES = frozenset(
     {
@@ -68,6 +69,8 @@ class TurnCalls:
     execution: list = field(default_factory=list)
     execution_counts: Counter = field(default_factory=Counter)
     steps: list[dict] = field(default_factory=list)
+    decision_start: int | None = None
+    last_decision: int | None = None
     ended: str = ""
     flushed: bool = False
     # Optional in-process consumer. Results are never part of the metrics record.
@@ -94,9 +97,18 @@ class TurnCalls:
     def observe_step(self, name: str, value: float):
         # Events are recorded by one writer. Keep the last steps even after the
         # detailed event budget is exhausted. Store no model or host strings.
+        now = round((time.monotonic() - self.started) * 1000, 2)
+        if name == "play_decision":
+            self.decision_start = self.counts.total()
+            return
         if name == "dispatch_attempt":
             self.steps.append({"index": self.execution_counts[name], "delivery": "pending"})
             del self.steps[:-64]
+            self.steps[-1]["attempt_ms"] = now
+            if self.decision_start is not None:
+                if self.last_decision and self.last_decision > self.decision_start:
+                    self.steps[-1]["decision_call"] = self.last_decision
+                self.decision_start = None
         if not self.steps:
             return
         step = self.steps[-1]
@@ -104,6 +116,28 @@ class TurnCalls:
             step["operation"] = name.removeprefix("proposal_")
         elif name == "dispatch_sent":
             step["sent"] = True
+            step["sent_ms"] = now
+        elif name in {
+            "play_changed",
+            "play_unchanged",
+            "verification_observed",
+            "observed_change",
+            "browser_scan_verified",
+            "focus_verified",
+        }:
+            step.setdefault("observed_ms", now)
+            if name in {"observed_change", "focus_verified"}:
+                step.setdefault("evidence", name)
+            if name in {"play_changed", "play_unchanged"}:
+                step["changed"] = name == "play_changed"
+        elif name in {
+            "dispatch_frame_seq",
+            "dispatch_image_seq",
+            "dispatch_age_ms",
+            "capture_after_input_ms",
+            "settle_ms",
+        }:
+            step[name] = round(value, 2)
         elif name.startswith("browser_effect_"):
             step["browser_effect"] = name.removeprefix("browser_effect_")
         elif name == "dispatch_ms":
@@ -111,6 +145,7 @@ class TurnCalls:
         elif name == "stream_receipt":
             step["plan_call"] = int(value)
         elif name in {"receipt_ok", "receipt_refused"}:
+            step["receipt_ms"] = now
             step["receipt"] = name.removeprefix("receipt_")
             step["delivery"] = "accepted" if name == "receipt_ok" else "unspecified"
         elif name in {"link_document", "link_hit", "link_identity", "link_unavailable"}:
@@ -123,7 +158,7 @@ class TurnCalls:
             step["reason"] = name.removeprefix("receipt_")
         elif name in VERIFIED or name == "effect_unknown":
             step["evidence"] = name
-        elif name in {"focus_verified", "observed_change", "receipt_focus_verified"}:
+        elif name == "receipt_focus_verified":
             step.setdefault("evidence", name)
 
     def outcome(self) -> str:
@@ -214,6 +249,7 @@ class TurnCalls:
                     "refused": self.execution_counts["receipt_refused"],
                     "questions": self.execution_counts["question"],
                     "events": self.execution,
+                    "counts": dict(self.execution_counts),
                     "omitted": self.execution_counts.total() - len(self.execution),
                 },
             }
@@ -234,16 +270,25 @@ def record_execution(name: str, value: float) -> None:
     trace = _current.get()
     if trace is None or trace.flushed or trace.committed is None:
         return
+    if name == "first_delta_ms":
+        span = _span.get()
+        if span is not None:
+            span.setdefault("first_delta_ms", round(value, 2))
+        return
     trace.execution_counts[name] += 1
     trace.observe_step(name, value)
-    if len(trace.execution) < 192:
-        trace.execution.append(
-            {
-                "event": name,
-                "value": round(value, 2),
-                "offset_ms": round((time.monotonic() - trace.committed) * 1000, 2),
-            }
-        )
+    # Keep the initial routing and a rolling tail including cancellation/release.
+    if len(trace.execution) == 192:
+        del trace.execution[64]
+    event = {
+        "event": name,
+        "value": round(value, 2),
+        "offset_ms": round((time.monotonic() - trace.committed) * 1000, 2),
+    }
+    span = _span.get()
+    if span is not None:
+        event["call"] = span["id"]
+    trace.execution.append(event)
 
 
 def bind_recognition(trace: TurnCalls | None):
@@ -265,6 +310,8 @@ def model_call(role: str, stage: str):
     trace.counts[role] += 1
     index = trace.counts.total()
     trace.pending += 1
+    timing = {"id": index}
+    token = _span.set(timing)
     status = "error"
     detail = None
     if trace.on_call:
@@ -301,6 +348,9 @@ def model_call(role: str, stage: str):
             detail["error"] = type(exc).__name__
         raise
     finally:
+        _span.reset(token)
+        if stage in {"resolve", "select"} and status in {"ok", "abstained"}:
+            trace.last_decision = index
         elapsed = (time.monotonic() - start) * 1000
         trace.elapsed[role] += elapsed
         call = {
@@ -312,8 +362,12 @@ def model_call(role: str, stage: str):
             "ms": round(elapsed, 2),
             "precommit": trace.committed is None or start < trace.committed,
         }
-        if index <= 128:
-            trace.calls.append(call)
+        call.update(timing)
+        trace.calls.append(call)
+        if len(trace.calls) > 128:
+            # Retain first 32 and latest 96, regardless of completion order.
+            trace.calls.sort(key=lambda entry: entry["id"])
+            del trace.calls[32]
         if detail is not None:
             trace.notify(call | detail)
         trace.pending -= 1

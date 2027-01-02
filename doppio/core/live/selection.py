@@ -926,7 +926,9 @@ async def select(
     if grounded and state.get("point_detail"):
         snapshot["image_layout"] = (
             "Full view above, magnified detail below. Pink corners mark the exact click in the detail. "
-            "Coordinates refer to the original full view."
+            "Coordinates refer to the original full view. Check the exact centre of the marker "
+            "against the intended control and its containing section. Reject a neighbouring "
+            "label, unrelated region or a field that already has the requested state."
         )
     effects = {
         f"a{i}": effect

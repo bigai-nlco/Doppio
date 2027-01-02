@@ -203,25 +203,10 @@ class Responses(ResponsesClient):
         with model_call("reasoning", "plan") as detail:
             trace = current_trace()
             decoder = PlanDecoder(state, emit, trace.counts.total() if trace else 0)
-            later = []
-            if "keys" in state["available_ops"] and state.get("native_item_scope"):
-                later.append("gesture")
-            if "create_folder" in state["available_ops"]:
-                later.append("open_created")
-            if set(state["available_ops"]) & {"search", "press", "scroll", "click"}:
-                later.extend(["link", "scroll_view", "read"])
-            request = (
-                "Return the JSON route for the remaining request. Use one step for a single "
-                "gesture. For a compound task include ALL requested navigation now across screens "
-                "in order. An unseen destination does not prevent a deferred link by name, "
-                "relative scroll or requested read. Stop before a step whose intent depends on new "
-                "information. Only steps[0] is a Plan. "
-                "A final read is valid only if the proposed steps suffice to reveal the requested "
-                "information. Omit read for unobserved forms, unfinished tasks or reply=false."
-            )
+            system, later, request = prompts.stream_route(state)
             try:
                 await self._json(
-                    prompts.stream_instructions(state),
+                    system,
                     json.dumps(state | {"deferred_ops": later}, ensure_ascii=False) + "\n" + request,
                     image,
                     "jpg",

@@ -87,12 +87,22 @@ export function inspect(phase, id, request) {
   if(phase==='prepare'){
     prior?.cleanup?.();
     globalThis[key]={id,el,x,y,scroll,top:scroll.scrollTop,name:name(el),href:el.href,
+      role:el.getAttribute('role'),type:el.type,owner:el.form,container:el.parentElement,
+      empty:field(el) && el.value==='',
       expanded:el.getAttribute('aria-expanded'),selected:el.getAttribute('aria-selected'),
       focus:document.activeElement,checked:el.checked,pressed:el.getAttribute('aria-pressed')};
     return {x,y,href:el.href||null};
   }
   if(prior?.id!==id || prior.el!==el || prior.scroll!==scroll || prior.href!==el.href ||
       prior.name!==name(el) || Math.abs(prior.x-x)>1 || Math.abs(prior.y-y)>1)
+    return failure('stale');
+  // A stable point can acquire a different effect while the host is reviewing.
+  // Keep only local node references and boolean state, never field contents.
+  if(['press','click','fill','type'].includes(request.op) &&
+     (prior.role!==el.getAttribute('role') || prior.type!==el.type || prior.owner!==el.form ||
+      prior.container!==el.parentElement || prior.empty!==(field(el) && el.value==='') ||
+      prior.checked!==el.checked || prior.pressed!==el.getAttribute('aria-pressed') ||
+      prior.selected!==el.getAttribute('aria-selected') || prior.expanded!==el.getAttribute('aria-expanded')))
     return failure('stale');
   if(['press','click','fill'].includes(request.op)){
     const events=['pointerdown','mousedown','mouseup','click'];

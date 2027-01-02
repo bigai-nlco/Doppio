@@ -55,6 +55,9 @@ async function main(){
       await test('late-overlay','target','refused',{before:mask});
       await test('replaced','target','refused',{before:()=>set('target',null,el=>el.replaceWith(el.cloneNode(true)))});
       await test('label-changed','target','refused',{before:()=>set('target',null,el=>el.textContent='Changed')});
+      await test('role-changed','target','refused',{before:()=>set('target',null,el=>el.setAttribute('role','menuitem'))});
+      await test('selection-changed','option','refused',{before:()=>set('option',null,el=>el.setAttribute('aria-pressed','true'))});
+      await test('edited-field','field','refused',{before:()=>set('field',null,el=>el.value='updated')});
       await test('disabled','disabled','refused');
       await test('protected','secret','refused');
       await test('wrong-document','target','refused',{data:{url:origin+'/other'}});

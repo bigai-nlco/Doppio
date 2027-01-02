@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from functools import partial
 
 from ...domain.actions import Play, Track
 from ...domain.context import Frame
@@ -16,6 +17,7 @@ from ...domain.decisions import (
 from ..perception import islands
 from ..targeting import pick_target
 from .context import Work
+from .observation import read_current
 
 
 def anchors(items: list[dict]) -> frozenset[str]:
@@ -186,6 +188,7 @@ def live_board(work: Work, start: Frame) -> Frame:
     current = work.desktop.frame
     if (
         not start.same_surface(current)
+        or (start.document and current.document and start.document != current.document)
         or current.surface_seq > start.seq
         or not current.foreground
         or not current.image
@@ -263,6 +266,43 @@ async def autonomous(work: Work, action: Play, frame: Frame, request: str, routi
             work.ui.emit("release")
 
 
+async def observed_choice(desktop, frame, decide, *, quiet: float, budget: float):
+    """Race read-only inference against invalidation. Never speculate a dispatch."""
+    revision = desktop.image_revision
+    started = time.monotonic()
+
+    async def predict():
+        answer = await decide()
+        remaining = quiet - (time.monotonic() - started)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+        return answer
+
+    def valid():
+        live = desktop.frame
+        return (
+            desktop.image_revision == revision
+            and frame.same_view(live)
+            and live.surface_seq <= frame.seq
+            and (not frame.document or frame.document == live.document)
+        )
+
+    if not valid() or budget <= 0:
+        return None
+    limit = asyncio.timeout(budget)
+    try:
+        async with limit:
+            answer = await read_current(desktop, predict(), still_current=valid)
+            if answer is not None and valid():
+                return answer
+            desktop.metric("game_prediction_retired", 1)
+    except TimeoutError:
+        if not limit.expired():
+            raise
+        desktop.metric("game_prediction_expired", 1)
+    return None
+
+
 async def play_loop(work: Work, surface: Frame, request: str, pace: float) -> None:
     desktop = work.desktop
     failed = set()
@@ -292,13 +332,22 @@ async def play_loop(work: Work, surface: Frame, request: str, pace: float) -> No
             options | {"complete": "Goal or round ended", "blocked": "Unsafe or uncertain"},
         )
         desktop.metric("play_decision", 1)
-        pick = (
-            await choose(
+        # A fresh post-input frame starts inference. The unchanged-view dwell and
+        # the operator's pace elapse concurrently. A later paint cancels this read.
+        revision = desktop.image_revision
+        decision = await observed_choice(
+            desktop,
+            current,
+            partial(
+                choose,
                 {"goal": request, "previous_move": previous, "ineffective": sorted(failed)},
                 {"move": q},
                 current.image,
-            )
-        ).get("move")
+            ),
+            quiet=(0.065 if pace <= 0.2 else 0.12) if prior else 0,
+            budget=min(4.0, current.received + 12 - time.monotonic()),
+        )
+        pick = decision.get("move") if decision is not None else None
         # Pace constrains delivery, not perception. Observe and decide while
         # the interval is running, then recheck the entire lease after waiting.
         remaining = next_input - time.monotonic()
@@ -308,7 +357,13 @@ async def play_loop(work: Work, surface: Frame, request: str, pace: float) -> No
         if generation != work.state.pause_generation or not desktop.running.is_set():
             desktop.metric("play_refresh", 1)
             continue
-        if not current.same_view(live) or time.monotonic() - current.received >= 12:
+        if (
+            decision is None
+            or desktop.image_revision != revision
+            or (current.document and current.document != live.document)
+            or not current.same_view(live)
+            or time.monotonic() - current.received >= 12
+        ):
             refreshes += 1
             desktop.metric("play_refresh", 1)
             if refreshes >= 3:
@@ -341,9 +396,7 @@ async def play_loop(work: Work, surface: Frame, request: str, pace: float) -> No
         if not desktop.timed_input:
             raise Rejected("Missing input time. Further moves cancelled.")
         try:
-            observed = await desktop.settle(
-                live, quiet=0.065 if pace <= 0.2 else 0.12, response_budget=0.95
-            )
+            observed = await desktop.settle(live, response_budget=0.95)
         except UnverifiedReaction:
             observed = live_board(work, surface)
             if not (observed.continues(acknowledged) and live.same_view(observed)):

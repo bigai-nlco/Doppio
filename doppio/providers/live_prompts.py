@@ -1,3 +1,4 @@
+from ..domain.sequence import can_defer_controls, form_continuations
 from .prompts import WAIT_CONDITION
 
 CHAT = """You are Doppio. Reply conversationally in the user's language. Keep it brief and
@@ -644,6 +645,8 @@ Do not repeat the operation or add new tasks."""
                 "lowercase hexadecimal string from controls. Never substitute a label, index or "
                 "old id. For a point use click with numeric x and y in 0..1. Never combine id "
                 "and coordinates. Do not include a label or reason. "
+            )
+            parts.append(
                 "Return a single JSON object with alternatives, more, memory and say. "
                 "Use exactly one action inside alternatives. For the final answer use "
                 '{"alternatives":[{"op":"done"}],"more":false,"say":"<answer>"}.'
@@ -726,8 +729,91 @@ view answer with a single done Plan and say. Do not include markdown or addition
 def stream_instructions(state):
     # Expose just one wire format to the model. The action vocabulary and
     # independent safety checks are shared with terminal planning.
+    if can_defer_controls(state):
+        # Keep a single envelope and a small vocabulary for an in-service task.
+        # The full navigation grammar otherwise suggests a second public search.
+        return (
+            POLICY
+            + PLAN_RULES
+            + """
+Work inside the service from the latest visible state. Preserve matching defaults.
+Compare current values with each requested constraint before acting. Prefer named
+controls. Fill currently empty fields together using their exact current IDs.
+For a populated picker click the middle of the editable area and inspect the choices.
+Check the active field, units, direction and date before changing a selection.
+Submit the non-binding query only once. No purchases, booking or account changes.
+A form or suggestion list is not a result. Give a concise answer with useful values
+only from visible matching results. Stop if evidence is insufficient.
+Return one JSON object with exactly "reply":true and "steps" (1 to 6 records).
+First record only: a Plan containing alternatives with ONE current action, more=true
+for further work and no narration. Use only available_ops. Examples of current actions:
+{"op":"press","id":"<16-character lowercase hex ID from controls>"}
+{"op":"fill","fields":[{"id":"<empty field ID>","text":"<requested value>"}]}
+{"op":"click","x":0.5,"y":0.5,"button":"left"}
+Emit a complete first record immediately. Then append predictable requested steps in
+order using ONLY these deferred descriptions on freshly observed controls:
+{"op":"control","label":"exact button title"}
+{"op":"field","label":"exact empty field name","text":"verbatim value in request"}
+Subsequent records are never Plans. They cannot carry coordinates or IDs. Include
+known next targets, never a predicted option or a repeated effect. End the array at
+a dependency on unseen information. The host will reobserve and continue.
+For visible matching results use {"reply":true,"steps":[{"alternatives":[{"op":"done"}],"say":"<answer>","more":false}]}.
+"""
+        )
     ordinary = instructions("mac", state)
     rules = SEQUENCE
     if "keys" in state.get("available_ops", ()) and state.get("native_item_scope"):
-        rules += '\nFor a sequence of predictable native canvas edits, give the first keys operation inside a Plan with more true. Each subsequent step is {"op":"gesture","keys":["<single key>","<digit>","enter"]}. One complete edit per step, no stale coordinates and no instructions or strings for execution. Use only requested changes with known parameters. For uncertain next states stop after the first Plan.'
+        rules = """Return one JSON object with exactly "reply" then "steps" (1 to 6 records).
+Use reply=false unless a verbal answer is requested. The first record is a Plan
+with alternatives containing one current action. A single edit is one Plan.
+For multiple known modal edits emit the first complete Plan immediately, then
+append each remaining requested edit as a gesture record, for example
+{"reply":false,"steps":[{"alternatives":[{"op":"keys","keys":["<operation>","<digit>","enter"]}],"more":true},{"op":"gesture","keys":["<operation>","<digit>","enter"]}]}.
+Use actual individual key names. Each gesture must commit one edit. The host
+observes and reviews each separately. No coordinates, IDs or commands in later
+records. For other actions or when parameters depend on a new observation,
+return one Plan and use more=true if work remains. Never repeat a delivered
+gesture for verification. Do not claim completion from a preview."""
     return ordinary.replace(COMMON, POLICY + PLAN_RULES, 1) + "\n" + rules
+
+
+def stream_route(state):
+    """Keep the last user-level instruction consistent with the active grammar."""
+    system = stream_instructions(state)
+    available = set(state.get("available_ops", ()))
+    if form := form_continuations(state):
+        return (
+            system,
+            form,
+            (
+                "Return the JSON route for the remaining lookup. Use only deferred_ops after the first Plan. "
+                "Stop before an unknown choice. Keep reply=true."
+            ),
+        )
+    if "keys" in available and state.get("native_item_scope"):
+        return (
+            system,
+            ["gesture"],
+            (
+                "Return the remaining local edits in order. Include all predictable gestures now. "
+                "For an uncertain next state stop at the first Plan."
+            ),
+        )
+    later = []
+    if "create_folder" in available:
+        later.append("open_created")
+    if available & {"search", "press", "scroll", "click"} and not state.get("application_lookup"):
+        later.extend(["link", "scroll_view", "read"])
+    return (
+        system,
+        later,
+        (
+            "Return the JSON route for the remaining request. Use one step for a single "
+            "gesture. For a compound task include ALL requested navigation now across screens "
+            "in order. An unseen destination does not prevent a deferred link by name, "
+            "relative scroll or requested read. Stop before a step whose intent depends on new "
+            "information. Only steps[0] is a Plan. "
+            "A final read is valid only if the proposed steps suffice to reveal the requested "
+            "information. Omit read for unobserved forms, unfinished tasks or reply=false."
+        ),
+    )

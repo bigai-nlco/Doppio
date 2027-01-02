@@ -63,8 +63,9 @@ class Choices(JsonProvider[Decider]):
         cfg = self.endpoint
         headers = {}
         body = {"model": cfg.wire_model, "state": state, "questions": questions}
+        movement = "ready" in questions and any(k.startswith("can_") for k in questions)
         if image and cfg.images:
-            image, fmt = await asyncio.to_thread(decision_image, image)
+            image, fmt = await asyncio.to_thread(decision_image, image, compact=movement)
             ref = str(uuid.uuid4())
             headers["TypeSafe-Danger-Zone-Images"] = "true"
             body["assets"] = {ref: {"type": "image", "format": fmt, "data_base64": image}}
@@ -153,6 +154,13 @@ class Choices(JsonProvider[Decider]):
                                     if k in criteria and type(n) in (int, float) and 0 <= n <= 1
                                 },
                             }
+        if movement:
+            # Rank only validated votes. Never accept a below-threshold option,
+            # even if it has the highest score of the alternatives.
+            def confidence(k):
+                return answers[k]["probabilities"][selected[k]]
+
+            selected = {k: selected[k] for k in sorted(selected, key=confidence, reverse=True)}
         if selected.keys() != questions.keys():
             raise Abstained(selected)
         return selected

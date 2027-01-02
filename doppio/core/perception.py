@@ -1,6 +1,7 @@
 """Small image proposals from visible pixels only. No access to page data or the target generator."""
 
 import base64
+import hashlib
 import io
 import re
 from dataclasses import dataclass, field
@@ -8,6 +9,7 @@ from dataclasses import dataclass, field
 from PIL import Image, ImageChops, ImageDraw
 
 from ..domain.actions import RegionCondition
+from ..domain.context import AreaFingerprint
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +162,26 @@ def _outcome_image(encoded: str) -> Image.Image | None:
     return None
 
 
+def changed_area(before: str, after: str) -> AreaFingerprint | None:
+    """Keep a digest of the entire bounding box, including vacated pixels."""
+    a, b = _outcome_image(before), _outcome_image(after)
+    if a is None or b is None or a.size != b.size:
+        return None
+    box = ImageChops.difference(a, b).getbbox()
+    if not box or box == (0, 0, *a.size):
+        return None
+    return AreaFingerprint(a.size, box, hashlib.sha256(a.crop(box).tobytes()).digest())
+
+
+def area_matches(image: str, area: AreaFingerprint) -> bool:
+    view = _outcome_image(image)
+    return bool(
+        view
+        and view.size == area.size
+        and hashlib.sha256(view.crop(area.box).tobytes()).digest() == area.digest
+    )
+
+
 def region_sample(image: str, region: RegionCondition) -> tuple[tuple[int, int], bytes] | None:
     """Bound decoding as for outcome checks. Never return a crop to the model."""
     view = _outcome_image(image)
@@ -277,9 +299,9 @@ def outcome_panel(
     return base64.b64encode(data.getvalue()).decode("ascii"), masked, bool(extra)
 
 
-def outcome_comparison(before: str, after: str) -> str | None:
+def outcome_comparison(before: str, after: str, *, detail: bool = False) -> str | None:
     """Two bounded, full views of one surface. Never map input coordinates from this image."""
-    return outcome_evidence(before, after)[0]
+    return outcome_panel(before, after, detail=detail)[0]
 
 
 def edit_comparison(before: str, after: str) -> str | None:

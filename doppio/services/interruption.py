@@ -72,6 +72,19 @@ class Interruptions:
     def completed_steps(self):
         return self.session.desktop.receipts - self.baseline
 
+    def speech_only(self):
+        s = self.session
+        return bool(
+            ("tts" in s.jobs or self.tail > time.monotonic())
+            and "work" not in s.jobs
+            and not self.queue
+            and not s.state.clarification
+            and not s.confirmation
+            and not s.desktop.awaiting_evidence
+            and s.desktop.running.is_set()
+            and not s.state.delegation
+        )
+
     def snapshot(self):
         s = self.session
         return {
@@ -79,6 +92,7 @@ class Interruptions:
             **s.state.task_context(s.frame),
             "delegation": s.state.delegation,
             "running": "work" in s.jobs,
+            "speech_only": self.speech_only(),
             "paused": not s.desktop.running.is_set(),
             "waiting_for_receipt": bool(s.desktop.pending),
             "completed_steps": self.completed_steps,
@@ -199,12 +213,23 @@ class Interruptions:
                     s.shutdown()
                     outcome = "done"
                     return
+                elif (
+                    not effect
+                    and intent in {"command", "guide", "inspect_target"}
+                    and cache.activity["snapshot"].get("speech_only")
+                    and self.speech_only()
+                ):
+                    # The prior writer has finished. Preserve this admitted command
+                    # for normal routing; never reuse a stale plan or authorization.
+                    effect = "queue"
+                    s.record("effect_speech_only", 1)
                 elif not effect:
                     if intent in {"chat", "inspect"}:
                         effect = "keep"
                     elif intent == "cancel":
                         effect = "cancel"
                     else:
+                        s.record("effect_missing", 1)
                         raise Uncertain("No task decision")
                 if effect not in {
                     "keep",
@@ -224,6 +249,7 @@ class Interruptions:
                         s.scheduler.start("aside", self.answer(owner, text, intent, trace))
                         trace = None
                     elif intent != "ignore":
+                        s.record("effect_conflict", 1)
                         raise Uncertain("Conflicting task decision")
                 elif effect == "mute":
                     s.scheduler.cancel("tts")
@@ -247,6 +273,7 @@ class Interruptions:
                     if effect == "cancel":
                         prediction = ("cancel", None, None)
                     elif intent in {"stop", "cancel"}:
+                        s.record("effect_conflict", 1)
                         raise Uncertain("Conflicting task decision")
                     s.state.interrupt(s.turn, awaiting_evidence=s.desktop.awaiting_evidence)
                     for job in ("work", "tts"):
@@ -269,7 +296,9 @@ class Interruptions:
                         s.state.play_until = 0
                     s._activate(text, "speech", trace, prediction)
                     trace = None
-        except (Uncertain, TimeoutError):
+        except (Uncertain, TimeoutError) as error:
+            if isinstance(error, TimeoutError):
+                s.record("effect_timeout", 1)
             s.record("effect_unclear", 1)
             s.emit("status", message="I could not determine how to handle the new request.")
             outcome = "error"
