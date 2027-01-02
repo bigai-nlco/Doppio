@@ -72,7 +72,19 @@ async def editor_review_frame(work: Work, state: dict, before: Frame, plan: Plan
 
     def current() -> Frame:
         frame = desktop.frame
-        if not frame or not frame.continues(before) or time.monotonic() - before.received >= 12:
+        if (
+            not frame
+            or not frame.continues(before)
+            or time.monotonic() - before.received >= 12
+            or isinstance(action, SelectText)
+            and (
+                (before.document_focus and not before.same_document(frame))
+                or before.controls_incomplete
+                or frame.controls_incomplete
+                or frame.incomplete_seq != before.incomplete_seq
+                or desktop.modal_active is True
+            )
+        ):
             raise MissingTarget("The editor changed while preparing the review.")
         return frame
 

@@ -1535,6 +1535,56 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 2)
         self.desktop.metric.assert_any_call("editor_plan_refreshed", 1)
 
+    async def test_planned_selection_blink_never_buys_a_second_vote(self):
+        field = dict(id="d" * 16, role="AXFocusedField", label="Body")
+        self.desktop.controls = [field]
+        self.desktop.shortcut_scope = None
+        self.models.reason.return_value = Plan(alternatives=[SelectText(op="select_text", text="North")])
+        self.desktop.dispatch.return_value = "Exact selection verified."
+
+        def blink(*args):
+            self.desktop.frame = replace(self.frame, seq=2, image="blink")
+            self.desktop.controls = []
+            return self.vote(*args)
+
+        self.votes.ask.side_effect = blink
+        await plan_steps(self.work, "Select North", "typed", False)
+        self.models.reason.assert_awaited_once()
+        self.models.select.assert_awaited_once()
+        self.votes.ask.assert_awaited_once()
+        self.desktop.dispatch.assert_awaited_once()
+        self.assertEqual(self.desktop.dispatch.await_args.args[1], self.frame)
+
+    async def test_range_refresh_requires_the_original_document_through_review(self):
+        for during_vote in (False, True):
+            for focus in (None, ("b" * 16, 2)):
+                with self.subTest(during_vote=during_vote, focus=focus):
+                    self.setUp()
+                    await self.check_document_loss(during_vote, focus)
+
+    async def check_document_loss(self, during_vote, focus):
+        self.desktop.controls = [dict(id="d" * 16, role="AXFocusedField", label="Body")]
+        self.repaint_while_planning(SelectText(op="select_text", text="North"))
+        self.desktop.frame = replace(self.desktop.frame, document_focus=("a" * 16, 1))
+        reason = self.models.reason.side_effect
+
+        def plan(*args, **kwargs):
+            result = reason(*args, **kwargs)
+            if not during_vote:
+                self.desktop.frame = replace(self.desktop.frame, document_focus=focus)
+            return result
+
+        def vote(*args):
+            self.desktop.frame = replace(self.desktop.frame, document_focus=focus)
+            return self.vote(*args)
+
+        self.models.reason.side_effect = plan
+        self.votes.ask.side_effect = vote
+        with self.assertRaises(MissingTarget):
+            await plan_steps(self.work, "Select North", "typed", False)
+        self.assertEqual(self.models.select.await_count, int(during_vote))
+        self.desktop.dispatch.assert_not_awaited()
+
     async def test_second_repaint_during_tool_review_waits_for_its_scan_before_fresh_vote(self):
         self.desktop.shortcut_scope = "drawing"
         self.goal = "gesture"

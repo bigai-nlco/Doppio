@@ -168,6 +168,8 @@ For explicit pointing and annotation requests outside quoted text, local scope c
 
 Presenting the chosen window obtains a fresh image and preserves the restriction. The planner receives guidance operations only. A plan containing any unavailable operation is rejected before selection, including a click offered alongside a valid overlay. The next committed request has its own scope.
 
+A repaint during exact selection adds no model review. Native streaming edits can use an uninterrupted document binding. Pixel-bound selections can wait for the reviewed image to return within the existing deadline. If a native document was identified, its focus must still match at dispatch. The Mac can poll temporarily missing layout within the post-input deadline without repeating the selection or shortcut. A gap resets consecutive style readings. Once the requested style has been seen, a contradictory reading ends verification.
+
 ### Verifying a named insertion
 
 The command panel can retain keyboard focus while another app owns the foreground window. For a process-directed edit, the Mac can accept its own panel as the temporary focus holder only when Chrome still identifies the same focused field and current document. A competing application or different field fails the check.

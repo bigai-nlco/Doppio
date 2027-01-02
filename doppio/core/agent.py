@@ -1122,6 +1122,12 @@ async def plan_steps(
                 or current.surface_seq > refreshed_editor.seq
                 or time.monotonic() - refreshed_editor.received >= 12
                 or not same_editor(work.desktop, state, action)
+                or isinstance(action, SelectText)
+                and (
+                    current.controls_incomplete
+                    or current.incomplete_seq != refreshed_editor.incomplete_seq
+                    or work.desktop.modal_active is True
+                )
             ):
                 raise MissingTarget("The refreshed editor changed during review.")
         if frame and isinstance(action, Press) and not work.desktop.controls:
@@ -1169,6 +1175,8 @@ async def plan_steps(
             if not frame or not frame.same_surface(work.desktop.frame):
                 raise MissingTarget("The editor changed before review completed.")
             if isinstance(action, SelectText):
+                if frame.document_focus and not frame.same_document(work.desktop.frame):
+                    raise MissingTarget("The focused document changed during review.")
                 prior = work.state.screen_answer
                 readback = prior.resolve(work.desktop.frame) if prior and not action.then else None
                 if (action.text not in text and action.text != readback) or (

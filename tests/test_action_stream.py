@@ -485,6 +485,70 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValidationError):
             Observation.model_validate(data | dict(additional_windows=[entries[1]]))
 
+    async def range_repaint(self, *, web=False, blink=False, lose_focus=False):
+        def paint(seq, image, focus=True):
+            self.send(
+                "frame",
+                app="com.google.Chrome" if web else "com.apple.TextEdit",
+                window="writer",
+                seq=seq,
+                image=image,
+                captured_at_ns=100 * seq,
+                target=A,
+                windows=[WINDOW],
+            )
+            if web:
+                self.send(
+                    "controls",
+                    seq=seq,
+                    window="writer",
+                    service="other",
+                    items=[dict(id=B, role="AXFocusedField", label="Body")],
+                )
+            elif focus:
+                self.send(
+                    "controls", seq=seq, window="writer", document_focus=B, incomplete=True, items=[]
+                )
+
+        async def stream(state, image, publish, *, effort):
+            plan = ActionSequence.model_validate(dict(actions=[dict(op="select_text", text="North")]))
+            paint(3, "original" if lose_focus else "repaint", not lose_focus)
+            publish(plan.actions[0])
+            if blink:
+                asyncio.get_running_loop().call_soon(paint, 4, "original")
+            return plan
+
+        paint(2, "original")
+        self.models._reasoning.sequence.side_effect = stream
+        self.send("say", text="Select “North”")
+        if not lose_focus and (blink or not web):
+            await self.until(lambda: len(self.actions()) == 1)
+            item = self.actions()[0]
+            self.assertEqual(item["action"]["op"], "select_text")
+            self.assertEqual(item.get("document_focus"), None if web else B)
+            self.receipt(0, 520, info="Exact selection verified.")
+            paint(6, "selected")
+        await self.idle()
+        self.assertEqual(len(self.actions()), int(not lose_focus and (blink or not web)))
+        self.models._reasoning.sequence.assert_awaited_once()
+        # A lost binding stops before completion review.
+        self.assertEqual(len(self.calls), 1 if lose_focus else 2)
+
+    async def test_native_range_survives_blink(self):
+        await self.range_repaint(blink=True)
+
+    async def test_native_range_survives_persistent_repaint_with_focus(self):
+        await self.range_repaint()
+
+    async def test_range_losing_document_cannot_fall_back_to_identical_pixels(self):
+        await self.range_repaint(lose_focus=True)
+
+    async def test_browser_range_waits_for_reviewed_pixels(self):
+        await self.range_repaint(web=True, blink=True)
+
+    async def test_browser_range_stops_on_persistent_repaint(self):
+        await self.range_repaint(web=True)
+
     async def test_selection_receipt_is_in_next_turn_and_never_confers_input_permission(self):
         self.routing["document"] = "select"
         self.outcomes = ["done", "done"]

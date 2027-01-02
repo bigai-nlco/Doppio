@@ -912,6 +912,14 @@ class NativeDesktop:
                 self.ensure_current()
                 if invalidated.is_set() or not self.permitted() or not current.same_view(self.frame):
                     raise Rejected("Input target changed. No input was dispatched.")
+        # Neither a blink returning to identical pixels nor a pending speech
+        # fence permits an exact edit to lose its original document binding.
+        if (
+            action["op"] in {"select_text", "style_text"}
+            and frame.document_focus
+            and not frame.same_document(self.frame)
+        ):
+            raise MissingTarget("The focused document changed before dispatch.")
         if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
             raise Rejected("Input target changed. No input was dispatched.")
         if action["op"] in {"press", "fill", "insert"} and (
