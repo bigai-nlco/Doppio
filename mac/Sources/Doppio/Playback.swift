@@ -161,6 +161,19 @@ final class PlaybackMeter {
 final class SpeechOutput {
   let engine: AVAudioEngine
   private let player = AVAudioPlayerNode()
+  private let asidePlayer = AVAudioPlayerNode()
+  private let asideDecoder: SpeechPCM
+  private var paused = false
+  private var aside = false
+  private var asideQueued = 0
+  private var mainSamples = 0
+  var renderedSamples: Int {
+    if queued == asideQueued { return mainSamples }
+    guard let time = player.lastRenderTime, let offset = player.playerTime(forNodeTime: time),
+      offset.sampleRate > 0
+    else { return 0 }
+    return max(0, min(mainSamples, Int(Double(offset.sampleTime) * 24000 / offset.sampleRate)))
+  }
   private let decoder: SpeechPCM
   private var serial = 0
   private var levels = ArraySlice<Double>()
@@ -168,7 +181,6 @@ final class SpeechOutput {
   private var metered = false
   var level: (Double?) -> Void = { _ in }
   var audibleBlock: () -> Void = {}
-  private var held = false
 
   init(engine: AVAudioEngine, dedicated: Bool, meter: PlaybackMeter?) throws {
     self.engine = engine
@@ -178,6 +190,13 @@ final class SpeechOutput {
         rate: dedicated ? hardware.sampleRate : 24000,
         channels: dedicated ? hardware.channelCount : 1)
     else { throw NSError(domain: "Speaker", code: 1) }
+    guard
+      let secondary = SpeechPCM(
+        rate: decoder.format.sampleRate, channels: decoder.format.channelCount)
+    else { throw NSError(domain: "Speaker", code: 2) }
+    asideDecoder = secondary
+    engine.attach(asidePlayer)
+    engine.connect(asidePlayer, to: engine.mainMixerNode, format: secondary.format)
     self.decoder = decoder
     engine.attach(player)
     engine.connect(player, to: engine.mainMixerNode, format: decoder.format)
@@ -195,49 +214,72 @@ final class SpeechOutput {
       && hardware.channelCount == decoder.format.channelCount
   }
 
+  func playback(_ phase: String) {
+    switch phase {
+    case "start", "discard": silence()
+    case "pause":
+      paused = true
+      player.pause()
+      asidePlayer.pause()
+      level(nil)
+    case "aside":
+      paused = false
+      aside = true
+      player.pause()
+    case "resume":
+      paused = false
+      aside = false
+      restart()
+    default: break
+    }
+  }
+
+  private func restart() {
+    guard !paused, queued > 0 else { return }
+    if asideQueued > 0 {
+      if !asidePlayer.isPlaying { asidePlayer.play() }
+    } else if !aside && !player.isPlaying {
+      player.play()
+    }
+    level(levels.first)
+  }
+
   func play(_ data: Data) -> Bool {
     let count = data.count / 2
     guard engine.isRunning, count + queued <= SpeechPCM.maximumSamples,
-      let block = decoder.decode(data)
+      let block = (aside ? asideDecoder : decoder).decode(data)
     else { return false }
     let version = serial
     let audible = block.level > 0.001
     levels.append(block.level)
     queued += count
-    player.scheduleBuffer(block.buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+    let secondary = aside
+    if secondary { asideQueued += count } else { mainSamples += count }
+    let node = secondary ? asidePlayer : player
+    node.scheduleBuffer(block.buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
       DispatchQueue.main.async {
         guard let self, self.serial == version else { return }
         self.queued -= count
-        if audible && !self.held { self.audibleBlock() }
+        if audible && !self.paused { self.audibleBlock() }
+        if secondary { self.asideQueued -= count }
         _ = self.levels.popFirst()
-        self.level(self.levels.first)
+        self.level(self.paused ? nil : self.levels.first)
+        if secondary && self.asideQueued == 0 { self.restart() }
       }
     }
-    if !held {
-      if !player.isPlaying { player.play() }
-      if levels.count == 1 { level(block.level) }
-    }
+    restart()
     return true
   }
 
-  /// Pause queued samples without dropping their position. A revoked turn
-  /// always stops the player and advances the completion generation.
-  func setHeld(_ value: Bool) {
-    guard held != value else { return }
-    held = value
-    if held {
-      player.pause()
-      level(nil)
-    } else if queued > 0 && engine.isRunning {
-      player.play()
-      level(levels.first)
-    }
-  }
-
   func silence() {
-    held = false
     serial += 1
     player.stop()
+    asidePlayer.stop()
+    asideDecoder.reset()
+    asideQueued = 0
+    mainSamples = 0
+    paused = false
+    aside = false
     queued = 0
     levels = []
     decoder.reset()

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from doppio.adapters.desktop import NativeDesktop
 from doppio.adapters.stdio import MAX_LINE, write
+from doppio.adapters.workspace import NativeDesktop as WorkspaceDesktop
 from doppio.domain.context import DispatchTiming
 from doppio.domain.decisions import Rejected
 from doppio.domain.events import MESSAGES, Controls, Observation, Receipt
@@ -27,7 +28,15 @@ async def proposal_record(request: Proposal | TargetWindow, origin: Observation,
         sent.append(dict(event=event, epoch=1, turn=1, **(fields | {"id": request.id})))
         desktop.receive(Receipt(event="receipt", epoch=1, id=token, result="Declined or expired"))
 
-    desktop = NativeDesktop(decline, lambda *_: None, lambda: None, lambda: True)
+    # Use the Live transport for common and workspace proposals. The native
+    # action-array API additionally binds editor identity and field continuations.
+    native = isinstance(request, Proposal) and (
+        request.document_focus is not None
+        or request.continue_from is not None
+        or getattr(request.action, "origin", None) is not None
+    )
+    transport = NativeDesktop if native else WorkspaceDesktop
+    desktop = transport(decline, lambda *_: None, lambda: None, lambda: True)
     if isinstance(request, Proposal) and request.document_focus:
         origin = origin.model_copy(update={"app": "example.editor"})
     desktop.observe(origin)
@@ -53,13 +62,17 @@ async def proposal_record(request: Proposal | TargetWindow, origin: Observation,
         if isinstance(request, TargetWindow):
             await desktop.target_window(request.key, present=request.present)
         else:
+            binding = {}
+            if native:
+                binding = dict(
+                    document=request.document_focus is not None, continue_from=request.continue_from
+                )
             await desktop.dispatch(
                 request.action.model_dump(),
                 desktop.frame,
                 routine=request.routine,
                 approval=request.approval,
-                document=request.document_focus is not None,
-                continue_from=request.continue_from,
+                **binding,
             )
     except Rejected:
         (record,) = sent
@@ -70,8 +83,11 @@ async def proposal_record(request: Proposal | TargetWindow, origin: Observation,
 
 async def service_records(fixtures):
     # Use a synthetic foreground view so the ordinary input proposals can be prepared.
-    pixels = next(m for m in fixtures["client"] if m["event"] == "frame" and m["image"])
-    origin = Observation.model_validate(pixels | {"foreground": True})
+    origins = {
+        (m["window"], m["seq"]): Observation.model_validate(m | {"foreground": True})
+        for m in fixtures["client"]
+        if m["event"] == "frame" and (m["image"] or m.get("desktop"))
+    }
     form = Controls.model_validate(
         next(
             m
@@ -82,7 +98,7 @@ async def service_records(fixtures):
     for example in fixtures["service"]:
         outbound = OUTBOUND.validate_python(example)
         if isinstance(outbound, Proposal | TargetWindow):
-            yield await proposal_record(outbound, origin, form)
+            yield await proposal_record(outbound, origins[outbound.window, outbound.seq], form)
         else:
             yield outbound.model_dump(mode="json", exclude_unset=True)
 
@@ -96,7 +112,7 @@ async def exchange():
             raise ValueError(f"Invalid record framing at client example {index}")
         MESSAGES.validate_json(raw)
         actual = json.loads(raw)
-        if actual["event"] == "frame":
+        if actual["event"] == "frame" and not actual.get("desktop"):
             # The synthetic window's HMAC changes on every process launch. Swift checks
             # it against the real WindowDirectory and checks the identity before sending.
             actual["window"] = "A"

@@ -50,7 +50,7 @@ private final class LocalDocument: RangeEditor {
     if posts > 0, !postedReadbacks.isEmpty { return postedReadbacks.removeFirst() }
     return style.state(content.attributedSubstring(from: span.range))
   }
-  func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64 {
+  func select(_ span: FieldRevision.Span, pointer: AgentPointer, valid: () -> Bool) throws -> UInt64 {
     guard valid() else { throw Failure("Revoked") }
     selections += 1
     selection = NSRange(location: span.range.location + selectionOffset, length: span.range.length)
@@ -81,7 +81,7 @@ private final class LocalDocument: RangeEditor {
     return style.readback(
       span, text: text, richText: { self.view.accessibilityRTF(for: span.range) }, indicator: nil)
   }
-  func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64 {
+  func select(_ span: FieldRevision.Span, pointer: AgentPointer, valid: () -> Bool) throws -> UInt64 {
     guard valid() else { throw Failure("Revoked") }
     selections += 1
     view.setAccessibilitySelectedTextRange(span.range)
@@ -633,13 +633,13 @@ final class ExactTextTests: XCTestCase {
           let initial = preselected ? range : NSRange(location: 0, length: 0)
           field.setSelectedRange(initial)
           _ = try await ExactText.apply(
-            editor, span: span, initial: initial, style: nil, prior: nil, clock: clock
+            editor, pointer: AgentPointer(), span: span, initial: initial, style: nil, prior: nil, clock: clock
           ) { true }
           XCTAssertEqual(field.selectedRange(), range)
           XCTAssertEqual(editor.selections, preselected ? 0 : 1)
           for prior in [false, true] {
             _ = try await ExactText.apply(
-              editor, span: span, initial: range, style: style, prior: prior, clock: clock
+              editor, pointer: AgentPointer(), span: span, initial: range, style: style, prior: prior, clock: clock
             ) { true }
             XCTAssertEqual(field.selectedRange(), range)
             XCTAssertEqual(editor.posts, 1)
@@ -665,19 +665,19 @@ final class ExactTextTests: XCTestCase {
     let before = editor.content.string
     let style = try ExactText.Style(styleData)
     let selected = try await ExactText.apply(
-      editor, span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
+      editor, pointer: AgentPointer(), span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
     ) { true }
     XCTAssertEqual(selected.0, "Exact selection verified.")
     XCTAssertEqual(editor.selection, span.range)
     XCTAssertNotNil(selected.1)
     let same = try await ExactText.apply(
-      editor, span: span, initial: span.range, style: nil, prior: nil, clock: clock
+      editor, pointer: AgentPointer(), span: span, initial: span.range, style: nil, prior: nil, clock: clock
     ) { true }
     XCTAssertEqual(same.0, "Exact selection verified.")
     XCTAssertNil(same.1)
     for prior in [false, true] {
       let result = try await ExactText.apply(
-        editor, span: span, initial: span.range, style: style, prior: prior, clock: clock
+        editor, pointer: AgentPointer(), span: span, initial: span.range, style: style, prior: prior, clock: clock
       ) { true }
       XCTAssertEqual(result.0, prior ? "Style already set." : "Style verified.")
     }
@@ -694,7 +694,7 @@ final class ExactTextTests: XCTestCase {
     let editor = LocalDocument()
     editor.lag = 2
     let result = try await ExactText.apply(
-      editor, span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
+      editor, pointer: AgentPointer(), span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
     ) { true }
     XCTAssertEqual(result.0, "Exact selection verified.")
     XCTAssertEqual(editor.selections, 1)
@@ -707,7 +707,7 @@ final class ExactTextTests: XCTestCase {
     editor.lag = 2
     do {
       _ = try await ExactText.apply(
-        editor, span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
+        editor, pointer: AgentPointer(), span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
       ) { editor.lag == 2 }
       XCTFail("Readback after revocation")
     } catch {
@@ -723,7 +723,7 @@ final class ExactTextTests: XCTestCase {
     let style = try ExactText.Style(styleData)
     do {
       _ = try await ExactText.apply(
-        editor, span: span, initial: span.range, style: style, prior: false, clock: delayed
+        editor, pointer: AgentPointer(), span: span, initial: span.range, style: style, prior: false, clock: delayed
       ) { true }
       XCTFail("A second reading at the 320 ms deadline must not confirm the style")
     } catch let failure as Failure {
@@ -740,7 +740,7 @@ final class ExactTextTests: XCTestCase {
     let style = try ExactText.Style(styleData)
     do {
       _ = try await ExactText.apply(
-        editor, span: span, initial: span.range, style: style, prior: false, clock: clock
+        editor, pointer: AgentPointer(), span: span, initial: span.range, style: style, prior: false, clock: clock
       ) { true }
       XCTFail("One transient style value must not prove completion")
     } catch is Failure {
@@ -756,13 +756,13 @@ final class ExactTextTests: XCTestCase {
       editor.selectionOffset = mode == "neighbor" ? 1 : 0
       do {
         _ = try await ExactText.apply(
-          editor, span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
+          editor, pointer: AgentPointer(), span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
         ) { true }
         editor.focused = mode != "blur"
         if mode == "changed" { editor.content.replaceCharacters(in: span.range, with: "Other") }
         editor.acknowledge = mode != "unknown"
         _ = try await ExactText.apply(
-          editor, span: span, initial: span.range, style: style, prior: mode == "staleStyle",
+          editor, pointer: AgentPointer(), span: span, initial: span.range, style: style, prior: mode == "staleStyle",
           clock: clock
         ) { mode != "revoked" }
         XCTFail(mode)

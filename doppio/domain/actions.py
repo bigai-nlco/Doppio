@@ -1,5 +1,6 @@
 """The model can propose data, never code. Shared with the isolated benchmark."""
 
+import unicodedata
 from typing import Annotated, Literal
 
 from pydantic import Field, PrivateAttr, model_serializer, model_validator
@@ -144,6 +145,10 @@ class Captions(Strict):
         return self
 
 
+class Hover(Point):
+    op: Literal["hover"]
+
+
 class Click(Point):
     op: Literal["click"]
     button: Literal["left", "double", "right", "option"] = "left"
@@ -196,6 +201,83 @@ class Key(Strict):
         if self.origin is None:
             data.pop("origin", None)
         return data
+
+
+class KeySequence(Strict):
+    """One short modal interaction. Arbitrary modifiers or embedded scripts are invalid."""
+
+    op: Literal["keys"]
+    keys: list[
+        Annotated[
+            str,
+            Field(
+                pattern=r"^(shift\+[a-z]|[a-z0-9]|minus|period|left|right|up|down|enter|escape|tab|space)$"
+            ),
+        ]
+    ] = Field(min_length=2, max_length=16)
+
+    @model_validator(mode="after")
+    def single_commit(self):
+        if any(k.startswith("shift+") for k in self.keys[1:]):
+            raise ValueError("A modified shortcut may only begin a gesture")
+        if "enter" in self.keys[:-1] or "escape" in self.keys[:-1]:
+            raise ValueError("Reobserve before the next command")
+        return self
+
+
+class BrowserTab(Strict):
+    op: Literal["browser_tab"]
+    verb: Literal["previous", "close"]
+
+
+class FileOperation(Strict):
+    op: Literal["file"]
+    verb: Literal["create", "open", "append", "rename", "copy", "move", "trash", "restore"]
+    kind: Literal["file", "folder"]
+    base: Literal["desktop", "current"]
+    name: str = Field(max_length=180)
+    parent: str = Field(default="", max_length=180)
+    destination: str = Field(default="", max_length=180)
+    new_name: str = Field(default="", max_length=180)
+    text: str = Field(default="", max_length=16000, repr=False)
+
+    def matches(self, objective: str) -> bool:
+        return objective == self.verb + "_" + self.kind
+
+    @model_validator(mode="after")
+    def verify_object(self):
+        for part in (self.name, self.parent, self.destination, self.new_name):
+            if (
+                part.startswith((".", "~"))
+                or part != part.strip()
+                or part.casefold().endswith((".app", ".bundle", ".pkg", ".framework"))
+                or any(c in "/\\:" or unicodedata.category(c).startswith("C") for c in part)
+            ):
+                raise ValueError("Invalid workspace component")
+        if not self.name and self.verb != "create":
+            raise ValueError("Missing source")
+        if (
+            self.verb == "rename"
+            and not self.new_name
+            or self.verb in {"copy", "move"}
+            and not (self.destination or self.new_name)
+        ):
+            raise ValueError("Missing destination")
+        if (
+            self.text
+            and (self.kind != "file" or self.verb not in {"append", "create"})
+            or self.verb == "append"
+            and not self.text
+        ):
+            raise ValueError("Incompatible payload")
+        if (
+            self.new_name
+            and self.verb not in {"rename", "copy", "move"}
+            or self.destination
+            and self.verb not in {"move", "copy"}
+        ):
+            raise ValueError("Unexpected destination")
+        return self
 
 
 class StyleText(Strict):
@@ -301,9 +383,66 @@ class Finish(Strict):
     op: Literal["done", "fail", "ask"]
 
 
+class PlaceWindow(Strict):
+    """Host-only operation, unavailable to model-generated Plans."""
+
+    op: Literal["place_window"]
+    side: Literal["left", "right"]
+
+
+class CloseWindow(Strict):
+    op: Literal["close_window"]
+
+
 class Open(Strict):
     op: Literal["open"]
     target: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]{0,90}$")
+
+
+class DesktopLeaf(Strict):
+    """One direct child of the OS desktop, never a filesystem path."""
+
+    target: Literal["desktop"]
+    name: str = Field(max_length=100, pattern=r"^[^/\\:\x00-\x1f\x7f]*$")
+
+    @model_validator(mode="after")
+    def leaf_only(self):
+        if (
+            self.name.strip() != self.name
+            or self.name.startswith(".")
+            or self.name.endswith(".")
+            or any(unicodedata.category(c) in {"Cc", "Cf", "Zp", "Zl"} for c in self.name)
+            or len(self.name.encode()) > 240
+        ):
+            raise ValueError("Invalid folder name")
+        return self
+
+
+class CreateFolder(DesktopLeaf):
+    op: Literal["create_folder"]
+
+
+class MoveFolder(DesktopLeaf):
+    op: Literal["move_folder"]
+    destination: str = Field(min_length=1, max_length=100, pattern=r"^[^/\\:\x00-\x1f\x7f]*$")
+
+    @model_validator(mode="after")
+    def distinct(self):
+        DesktopLeaf(target=self.target, name=self.destination)
+        if not self.name or self.name.casefold() == self.destination.casefold():
+            raise ValueError("Expected two different desktop directories")
+        return self
+
+
+class OpenFolder(DesktopLeaf):
+    op: Literal["open_folder"]
+    selection: Literal["named", "last_created", "unique"]
+
+    @model_validator(mode="after")
+    def unambiguous(self):
+        if bool(self.name) != (self.selection == "named"):
+            raise ValueError("Only a named request takes a leaf")
+        return self
 
 
 class Search(Strict):
@@ -317,6 +456,14 @@ class Search(Strict):
         if not self.query.strip():
             raise ValueError("Empty query")
         return self
+
+
+class SaveImage(Strict):
+    """A visible public resource handle with a host-derived filename."""
+
+    op: Literal["save_image"]
+    id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    base: Literal["desktop", "downloads"]
 
 
 class Press(Strict):
@@ -406,11 +553,14 @@ class Round(Strict):
 Action = Annotated[
     Overlay
     | Captions
+    | Hover
     | Click
     | Drag
     | CanvasText
     | Scroll
     | Key
+    | FileOperation
+    | KeySequence
     | SelectText
     | StyleText
     | TypeText
@@ -420,6 +570,10 @@ Action = Annotated[
     | Wait
     | Finish
     | Open
+    | CloseWindow
+    | CreateFolder
+    | OpenFolder
+    | MoveFolder
     | Search
     | Press
     | Play
@@ -464,6 +618,10 @@ class ActionSequence(Strict):
 class Plan(Strict):
     # Origin and authority are separate. Neither is accepted in model JSON.
     _reasoned: bool = PrivateAttr(default=False)
+    _enter_created: bool = PrivateAttr(default=False)
+    _search_goal: Literal["destination", "answer", "inspect", "lookup", "stop"] | None = PrivateAttr(
+        default=None
+    )
     _routine: Action | None = PrivateAttr(default=None)
     _approval: Approval | None = PrivateAttr(default=None)
     _goal: Literal["gesture", "outcome", "sequence"] | None = PrivateAttr(default=None)
@@ -475,6 +633,10 @@ class Plan(Strict):
     @model_validator(mode="after")
     def check_captions(self):
         for item in self.alternatives:
+            if isinstance(item, (DesktopLeaf, CloseWindow, FileOperation)) and (
+                len(self.alternatives) != 1 or self.say or self.more
+            ):
+                raise ValueError("Window close or folder action must be a single silent final step")
             if isinstance(item, (SelectText, StyleText)) and (
                 len(self.alternatives) != 1 or self.say or (self.more and isinstance(item, StyleText))
             ):

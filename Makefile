@@ -24,10 +24,15 @@ test-protocol:
 	swift test --package-path mac --filter ProtocolFixtureTests
 
 test-core:
-	.venv/bin/ruff check doppio benchmark tests turn/*.py scripts protocol
-	.venv/bin/ruff format --check doppio benchmark tests turn/*.py scripts protocol
+	.venv/bin/ruff check browser doppio benchmark tests turn/*.py scripts protocol
+	.venv/bin/ruff format --check browser doppio benchmark tests turn/*.py scripts protocol
 	$(PY) -m unittest discover -s tests -v
 	node --test tests/*.test.mjs
+	node --check browser/extension/worker.js
+	node --check browser/extension/page.js
+	node --check benchmark/browser_use/check.cjs
+	node --check benchmark/browser_use/chrome.cjs
+	node --check benchmark/browser_use/native.cjs
 	node --check mac/Resources/editor.js
 	node --check < mac/Resources/clock.jsx
 
@@ -35,6 +40,45 @@ test-mac:
 	swift test --package-path mac
 
 test: test-core test-mac
+
+.PHONY: test-local
+test-local:
+	node --check benchmark/replay_host.cjs
+	@if [ "$$(uname -s)" = Darwin ]; then swift test --package-path mac --filter 'DesktopFolderTests|FinderDesktopTests|WindowSearchTests'; fi
+	$(PY) -m benchmark.local_replay --selfcheck --runs 2
+
+# Opt-in only. The test browser owns a disposable Native Messaging registration.
+.PHONY: test-browser-extension test-browser-controller
+test-browser-extension:
+	node benchmark/browser_use/check.cjs "$$(command -v playwright)" 1
+	$(PY) -m benchmark.browser_use --selfcheck
+
+test-browser-controller:
+	$(PY) -m benchmark.browser_use --live
+
+# Keep the reference score separate from the controller's pass rate.
+.PHONY: test-common test-common-controller
+test-common:
+	node --check benchmark/replay_host.cjs
+	node --check benchmark/common_tasks/host.cjs
+	node --check benchmark/common_tasks/board.cjs
+	node --check benchmark/common_tasks/travel.cjs
+	$(PY) -m unittest tests.test_common_tasks -v
+	$(PY) -m benchmark.common_tasks --selfcheck --runs 2
+
+test-common-controller:
+	$(PY) -m unittest tests.common_tasks_browser -v
+
+# Opt-in acceptance. Report both the controller and the real Mac admission filter.
+.PHONY: test-common-session test-common-session-controller test-common-session-mac
+test-common-session:
+	$(MAKE) -k test-common-session-controller test-common-session-mac
+
+test-common-session-controller:
+	$(PY) -m unittest tests.common_tasks_session -v
+
+test-common-session-mac:
+	@if [ "$$(uname -s)" = Darwin ]; then swift test --package-path mac --filter DesktopAdmissionTests; else echo "Skipping Mac desktop admission (requires macOS)"; fi
 
 # Source-only regressions. SwiftPM compiles a test binary under mac/.build.
 # A pin is optional on a clean checkout, and verified on both sides when present.
@@ -62,6 +106,26 @@ speech:
 
 live-mac:
 	DOPPIO_ROOT="$(CURDIR)" DOPPIO_LIVE_TEST=1 swift test --package-path mac --filter LiveTests
+
+.PHONY: app-interaction live-app-interaction
+app-interaction:
+	node --check benchmark/app_interaction/reference.cjs
+	$(PY) -m benchmark.app_interaction --selfcheck
+
+live-app-interaction:
+	$(PY) -m benchmark.app_interaction --live
+
+.PHONY: test-voice live-voice-tasks
+.build/voice-files: mac/Sources/Doppio/FileWorkspace.swift benchmark/voice_tasks/main.swift
+	mkdir -p .build
+	xcrun swiftc -swift-version 5 $^ -o "$@"
+
+test-voice: .build/voice-files
+	node --check benchmark/voice_tasks/pages.cjs
+	$(PY) -m unittest tests.test_voice_tasks -v
+
+live-voice-tasks: .build/voice-files
+	$(PY) -m benchmark.voice_tasks --live
 
 .PHONY: live-edit
 live-edit:

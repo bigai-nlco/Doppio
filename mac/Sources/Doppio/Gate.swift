@@ -9,17 +9,22 @@ struct InputReceipt {
   let postedAtNS: UInt64?
   var focusVerified = false
   var nextInput: FieldContinuation.Next?
+  var browserEffect: ChromeBridge.Effect?
   var refusal: (reason: InputReason, delivery: InputDelivery)?
   var completedFields = 0
+  var foregroundCause: ForegroundCause?
 
   static func refused(
-    _ id: String, _ reason: InputReason, _ delivery: InputDelivery = .none, completedFields: Int = 0
+    _ id: String, _ reason: InputReason, _ delivery: InputDelivery = .none,
+    completedFields: Int = 0,
+    cause: ForegroundCause? = nil, link: LinkRefusal? = nil
   )
     -> Self
   {
     Self(
-      id: id, result: "Input refused", info: "", postedAtNS: nil, refusal: (reason, delivery),
-      completedFields: completedFields)
+      id: id, result: "Input refused", info: link?.rawValue ?? "", postedAtNS: nil,
+      refusal: (reason, delivery),
+      completedFields: completedFields, foregroundCause: reason == .foreground ? cause : nil)
   }
 
   func message(epoch: Int) -> Message {
@@ -29,11 +34,13 @@ struct InputReceipt {
     if let refusal {
       value["reason"] = refusal.reason.rawValue
       value["delivery"] = refusal.delivery.rawValue
+      if let foregroundCause { value["foreground_cause"] = foregroundCause.rawValue }
       if completedFields > 0 { value["completed_fields"] = completedFields }
     } else if result == "ok", let postedAtNS {
       value["posted_at_ns"] = postedAtNS
       if focusVerified { value["focus_verified"] = true }
       if let nextInput { value["next_input"] = nextInput.rawValue }
+      if let browserEffect { value["browser_effect"] = browserEffect.rawValue }
     }
     return value
   }
@@ -139,6 +146,10 @@ struct Lease {
 /// Local writer. All state transitions and CGEvent dispatch happen on the main thread.
 @MainActor final class Gate {
   let capture: Capture
+  let pointer = AgentPointer()
+  var createdFolder: FolderIdentity?
+  private let files = FileWorkspace()
+  func forgetFiles() { files.reset() }
   private var pending: Review?
   private var lease: Lease?
   private var executing: Task<Void, Never>?
@@ -157,14 +168,17 @@ struct Lease {
     let count = completedFields
     revoke()
     retired = (frame.surface.identity, frame.seq)
-    if let pendingID { onReceipt(.refused(pendingID, .foreground, state, completedFields: count)) }
+    if let pendingID {
+      onReceipt(.refused(pendingID, .foreground, state, completedFields: count, cause: .retired))
+    }
   }
 
   private func refuse(_ id: String, _ error: Error, on frame: Snapshot) {
     let message = (error as? Failure)?.message ?? "Couldn’t verify the action."
     if delivery == .none {
       do { try checkAuthority(frame.surface) } catch let failure as Failure {
-        onReceipt(.refused(id, InputReason(failure.message) ?? .permission))
+        onReceipt(
+          .refused(id, InputReason(failure.message) ?? .permission, cause: failure.foregroundCause))
         return
       } catch {
         onReceipt(.refused(id, .permission))
@@ -177,8 +191,14 @@ struct Lease {
     }
     if completedFields > 0 {
       onReceipt(.refused(id, .interrupted, .started, completedFields: completedFields))
+    } else if let link = error as? LinkRefusal {
+      onReceipt(
+        .refused(
+          id, link == .hit || link == .unavailable ? .obscured : .target, delivery, link: link))
+    } else if message == "Desktop move unconfirmed" {
+      onReceipt(.refused(id, .interrupted, .started))
     } else if let reason = InputReason(message) {
-      onReceipt(.refused(id, reason, delivery))
+      onReceipt(.refused(id, reason, delivery, cause: (error as? Failure)?.foregroundCause))
     } else {
       receipt(id, message, "")
     }
@@ -242,6 +262,7 @@ struct Lease {
   }
 
   func revoke(keepLease: Bool = false) {
+    pointer.reset()
     fieldContinuation = nil
     pendingLink = nil
     selectionProof = nil
@@ -272,6 +293,7 @@ struct Lease {
   /// Idle keyboard or pointer changes can invalidate the last edit without
   /// interrupting a running task. Never regain ownership after a focus loss.
   func observeFocus(_ frame: Snapshot) {
+    pointer.observe(frame.foreground ? frame.surface : nil)
     if let proof = fieldContinuation,
       !frame.foreground || frame.surface != proof.binding.target || now >= proof.binding.expires
         || !FieldWriter.ownsFocus(proof.field.element, target: frame.surface)
@@ -298,19 +320,85 @@ struct Lease {
     }
   }
 
-  private func checkAuthority(_ s: Surface) throws {
+  private func checkSession(_ s: Surface) throws {
     guard permitted() else { throw Failure("Review authority changed") }
     guard !IsSecureEventInputEnabled() else { throw Failure("Review protected input") }
     guard s.isDesktop ? AXIsProcessTrusted() : DesktopAccess.canControl(s.app),
       CGPreflightScreenCaptureAccess()
     else { throw Failure("Review permission changed") }
     guard capture.current?.surface == s else { throw Failure("Review window changed") }
-    guard capture.current?.foreground == true, Surface.front(allowDesktop: s.isDesktop) == s
-    else { throw Failure("Review foreground changed") }
+    guard capture.current?.foreground == true else {
+      throw Failure("Review foreground changed", foregroundCause: .background)
+    }
+  }
+
+  private func checkAuthority(_ s: Surface) throws {
+    try checkSession(s)
+    guard Surface.front(allowDesktop: s.isDesktop) == s else {
+      throw Failure("Review foreground changed", foregroundCause: .owner)
+    }
+    if let front = capture.current?.windows.first(where: { $0.front }), front.focused == false {
+      let cause = front.focusEvidence.flatMap { ForegroundCause(rawValue: $0.rawValue) }
+      throw Failure("Review foreground changed", foregroundCause: cause ?? .conflict)
+    }
+  }
+
+  /// A registered app launch sends no events to the old window. Retain the
+  /// source session and active owner checks, without requiring an AX editor.
+  private func launch(_ key: String, id: String, frame: Snapshot, message: Message) {
+    let ticket = generation
+    lease = nil
+    do {
+      guard frame.foreground,
+        try ActionApproval.resolve(
+          message, op: "open", labels: [], requested: !committedRequest().isEmpty) == nil
+      else { throw Failure("Review authority changed") }
+      let request = committedRequest()
+      try adapters.open(key, capture: capture, request: request) {
+        guard request == self.committedRequest() else { throw Failure("Review authority changed") }
+        let source = frame.surface
+        try self.checkSession(source)
+        guard self.generation == ticket, !self.committedRequest().isEmpty, !Task.isCancelled
+        else { throw Failure("Review authority changed") }
+        guard self.now - frame.time < 12 else { throw Failure("Review expired") }
+        let owner = NSWorkspace.shared.frontmostApplication
+        let sources =
+          source.isDesktop ? (self.capture.canSubmit() ? [source] : []) : WindowDirectory.list()
+        guard
+          WindowDirectory.ownsLaunchSource(
+            source, pid: owner?.processIdentifier, app: owner?.bundleIdentifier, windows: sources)
+        else { throw Failure("Review foreground changed", foregroundCause: .owner) }
+      }
+      // Launch Services has accepted a request. Only a new target frame can
+      // establish that the application actually reached the foreground.
+      receipt(id, "ok", "Application launch requested.", HostClock.nowNS)
+    } catch let error as Failure {
+      if let reason = InputReason(error.message) {
+        onReceipt(.refused(id, reason, cause: error.foregroundCause))
+      } else {
+        receipt(id, error.message, "")
+      }
+    } catch {
+      onReceipt(.refused(id, .permission))
+    }
   }
 
   private func eligible(_ s: Surface) -> Bool {
     (try? checkAuthority(s)) != nil
+  }
+
+  // All entry points must validate the same typed operation against the current
+  // utterance. This is only a shape check. Dispatch still revalidates ownership.
+  private func isFolderRequest(_ action: Message) -> Bool {
+    let request = committedRequest()
+    return DesktopFolder(action, request: request) != nil
+      || FolderNavigation(action, request: request) != nil
+      || FolderTransfer(action, request: request) != nil
+  }
+
+  private func allowsDesktopRequest(_ action: Message) -> Bool {
+    Adapters.allowsDesktopLaunch(action) || isFolderRequest(action)
+      || (try? files.command(action, request: committedRequest())) != nil
   }
 
   func propose(_ msg: Message) {
@@ -335,7 +423,7 @@ struct Lease {
     if let retired, let seq = msg["seq"] as? Int, seq <= retired.seq,
       msg["window"] as? String == retired.window
     {
-      onReceipt(.refused(id, .foreground))
+      onReceipt(.refused(id, .foreground, cause: .retired))
       return
     }
     let selected = selectionProof
@@ -344,7 +432,7 @@ struct Lease {
     if let seq = msg["seq"] as? Int, let snap = capture.snapshots[seq] {
       if snap.surface.isDesktop {
         guard snap.foreground, let action = msg["action"] as? Message,
-          Adapters.allowsDesktopLaunch(action)
+          allowsDesktopRequest(action)
         else {
           receipt(id, "Open an application first", "")
           return
@@ -363,11 +451,15 @@ struct Lease {
     }
     delivery = .none
     completedFields = 0
+    if let key = Adapters.standaloneLaunch(data) {
+      launch(key, id: id, frame: frame, message: msg)
+      return
+    }
     guard eligible(frame.surface), now - frame.time <= 12 else {
       refuse(id, Failure("Window changed"), on: frame)
       return
     }
-    if ["click", "scroll", "drag"].contains(op), let point = frame.surface.point(data) {
+    if ["hover", "click", "scroll", "drag"].contains(op), let point = frame.surface.point(data) {
       let end = (data["end"] as? Message).flatMap(frame.surface.point)
       uncover([point, end ?? point])
     }
@@ -379,8 +471,29 @@ struct Lease {
         || (msg["routine"] as? Bool == true
           && BrowserChoice.viewport(data, on: frame.surface))
     {
+      if frame.surface.app == Chrome.bundle, ChromeBridge.available,
+        BrowserChoice.viewport(data, on: frame.surface)
+      {
+        let ticket = generation
+        proposal = id
+        executing = Task {
+          defer {
+            if generation == ticket {
+              executing = nil
+              proposal = nil
+            }
+          }
+          let review = Review(
+            id: id, action: data, frame: frame, expires: frame.time + 12,
+            preview: "", binding: "", validation: .scoped)
+          do { try await performBrowser(review, ticket) } catch {
+            if generation == ticket { refuse(id, error, on: frame) }
+          }
+        }
+        return
+      }
       do {
-        let posted = try Input.pointer(data, frame.surface)
+        let posted = try pointer.perform(data, on: frame.surface) { self.eligible(frame.surface) }
         receipt(id, "ok", "scroll dispatched", posted)
       } catch { receipt(id, "Cannot scroll here", "") }
       return
@@ -396,7 +509,7 @@ struct Lease {
         return
       }
       do {
-        let posted = try Input.pointer(data, frame.surface)
+        let posted = try pointer.perform(data, on: frame.surface) { self.eligible(frame.surface) }
         receipt(id, "ok", "Option-click dispatched; verify the new thumbnail", posted)
       } catch { receipt(id, "Shutter unavailable", "") }
       return
@@ -441,6 +554,35 @@ struct Lease {
           return
         }
       }
+      if op == "move", frame.surface.app == Chrome.bundle, ChromeBridge.available,
+        let direction = data["direction"] as? String,
+        ["up", "down", "left", "right"].contains(direction),
+        let binding = lease?.page
+      {
+        let ticket = generation
+        proposal = id
+        executing = Task {
+          defer {
+            if generation == ticket {
+              executing = nil
+              proposal = nil
+            }
+          }
+          let action: Message = ["op": "key", "key": direction, "modifiers": [String]()]
+          let review = Review(
+            id: id, action: action, frame: frame, expires: frame.time + 0.65, preview: "",
+            binding: binding, validation: .scoped)
+          do {
+            try await performBrowser(review, ticket, move: true)
+          } catch {
+            if generation == ticket {
+              lease = nil
+              refuse(id, error, on: frame)
+            }
+          }
+        }
+        return
+      }
       lease?.remaining -= 1
       do {
         let posted: UInt64
@@ -456,7 +598,7 @@ struct Lease {
             lease = nil
             throw Failure("Unverified target")
           }
-          posted = try Input.pointer(data, frame.surface)
+          posted = try pointer.perform(data, on: frame.surface) { self.eligible(frame.surface) }
         } else {
           throw Failure("Invalid control")
         }
@@ -498,7 +640,156 @@ struct Lease {
         if EditorShortcut.supports(data, in: frame.surface.app) {
           timeline = self.timeline(for: frame)
         }
-        if op == "canvas_text" {
+        if op == "file" || op == "save_image" || op == "browser_tab" || op == "keys" {
+          let request = committedRequest()
+          let target = frame.surface
+          @MainActor func valid() -> Bool {
+            !Task.isCancelled && self.generation == ticket && self.committedRequest() == request
+              && self.now - frame.time < 12 && !InputEvidence.held && self.eligible(target)
+          }
+          guard frame.foreground, !request.isEmpty, msg["routine"] as? Bool == true,
+            try ActionApproval.resolve(msg, op: op, labels: [], requested: true) == nil, valid()
+          else { throw Failure("Review authority changed") }
+          try checkAuthority(target)
+          if op == "save_image" {
+            try await ImageDownload.save(
+              data, on: target, valid: { valid() && self.capture.current?.digest == frame.digest }
+            ) { self.delivery = .started }
+            if generation == ticket { receipt(id, "ok", "Verified image file.", nil) }
+          } else if op == "file" {
+            let command = try files.command(data, request: request)
+            let current = target.app == "com.apple.finder" ? WorkspaceInput.location(target) : nil
+            guard
+              let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)
+                .first
+            else { throw Failure("Desktop folder unavailable") }
+            let result = try files.apply(
+              command, desktop: desktop, current: current, trash: nil,
+              started: { self.delivery = .started }
+            ) {
+              valid()
+                && (command.onDesktop
+                  || current != nil && WorkspaceInput.location(target) == current)
+            }
+            if command.verb == "open" {
+              delivery = .unknown
+              try await WorkspaceInput.show(result, folder: command.folder, valid: valid)
+            }
+            if generation == ticket {
+              try files.remember(result, after: command)
+              receipt(id, "ok", "Verified file operation.", nil)
+            }
+          } else {
+            guard capture.current?.digest == frame.digest else { throw Failure("View changed") }
+            let posted: UInt64
+            if op == "browser_tab" {
+              posted = try await WorkspaceInput.tab(data, on: target, valid: valid) {
+                self.delivery = .started
+              }
+            } else {
+              posted = try await WorkspaceInput.sequence(data, on: target, valid: valid) {
+                self.delivery = .started
+              }
+            }
+            if generation == ticket {
+              receipt(
+                id, "ok",
+                op == "browser_tab" ? "Verified tab change." : "Input posted. Verify the result.",
+                posted)
+            }
+          }
+          return
+        }
+        if op == "search_window" || op == "search_current" {
+          let request = committedRequest()
+          guard frame.foreground,
+            try ActionApproval.resolve(
+              msg, op: op, labels: [], requested: !request.isEmpty) == nil
+          else { throw Failure("Review authority changed") }
+          var stage: WindowSearch.Stage?
+          do {
+            let posted = try await WindowSearch.run(data, on: frame.surface) {
+              self.generation == ticket && self.now - frame.time < 12
+                && self.committedRequest() == request && self.eligible(frame.surface)
+            } started: {
+              self.delivery = .started
+              stage = $0
+            }
+            if self.generation == ticket {
+              receipt(id, "ok", "Verified search page in the requested window.", posted)
+            }
+          } catch {
+            guard let stage else { throw error }
+            if self.generation == ticket {
+              onReceipt(
+                InputReceipt(
+                  id: id, result: "Input refused", info: stage.rawValue,
+                  postedAtNS: nil, refusal: (.interrupted, .started)))
+            }
+          }
+          return
+        } else if op == "place_window" {
+          let request = committedRequest()
+          let target = frame.surface
+          guard frame.foreground, !request.isEmpty, msg["routine"] as? Bool == true,
+            let side = WindowPlacement.side(data),
+            try ActionApproval.resolve(msg, op: op, labels: [], requested: true) == nil,
+            ticket == generation, eligible(target), now - frame.time < 12, !InputEvidence.held
+          else { throw Failure("Review authority changed") }
+          let hold = try capture.beginWindowReadback(target)
+          defer { capture.finishReadback(hold) }
+          try await WindowPlacement.run(
+            side, on: target,
+            valid: {
+              self.generation == ticket && self.permitted() && !InputEvidence.held
+                && self.committedRequest() == request && self.now - frame.time < 12
+                && !Task.isCancelled
+            }, started: { self.delivery = .unknown })
+          receipt(id, "ok", "Verified window placement.", nil)
+          return
+        } else if op == "close_window" {
+          let request = committedRequest()
+          let target = frame.surface
+          guard data.count == 1, frame.foreground, !target.isDesktop, !request.isEmpty,
+            try ActionApproval.resolve(msg, op: op, labels: [], requested: true) == nil,
+            msg["routine"] as? Bool == true,
+            let button = WindowClose.button(target),
+            ticket == generation, eligible(target), !InputEvidence.held, now - frame.time < 12,
+            request == committedRequest(), !Task.isCancelled
+          else { throw Failure("Review authority changed") }
+          let hold = try capture.beginWindowReadback(target)
+          defer { capture.finishReadback(hold) }
+          delivery = .unknown
+          guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+          else { throw Failure("Control activation unconfirmed") }
+          delivery = .started
+          let deadline = ContinuousClock.now.advanced(by: .milliseconds(1350))
+          while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
+            guard ticket == generation, permitted() else {
+              throw Failure("Review authority changed")
+            }
+            if WindowClose.removed(target) {
+              receipt(id, "ok", "Verified window closed.", nil)
+              return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+          }
+          throw Failure("Control activation unconfirmed")
+        } else if ["create_folder", "open_folder", "move_folder"].contains(op) {
+          guard
+            try ActionApproval.resolve(
+              msg, op: op, labels: [], requested: !committedRequest().isEmpty) == nil,
+            msg["routine"] as? Bool == true,
+            isFolderRequest(data),
+            ticket == generation, frame.foreground, eligible(frame.surface)
+          else { throw Failure("Review authority changed") }
+          let request = Review(
+            id: id, action: data, frame: frame, expires: frame.time + 12,
+            preview: "", binding: "", validation: .scoped)
+          try await performAndReport(request, ticket)
+          return
+        } else if op == "canvas_text" {
           guard msg["routine"] as? Bool == true, !committedRequest().isEmpty, ticket == generation,
             eligible(frame.surface),
             frame.foreground, frame.surface.app == Chrome.bundle,
@@ -583,6 +874,7 @@ struct Lease {
           if frame.surface.app == Chrome.bundle, BrowserLink.isLink(control.role) {
             let anchor = try await BrowserLink.resolve(data, control: control, on: frame.surface)
             link = anchor
+            uncover([anchor.point])
             controlPoint = anchor.point
           } else {
             controlPoint = control.point
@@ -652,6 +944,8 @@ struct Lease {
               guard reason != .document else { throw Failure("View changed before dispatch") }
               // Continue through the stricter full-frame binding below.
             }
+          } else if op == "press", let link, link.browserOwned {
+            item = RoutineInput.Target(role: "AXLink", label: link.identity.label, webLink: true)
           } else if op == "press", !standardButton, let controlPoint {
             item = RoutineInput.inspect(frame.surface, at: controlPoint)
           } else if op == "type" || (op == "click" && doubleClick == nil) {
@@ -687,9 +981,10 @@ struct Lease {
             link != nil || (op == "click" && data["button"] as? String == "left"),
             (item?.role == "AXLink") != (link != nil)
           {
-            throw Failure("Link changed before dispatch")
+            throw LinkRefusal.identity
           }
-          if standardButton || exact != nil || op == "fill" || op == "insert" || canvas != nil
+          if op == "hover" || standardButton || exact != nil || op == "fill" || op == "insert"
+            || canvas != nil
             || choice != nil
             || textGesture != nil
             || doubleClick != nil
@@ -769,8 +1064,8 @@ struct Lease {
         pending = review
         onReview(review)
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
-          [weak self = self, token = review.token] in
-          self?.resolve(token: token, approved: false)
+          [weak gate = self, token = review.token] in
+          gate?.resolve(token: token, approved: false)
         }
       } catch {
         if ticket == generation {
@@ -948,9 +1243,103 @@ struct Lease {
     }
   }
 
+  private func browserKey(_ r: Review) -> String? {
+    guard r.op == "key", (r.action["modifiers"] as? [String] ?? []).isEmpty,
+      let key = r.action["key"] as? String, RoutineInput.allows(r.action, app: Chrome.bundle)
+    else { return nil }
+    return [
+      "up": "ArrowUp", "down": "ArrowDown", "left": "ArrowLeft", "right": "ArrowRight",
+      "tab": "Tab",
+    ][key]
+  }
+
+  private func performBrowser(_ r: Review, _ ticket: Int, move: Bool = false) async throws {
+    let surface = r.frame.surface
+    guard r.frame.foreground, let page = ChromeBridge.Binding(surface),
+      let point = r.link?.point ?? r.choice?.control.point ?? surface.point(r.action)
+        ?? (r.op == "key" ? CGPoint(x: page.viewport.midX, y: page.viewport.midY) : nil),
+      var request = ChromeBridge.Request(
+        r.op, page: page.url, window: surface.bounds, viewport: page.viewport, point: point)
+    else { throw LinkRefusal.document }
+    if let link = r.link {
+      guard link.identity.label == r.binding,
+        link.identity.accepts(r.action, point: point, on: surface),
+        let url = link.destination(on: surface)
+      else { throw LinkRefusal.identity }
+      request.href = url.absoluteString
+      let rect = link.identity.bounds
+      request.bounds = [
+        (rect.minX - page.viewport.minX) / page.viewport.width,
+        (rect.minY - page.viewport.minY) / page.viewport.height,
+        (rect.maxX - page.viewport.minX) / page.viewport.width,
+        (rect.maxY - page.viewport.minY) / page.viewport.height,
+      ]
+    } else if let choice = r.choice {
+      request.name = choice.control.title
+    } else if r.op == "scroll" {
+      request.lines = r.action["lines"] as? Int
+    } else if r.op == "key", let key = browserKey(r) {
+      request.key = key
+    } else if r.op == "click", let field = BrowserFields.at(point, on: surface) {
+      request.field = true
+      if !field.title.isEmpty { request.name = field.title }
+    } else {
+      throw LinkRefusal.unavailable
+    }
+    let named = r.validation == .scoped && r.op == "press" && (r.link != nil || r.choice != nil)
+    var issued: UInt64 = 0
+    let reply: ChromeBridge.Reply
+    do {
+      reply = try await ChromeBridge.execute(request) {
+        guard self.generation == ticket, self.now < r.expires, !InputEvidence.held,
+          self.eligible(surface), page.matches(surface),
+          named || self.capture.current?.digest == r.frame.digest
+        else { return false }
+        if move {
+          guard self.lease?.page == r.binding,
+            self.lease?.allows("move", r.frame, at: self.now) == true,
+            (try? Chrome.pageBinding(surface)) == r.binding
+          else { return false }
+        }
+        if let link = r.link {
+          return link.destination(on: surface)?.absoluteString == request.href
+        }
+        if let choice = r.choice { return choice.matches(surface) }
+        if request.field == true { return BrowserFields.at(point, on: surface) != nil }
+        return true
+      } starting: {
+        if move { self.lease?.remaining -= 1 }
+        self.delivery = .started
+        issued = HostClock.nowNS
+      }
+    } catch {
+      if issued != 0 { throw Failure("Control activation unconfirmed") }
+      throw error
+    }
+    guard generation == ticket else { return }
+    if reply.status == "refused" {
+      // A negative commit reply precedes the first CDP write.
+      delivery = .none
+      throw LinkRefusal.hit
+    }
+    if reply.status == "verified", let effect = reply.effect {
+      onReceipt(
+        InputReceipt(
+          id: r.id, result: "ok", info: "Browser verified " + effect.rawValue + ".",
+          postedAtNS: issued, focusVerified: effect == .focus, browserEffect: effect))
+    } else if reply.status == "unknown",
+      reply.reason == "posted" && r.op == "key" || reply.reason == "unconfirmed" && r.choice != nil
+    {
+      receipt(r.id, "ok", "Browser input posted. Check the result.", issued)
+    } else {
+      throw Failure("Control activation unconfirmed")
+    }
+  }
+
   private func performAndReport(_ r: Review, _ ticket: Int) async throws {
     let target = r.frame.surface
-    if ["click", "scroll", "drag", "key", "press", "type", "fill", "insert"].contains(r.op) {
+    if ["hover", "click", "scroll", "drag", "key", "press", "type", "fill", "insert"].contains(r.op)
+    {
       let limit = ContinuousClock.now.advanced(by: .milliseconds(160))
       let settling = InputEvidence.held
       while InputEvidence.held {
@@ -975,13 +1364,13 @@ struct Lease {
     }
     // Compound operations can fail after the first effect. A later generic
     // view error is never sufficient evidence to repeat them.
-    if !["click", "scroll", "drag", "key", "press", "fill", "insert"].contains(r.op)
+    if !["hover", "click", "scroll", "drag", "key", "press", "fill", "insert"].contains(r.op)
       || r.canvas != nil || r.textGesture != nil
     {
       delivery = .unknown
     }
     if let item = r.itemOpen {
-      let posted = try BrowserButton.openItem(item, on: target) {
+      let posted = try pointer.openItem(item, on: target) {
         r.validation == .bound && self.generation == ticket && self.now < r.expires
           && self.eligible(target) && self.capture.current?.digest == r.frame.digest
       }
@@ -989,7 +1378,7 @@ struct Lease {
       return
     }
     if let hit = r.doubleClick {
-      let posted = try BrowserButton.selectWord(hit, on: target) {
+      let posted = try pointer.selectWord(hit, on: target) {
         self.generation == ticket && self.now < r.expires && self.eligible(target)
           && self.capture.current?.digest == r.frame.digest
       }
@@ -1007,9 +1396,9 @@ struct Lease {
       return
     }
     if let gesture = r.textGesture {
-      let posted = try gesture.perform(r.action, on: target) {
+      let posted = try await gesture.perform(r.action, on: target, pointer: pointer) {
         self.generation == ticket && self.now < r.expires && self.eligible(target)
-          && self.capture.current?.digest == r.frame.digest
+          && (self.pointer.dragging || self.capture.current?.digest == r.frame.digest)
       }
       if generation == ticket {
         let info =
@@ -1021,9 +1410,9 @@ struct Lease {
       return
     }
     if let canvas = r.canvas {
-      let posted = try canvas.perform(r.action, on: target) {
+      let posted = try await canvas.perform(r.action, on: target, pointer: pointer) {
         self.generation == ticket && self.now < r.expires && self.eligible(target)
-          && self.capture.current?.digest == r.frame.digest
+          && (self.pointer.dragging || self.capture.current?.digest == r.frame.digest)
       }
       if generation == ticket {
         receipt(r.id, "ok", "Canvas input posted. Check the result.", posted)
@@ -1035,15 +1424,31 @@ struct Lease {
       let point = target.point(r.action), let hit = Chrome.webTarget(point, on: target),
       gesture.permits(hit.page)
     {
-      let posted = try BrowserCanvas.reviewedDrag(r) {
+      // A drag can be cancelled after down. Never re-plan this as an unposted effect.
+      delivery = .unknown
+      let posted = try await BrowserCanvas.reviewedDrag(r, pointer: pointer) {
         self.generation == ticket && self.now < r.expires && self.eligible(target)
-          && self.capture.current?.digest == r.frame.digest
+          && (self.pointer.dragging || self.capture.current?.digest == r.frame.digest)
       }
       if generation == ticket { receipt(r.id, "ok", "Drag posted. Verify the result.", posted) }
       return
     }
+    if target.app == Chrome.bundle {
+      let field =
+        r.op == "click" && r.action["button"] as? String == "left"
+        && target.point(r.action).flatMap { BrowserFields.at($0, on: target) } != nil
+      if r.link?.browserOwned == true
+        || (r.link == nil && ChromeBridge.available
+          && (r.choice != nil || field
+            || (r.op == "scroll" && BrowserChoice.viewport(r.action, on: target))
+            || browserKey(r) != nil))
+      {
+        try await performBrowser(r, ticket)
+        return
+      }
+    }
     if let choice = r.choice {
-      let posted = try BrowserButton.click(choice.control, on: target) {
+      let posted = try pointer.click(choice.control, on: target) {
         self.generation == ticket && self.now < r.expires && self.eligible(target)
           && (r.op == "press" || self.capture.current?.digest == r.frame.digest)
           && choice.matches(target)
@@ -1054,8 +1459,8 @@ struct Lease {
     if let link = r.link {
       guard r.frame.foreground, link.identity.label == r.binding,
         link.identity.accepts(r.action, point: link.point, on: target)
-      else { throw Failure("Link changed before dispatch") }
-      let posted = try BrowserButton.click(link, on: target) {
+      else { throw LinkRefusal.identity }
+      let posted = try pointer.click(link, on: target) {
         self.generation == ticket && self.now < r.expires && self.eligible(target)
           && ((r.validation == .scoped && r.op == "press")
             || self.capture.current?.digest == r.frame.digest)
@@ -1071,7 +1476,7 @@ struct Lease {
       let point = target.point(r.action), let field = FieldWriter.clickTarget(at: point, on: target)
     {
       var sent = false
-      let posted = try await FieldWriter.focus(field, target: target) {
+      let posted = try await FieldWriter.focus(field, target: target, pointer: pointer) {
         self.generation == ticket && self.eligible(target) && self.now < r.expires
           && (sent || self.capture.current?.digest == r.frame.digest)
       } didPost: {
@@ -1142,7 +1547,12 @@ struct Lease {
       if r.op == "scroll" {
         guard let point = target.point(data), r.typingEditor?.ownsViewport(point) == true
         else { throw Failure("Cannot scroll here") }
-        return ("scroll dispatched", try Input.pointer(data, target))
+        return (
+          "scroll dispatched",
+          try pointer.perform(data, on: target) {
+            self.eligible(target) && self.generation == ticket && self.now < r.expires
+          }
+        )
       }
       if r.op == "type", let editor = r.typingEditor, let literal = data["text"] as? String {
         return try await editor.insertLiteral(literal) {
@@ -1151,18 +1561,64 @@ struct Lease {
       }
     }
     if target.isDesktop {
-      guard generation == ticket, now < r.expires, Adapters.allowsDesktopLaunch(data),
+      guard generation == ticket, now < r.expires,
+        allowsDesktopRequest(data),
         eligible(target)
       else { throw Failure("Desktop changed") }
     }
     let posted: UInt64
     switch r.op {
+    case "create_folder":
+      let request = committedRequest()
+      guard r.validation == .scoped, let folder = DesktopFolder(data, request: request)
+      else { throw Failure("Review authority changed") }
+      createdFolder = nil
+      let created = try await folder.create {
+        self.generation == ticket && self.now < r.expires && self.committedRequest() == request
+          && self.capture.canSubmit() && self.eligible(target)
+      }
+      if generation == ticket { createdFolder = created }
+      return ("Verified new desktop folder.", nil)
+    case "move_folder":
+      delivery = .none
+      let request = committedRequest()
+      guard r.validation == .scoped, let transfer = FolderTransfer(data, request: request),
+        let root = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+      else { throw Failure("Review authority changed") }
+      let proof = try await Task.detached(priority: .userInitiated) {
+        try transfer.proof(in: root)
+      }.value
+      try transfer.move(in: root, proof: proof) {
+        self.generation == ticket && self.now < r.expires && self.committedRequest() == request
+          && self.capture.canSubmit() && self.eligible(target)
+      } started: {
+        self.delivery = .started
+        self.createdFolder = nil
+      }
+      return ("Verified desktop folder move.", nil)
+    case "open_folder":
+      let request = committedRequest()
+      guard r.validation == .scoped, let folder = FolderNavigation(data, request: request)
+      else { throw Failure("Review authority changed") }
+      delivery = .none
+      var readback: UUID?
+      defer {
+        if let readback { capture.finishReadback(readback) }
+      }
+      try await folder.enter(last: createdFolder) {
+        self.generation == ticket && self.now < r.expires && self.committedRequest() == request
+          && self.capture.canSubmit() && self.eligible(target)
+      } started: {
+        readback = try self.capture.beginReadback(to: "com.apple.finder")
+        self.delivery = .started
+      }
+      return ("Verified Finder desktop directory.", nil)
     case "select_text", "style_text":
       guard let exact = r.exact, exact.styling == (r.op == "style_text"),
         exact.editor.surface == target, generation == ticket, eligible(target),
         now < r.expires, r.documentFocus != nil || capture.current?.digest == r.frame.digest
       else { throw Failure("Exact text unavailable") }
-      let result = try await exact.perform {
+      let result = try await exact.perform(pointer: pointer) {
         self.generation == ticket && self.now < r.expires && self.eligible(target)
       }
       if !exact.styling, exact.intended != nil, generation == ticket, eligible(target) {
@@ -1178,7 +1634,8 @@ struct Lease {
       guard r.validation == .scoped, r.frame.foreground, let request = CanvasText(data, on: target)
       else { throw Failure("Canvas text target unavailable") }
       let timestamp = try await BrowserCanvas.label(
-        request, on: target, unchanged: { self.capture.current?.digest == r.frame.digest },
+        request, on: target, pointer: pointer,
+        unchanged: { self.capture.current?.digest == r.frame.digest },
         valid: { self.generation == ticket && self.now < r.expires && self.eligible(target) })
       return ("New drawing text read back. Check its placement and color.", timestamp)
     case "search":
@@ -1204,7 +1661,7 @@ struct Lease {
         fields.map(\.title).joined(separator: " · ") == r.binding
       else { throw Failure("View changed before dispatch") }
       let insertion = try await FieldWriter.insert(
-        entries, fields: fields, target: target,
+        entries, fields: fields, target: target, pointer: pointer,
         expectedCaret: named && r.op == "insert" ? r.frame.caret : nil,
         starting: {
           self.delivery = .started
@@ -1247,24 +1704,22 @@ struct Lease {
       }
       if target.app == Chrome.bundle {
         if item.role == "AXButton" || BrowserChoice.selectors.contains(item.role) {
-          let start = try BrowserButton.click(item, on: target) {
+          let start = try pointer.click(item, on: target) {
             self.generation == ticket && self.now < r.expires && self.eligible(target)
               && self.capture.current?.digest == r.frame.digest
           }
           return ("Button clicked. Verify the resulting page.", start)
         }
-        let start = try BrowserButton.press(
-          pageAtPoint: { Chrome.webTarget(item.point, on: target) },
-          ownsPoint: { Accessibility.ownsPoint(item, on: target, passiveChildrenOnly: true) },
-          valid: {
-            self.generation == ticket && self.now < r.expires && self.eligible(target)
-              && self.capture.current?.digest == r.frame.digest && !InputEvidence.held
-          },
-          post: {
-            // AXPress may redraw synchronously or time out after delivery.
-            self.delivery = .unknown
-            return item.pressOnce()
-          })
+        guard Accessibility.ownsPoint(item, on: target), eligible(target),
+          capture.current?.digest == r.frame.digest,
+          let page = Chrome.webTarget(item.point, on: target), !page.send
+        else { throw Failure("View changed") }
+        // The page can redraw synchronously inside AXPress. Fence at call entry
+        // and issue one operation only, even if Chrome times out after handling it.
+        let start = HostClock.nowNS
+        delivery = .unknown
+        guard AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success
+        else { throw Failure("Control activation unconfirmed") }
         return ("Control activated. Check the resulting page.", start)
       }
       if item.role == "AXButton", item.windowAction == nil {
@@ -1297,11 +1752,13 @@ struct Lease {
         guard item.pressOnce() else { throw Failure("Control activation unconfirmed") }
         return ("Standard window button pressed.", start)
       }
-      posted = try Input.pointer(
-        [
-          "x": Double((item.point.x - target.bounds.minX) / (target.bounds.width - 1)),
-          "y": Double((item.point.y - target.bounds.minY) / (target.bounds.height - 1)),
-        ], target)
+      posted = try pointer.perform(
+        .click, at: item.point, on: target,
+        valid: {
+          self.generation == ticket && self.eligible(target) && self.now < r.expires
+            && InputEvidence.accepts(r.frame, current: self.capture.current, resolved: named)
+        }
+      ) { Input.hitTest(item.point, target) }
     case "key":
       if let origin = try FieldWriter.navigationOrigin(data) {
         let field = try await Accessibility.resolve(origin, on: target)
@@ -1356,13 +1813,35 @@ struct Lease {
           && (focus.map { FieldWriter.focused($0, target: target) } ?? !bindFocus)
           && (r.typingEditor?.acceptsInsertion ?? true)
       }
+    case "hover":
+      guard r.validation == .scoped else { throw Failure("Review authority changed") }
+      posted = try pointer.perform(data, on: target) {
+        self.generation == ticket && self.now < r.expires && self.eligible(target)
+          && InputEvidence.accepts(r.frame, current: self.capture.current, resolved: false)
+      }
+      return ("Pointer moved without clicking.", posted)
     case "click", "drag", "scroll":
       if r.op != "scroll", target.app == Chrome.bundle, let point = target.point(data),
         let item = Chrome.webTarget(point, on: target), item.send, Chrome.isMailbox(item.page)
       {
         throw Failure("Ask me to send this draft separately.")
       }
-      posted = try Input.pointer(data, target)
+      func currentTarget() -> Bool {
+        self.generation == ticket && self.now < r.expires && self.eligible(target)
+          && (self.pointer.dragging || self.capture.current?.digest == r.frame.digest)
+      }
+      if r.op == "drag" {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(450))
+        guard let path = AgentPointer.path(data, on: target), currentTarget(),
+          path.allSatisfy({ ContinuousClock.now < deadline && Input.hitTest($0, target) })
+        else { throw Failure("Drag target obscured") }
+        delivery = .unknown
+        posted = try await pointer.drag(path, on: target, valid: currentTarget) {
+          Input.hitTest($0, target)
+        }
+      } else {
+        posted = try pointer.perform(data, on: target, valid: currentTarget)
+      }
     case "send_visible":
       guard !assisted(), try Chrome.sendBinding(data, on: target) == r.binding,
         capture.current?.digest == r.frame.digest, eligible(target), now < r.expires,
@@ -1370,7 +1849,10 @@ struct Lease {
       else {
         throw Failure("Draft changed or release unresolved. Inspect Sent.")
       }
-      posted = try Input.pointer(data, target)
+      posted = try pointer.perform(data, on: target) {
+        self.generation == ticket && self.eligible(target) && self.now < r.expires
+          && self.capture.current?.digest == r.frame.digest
+      }
       return ("Send requested, delivery unknown. Inspect Sent.", posted)
     case "round":
       guard target.app == "com.apple.PhotoBooth",

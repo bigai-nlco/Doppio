@@ -1,0 +1,36 @@
+<!doctype html><meta charset=utf-8>
+<style>body{margin:0}main{width:700px;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+main>* {display:block;height:38px;line-height:38px}
+#list {overflow:auto;height:112px;background:#eee} #list div {height:1600px}
+#cover{position:fixed;left:0;top:0;height:38px;width:348px;z-index:99}
+#pulse{height:5px;width:8px;pointer-events:none} [hidden]{display:none}
+</style>
+<main>
+<button id=target aria-expanded=false><span>Details</span></button>
+<a id=spa href="/topic">Same page</a>
+<a id=link href="/first"><span>Visit</span></a>
+<a id=second href="/second">Visit</a>
+<a id=pop href="/popup" target="_blank">New tab</a>
+<button id=disabled disabled>Unavailable</button>
+<input id=field aria-label="City">
+<input type=password id=secret>
+<input type=checkbox id=check>
+<button id=noop>No change</button>
+<section id=list><div>Nested list</div></section>
+<div id=pulse></div>
+<label id=group><small>City label</small><input id=named aria-label="City"></label>
+<button id=option aria-pressed=false onclick="this.setAttribute('aria-pressed','true')">Select</button>
+<iframe id=child srcdoc="<button>Embedded</button>"></iframe>
+<a id=blocked href="/never" onclick="event.preventDefault()">Blocked</a>
+<button id=later onclick="setTimeout(()=>this.setAttribute('aria-expanded','true'),95)" aria-expanded=false>Later</button>
+</main>
+<button hidden id=cover>Unrelated</button>
+<div style="height:1400px">More content</div>
+<script>
+const target=document.getElementById('target');
+target.onclick=()=>target.setAttribute('aria-expanded',String(target.getAttribute('aria-expanded')!=='true'));
+document.getElementById("spa").onclick=e=>{e.preventDefault();history.pushState(null,"","/topic")};
+let count=0;
+function tick(){document.querySelector('#pulse').style.background=++count%2?'red':'blue';requestAnimationFrame(tick)}
+tick();
+</script>

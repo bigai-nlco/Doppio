@@ -22,8 +22,16 @@ class Uncertain(Rejected):
     """A valid distribution had no sufficiently likely choice."""
 
 
+class InvalidInspection(Rejected):
+    """A completed read-only response failed its shape check."""
+
+
 class InvalidPlan(Rejected):
     """The provider completed normally, but the proposed data failed validation."""
+
+
+class DiscoverTarget(Rejected):
+    """A question omitted available local discovery. No input has been authorized."""
 
 
 class UnclearEdit(Rejected):
@@ -36,6 +44,10 @@ class UnverifiedPointer(Rejected):
 
 class UnverifiedReaction(Rejected):
     """An acknowledged input has no reliable screen evidence. Never replay it."""
+
+
+class UnchangedView(UnverifiedReaction):
+    """The stream stayed alive, but there was no observable reaction to the input."""
 
 
 class BoardNotPosted(Rejected):
@@ -54,10 +66,6 @@ class InputRefused(ViewNotPosted):
         super().__init__(message)
 
 
-class ButtonNotPosted(ViewNotPosted):
-    """The native foreground button preflight expired before activation."""
-
-
 class FieldNotPosted(ViewNotPosted):
     """The native resolver rejected an empty field before focusing or typing."""
 
@@ -73,6 +81,10 @@ class UnconfirmedInsertion(Rejected):
 
 class MissingTarget(Rejected):
     """No eligible visible control could be identified before dispatch."""
+
+
+class ExecutionBlocked(MissingTarget):
+    """A technical precondition failed. A user answer cannot grant the missing proof."""
 
 
 class UnclearGoal(MissingTarget):
@@ -118,3 +130,22 @@ def winner(answer: dict, allowed: set[str], threshold: float) -> str:
 
 def question(instructions: str, criteria: dict[str, str]) -> dict:
     return {"type": "choice", "instructions": instructions, "criteria": criteria}
+
+
+def commit_question() -> dict:
+    """An independent observation, never permission to submit anything."""
+    return question(
+        "Inspect the CURRENT image (bottom for a comparison), including the status bar and tool hints. "
+        "Has the operation been committed? Visible values, geometry and previews can change while "
+        "a tool still awaits a final input. Active constraints, live numeric entry, a pending drag, "
+        "or confirm/cancel hints for this operation mean pending. Never infer commitment from the proposal.",
+        {
+            "committed": "The operation ended and its result persists",
+            "pending": "An operation is still active",
+            "unknown": "Cannot tell from the current state",
+        },
+    )
+
+
+class ButtonNotPosted(ViewNotPosted):
+    """The native foreground button preflight expired before activation."""

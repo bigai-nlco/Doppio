@@ -4,10 +4,29 @@ import CryptoKit
 
 /// Window titles, document paths, coordinates and native handles stay on the Mac.
 /// A key names one exact surface in this process. It never grants input authority.
+enum WindowIssue: String, Error {
+  case origin = "origin_stale"
+  case layout = "layout_changed"
+  case candidate = "candidate_changed"
+  case geometry = "geometry_ambiguous"
+  case accessibility = "ax_unavailable"
+  case raise = "raise_unconfirmed"
+  case activation = "activation_failed"
+  case foreground = "foreground_mismatch"
+  case focus = "focus_mismatch"
+}
+
 enum WindowDirectory {
   private static let secret = SymmetricKey(size: .bits256)
   private static var permitted: Bool {
     !IsSecureEventInputEnabled() && DesktopAccess.current().complete
+  }
+
+  /// Correlate observations locally across a resize. Never use this as a lease.
+  static func logicalKey(_ surface: Surface) -> String {
+    let identity = "\(surface.app):\(surface.pid):\(surface.id)"
+    return HMAC<SHA256>.authenticationCode(for: Data(identity.utf8), using: secret)
+      .prefix(8).map { String(format: "%02x", $0) }.joined()
   }
 
   static func key(_ surface: Surface) -> String {
@@ -36,6 +55,80 @@ enum WindowDirectory {
     }
     let result = String(String.UnicodeScalarView(safe)).trimmingCharacters(in: .whitespaces)
     return result.isEmpty ? "Application" : result
+  }
+
+  static func displays() -> [CGRect] {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 32)
+    var count: UInt32 = 0
+    guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success,
+      count < ids.count
+    else { return [] }
+    return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+  }
+
+  enum Focus: String {
+    case matched, unavailable, unreadable, mismatch, nonunique
+
+    var verified: Bool? {
+      switch self {
+      case .matched: return true
+      case .unavailable: return nil
+      default: return false
+      }
+    }
+  }
+
+  private static func readFocus(_ pid: pid_t) -> (CGRect?, Focus) {
+    let app = AXUIElementCreateApplication(pid)
+    guard AXUIElementSetMessagingTimeout(app, 0.03) == .success,
+      let value = Accessibility.attribute(app, kAXFocusedWindowAttribute),
+      CFGetTypeID(value) == AXUIElementGetTypeID()
+    else { return (nil, .unavailable) }
+    guard let rect = bounds(value as! AXUIElement, pid: pid) else { return (nil, .unreadable) }
+    return (rect, .matched)
+  }
+
+  /// An app can put a completion panel ahead of its focused document. Use AX
+  /// only to select a unique window of the active owner, never a different app.
+  static func foreground(_ candidates: [Surface], focusedBounds: CGRect?) -> Surface? {
+    guard let first = candidates.first, let focusedBounds else { return candidates.first }
+    let matching = candidates.filter {
+      $0.pid == first.pid && $0.app == first.app && matches(focusedBounds, $0.bounds)
+    }
+    return matching.count == 1 ? matching[0] : first
+  }
+
+  static func foreground(_ candidates: [Surface]) -> Surface? {
+    guard candidates.count > 1, let owner = candidates.first else { return candidates.first }
+    return foreground(candidates, focusedBounds: readFocus(owner.pid).0)
+  }
+
+  static func focusEvidence(_ surface: Surface) -> Focus {
+    guard !surface.isDesktop else { return .unavailable }
+    let (bounds, status) = readFocus(surface.pid)
+    guard let bounds else { return status }
+    guard matches(bounds, surface.bounds) else { return .mismatch }
+    return uniqueGeometry(surface, in: rows()) ? .matched : .nonunique
+  }
+
+  static func focused(_ surface: Surface) -> Bool? {
+    focusEvidence(surface).verified
+  }
+
+  /// The source must still belong to the active permitted application. A
+  /// launch does not type into the AX focused window or transfer its lease.
+  static func ownsLaunchSource(_ source: Surface, pid: pid_t?, app: String?, windows: [Surface])
+    -> Bool
+  {
+    if source.windowless {
+      guard windows == [source], source.pid == (pid ?? 0) else { return false }
+      if pid == nil { return app == nil }
+      return pid == ProcessInfo.processInfo.processIdentifier
+        || app.map(Surface.permitsApplication) == true
+    }
+    guard source.pid == pid, source.app == app, Surface.permitsApplication(source.app)
+    else { return false }
+    return windows.filter { $0.pid == source.pid && $0.id == source.id } == [source]
   }
 
   private static func rows() -> [Message] {
@@ -113,7 +206,7 @@ enum WindowDirectory {
     return found
   }
 
-  private static func bounds(_ window: AXUIElement, pid: pid_t) -> CGRect? {
+  static func bounds(_ window: AXUIElement, pid: pid_t) -> CGRect? {
     var owner: pid_t = 0
     var values: CFArray?
     let attributes = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
@@ -162,35 +255,70 @@ enum WindowDirectory {
     return match
   }
 
+  // An owner activation cannot select between windows. Count every normal
+  // window including hidden ones, not just the bounded on-screen directory.
+  static func soleWindow(_ target: Surface, previous: pid_t, in inventory: [Message]) -> Bool {
+    guard target.pid != previous, !target.isDesktop, target.id != kCGNullWindowID else {
+      return false
+    }
+    let owned = inventory.filter { row in
+      row[kCGWindowOwnerPID as String] as? pid_t == target.pid
+        && (row[kCGWindowLayer as String] as? Int ?? 0) == 0
+    }
+    return owned.count == 1 && owned[0][kCGWindowIsOnscreen as String] as? Bool == true
+      && uniqueGeometry(target, in: owned)
+  }
+
   /// Raise exactly one window, then verify the observed foreground. Cancellation
   /// or a change of ownership never authorizes a second activation attempt.
-  @MainActor static func raise(_ target: Surface, valid: () -> Bool) async throws {
+  enum Stage: String {
+    case received, resolved, axLookup, raising, activating, foreground, selected
+  }
+
+  @MainActor static func raise(
+    _ target: Surface, stage: (Stage) -> Void = { _ in }, valid: () -> Bool
+  ) async throws {
     func check() throws {
       try Task.checkCancellation()
-      guard valid(), DesktopAccess.canControl(target.app), resolve(key(target)) == target else {
-        throw Failure("Window changed")
-      }
+      guard valid() else { throw Failure("Window changed") }
+      guard resolve(key(target)) == target else { throw WindowIssue.candidate }
     }
     try check()
-    guard let previous = Surface.front() else { throw Failure("Foreground unavailable") }
+    guard let previous = Surface.front() else { throw WindowIssue.origin }
     if previous == target { return }
+    stage(.axLookup)
     let window = await Task.detached(priority: .userInitiated) { axWindow(target) }.value
     try check()
-    guard let window, let owner = NSRunningApplication(processIdentifier: target.pid),
-      owner.bundleIdentifier == target.app, !owner.isTerminated,
-      let frame = bounds(window, pid: target.pid), matches(frame, target.bounds),
-      uniqueGeometry(target, in: rows()),
-      Surface.front() == previous, valid(), permitted, !Task.isCancelled
-    else { throw Failure("Window unavailable or ambiguous") }
-    guard AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else {
-      throw Failure("Window raise unconfirmed")
+    guard uniqueGeometry(target, in: rows()) else { throw WindowIssue.geometry }
+    guard let owner = NSRunningApplication(processIdentifier: target.pid),
+      owner.bundleIdentifier == target.app, !owner.isTerminated
+    else { throw WindowIssue.candidate }
+    if let window {
+      guard let frame = bounds(window, pid: target.pid), matches(frame, target.bounds),
+        uniqueGeometry(target, in: rows()), Surface.front() == previous, valid(), permitted,
+        !Task.isCancelled
+      else { throw WindowIssue.accessibility }
+      stage(.raising)
+      guard AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else {
+        throw WindowIssue.raise
+      }
+      try check()
+      if Surface.front() == target { return }
+    } else {
+      // This path is reachable only before attempting AXRaise. No action or
+      // focus grant follows from activation itself. Capture still rebinds.
+      guard owner.activationPolicy == .regular, !owner.isHidden,
+        let all = CGWindowListCopyWindowInfo(
+          [.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [Message],
+        soleWindow(target, previous: previous.pid, in: all), resolve(key(target)) == target
+      else { throw WindowIssue.accessibility }
     }
-    try check()
-    if Surface.front() == target { return }
     if previous.pid != target.pid {
-      guard Surface.front() == previous, valid(), permitted, !Task.isCancelled,
-        owner.activate(options: [])
-      else { throw Failure("Window activation unconfirmed") }
+      guard Surface.front() == previous, valid(), permitted, !Task.isCancelled else {
+        throw WindowIssue.activation
+      }
+      stage(.activating)
+      guard owner.activate(options: []) else { throw WindowIssue.activation }
     }
     let deadline = ProcessInfo.processInfo.systemUptime + 0.65
     while ProcessInfo.processInfo.systemUptime < deadline {
@@ -200,6 +328,6 @@ enum WindowDirectory {
       if front == target { return }
       guard front == previous else { break }
     }
-    throw Failure("Requested window did not reach the foreground")
+    throw WindowIssue.foreground
   }
 }

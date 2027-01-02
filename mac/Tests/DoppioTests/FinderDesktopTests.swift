@@ -37,6 +37,61 @@ final class FinderDesktopTests: XCTestCase {
     XCTAssertNil(Surface.clearDesktop(app: finder, pid: 31, rows: [], companion: 31))
   }
 
+  func testWindowlessScopesKeepOtherWindowsAndDesktopPixelsPrivate() throws {
+    for (app, pid, rows) in [
+      (nil, nil, []), (finder, 21, [row(42)]), ("example.app", 32, []),
+      ("dev.doppio.companion", 31, [row(31)]),
+    ] as [(String?, pid_t?, [Message])] {
+      let scope = try XCTUnwrap(Surface.desktopScope(app: app, pid: pid, rows: rows, companion: 31))
+      XCTAssertTrue(scope.windowless && scope.isDesktop)
+      XCTAssertNil(scope.cocoa)
+      XCTAssertNil(scope.point(["x": 0.1, "y": 0.5]))
+      XCTAssertFalse(
+        DesktopShare.includes(
+          scope, bundle: finder, pid: 21, layer: DesktopShare.icons, frame: display,
+          display: display))
+      let frame = Snapshot(surface: scope, digest: Data(), time: 1, seq: 1, capturedAtNS: 60)
+        .message(epoch: 1, image: Data([42]))
+      XCTAssertEqual(frame["window"] as? String, "desktop-workspace")
+      XCTAssertEqual(frame["desktop_unavailable"] as? Bool, true)
+      XCTAssertEqual(frame["image"] as? String, "")
+      XCTAssertNil(frame["captured_at_ns"])
+      XCTAssertNil(frame["windows"])
+    }
+    for restricted in [
+      "com.apple.Passwords", "com.apple.systempreferences", "com.apple.SecurityAgent",
+    ] {
+      XCTAssertNil(Surface.desktopScope(app: restricted, pid: 42, rows: [], companion: 31))
+    }
+    XCTAssertNil(Surface.desktopScope(app: nil, pid: nil, rows: [row(24)], companion: 31))
+    XCTAssertNil(Surface.desktopScope(app: nil, pid: 42, rows: [], companion: 31))
+  }
+
+  @MainActor func testNoAppWindowSupportsExplicitMicrophoneAndRevokesOnChange() throws {
+    let scope = try XCTUnwrap(Surface.desktopScope(app: nil, pid: nil, rows: [], companion: 31))
+    let capture = NoDisplayCapture()
+    capture.front = scope
+    let audio = IsolatedAudio()
+    let model = Companion(
+      defaults: UserDefaults(suiteName: UUID().uuidString)!,
+      readDesktopAccess: { DesktopAccess(accessibility: true, screenRecording: true) },
+      capture: capture, activity: IsolatedActivity(), audio: audio)
+    defer { model.quit() }
+    model.receive(["event": "ready"])
+    XCTAssertFalse(model.mic || audio.recording)
+    model.toggleMic()
+    XCTAssertTrue(model.active && model.mic && audio.recording && capture.canSubmit())
+    XCTAssertTrue(try XCTUnwrap(capture.current).desktopUnavailable)
+    XCTAssertFalse(capture.acceptsAnnotation(window: scope.identity))
+    XCTAssertTrue(WindowDirectory.ownsLaunchSource(scope, pid: nil, app: nil, windows: [scope]))
+    XCTAssertFalse(WindowDirectory.ownsLaunchSource(scope, pid: 23, app: finder, windows: [scope]))
+    capture.front = desktop
+    XCTAssertFalse(capture.canSubmit())
+    XCTAssertThrowsError(try capture.expect(Chrome.bundle))
+    model.stop()
+    XCTAssertFalse(capture.ready || model.active || model.mic || audio.recording)
+  }
+
   func testOnlyDesktopLayerWindowsFromExpectedOwnersOnMainDisplayAreIncluded() {
     func includes(_ app: String, pid: pid_t = 21, layer: Int, frame: CGRect? = nil) -> Bool {
       DesktopShare.includes(

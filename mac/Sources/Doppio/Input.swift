@@ -2,7 +2,14 @@ import AppKit
 import Carbon
 
 enum Input {
-  static let tag: Int64 = 0x444f_5050_494f
+  // Only our own process and this launch can claim a synthetic input.
+  static let tag = Int64.random(in: 1...Int64.max)
+  static func isOwn(_ event: CGEvent?) -> Bool {
+    guard let event else { return false }
+    return event.getIntegerValueField(.eventSourceUserData) == tag
+      && event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid())
+  }
+
   static let keys: [String: CGKeyCode] = [
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
     "q": 12,
@@ -71,22 +78,23 @@ enum Input {
     return postedAtNS
   }
 
-  static func hitTest(_ point: CGPoint, _ target: Surface, requireWindow: Bool = false) -> Bool {
+  static func hitTest(_ point: CGPoint, _ target: Surface) -> Bool {
+    guard target.id != kCGNullWindowID, target.bounds.contains(point) else { return false }
+    let root = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(root, 0.05)
     var element: AXUIElement?
     let result = AXUIElementCopyElementAtPosition(
-      AXUIElementCreateSystemWide(), Float(point.x),
+      root, Float(point.x),
       Float(point.y), &element)
     var pid: pid_t = 0
     guard result == .success, let element, AXUIElementGetPid(element, &pid) == .success,
       pid == target.pid
     else { return false }
-    if requireWindow {
-      let app = AXUIElementCreateApplication(target.pid)
-      AXUIElementSetMessagingTimeout(app, 0.05)
-      AXUIElementSetMessagingTimeout(element, 0.05)
-      guard let owner = Accessibility.attribute(element, kAXWindowAttribute),
-        let focused = Accessibility.attribute(app, kAXFocusedWindowAttribute),
-        CFEqual(owner, focused)
+    AXUIElementSetMessagingTimeout(element, 0.05)
+    if let window = Accessibility.attribute(element, kAXWindowAttribute) {
+      guard CFGetTypeID(window) == AXUIElementGetTypeID(),
+        let bounds = BrowserFields.bounds(of: window as! AXUIElement),
+        WindowDirectory.matches(bounds, target.bounds)
       else { return false }
     }
     var subrole: CFTypeRef?
@@ -94,55 +102,13 @@ enum Input {
     return (subrole as? String) != "AXSecureTextField"
   }
 
-  static func pointer(_ data: Message, _ target: Surface) throws -> UInt64 {
-    guard let start = target.point(data), hitTest(start, target) else {
-      throw Failure("Obscured or protected point")
-    }
-    let button = data["button"] as? String
-    let right = button == "right"
-    let option = button == "option" || data["op"] as? String == "photo"
-    let mouse: CGMouseButton = right ? .right : .left
-    let end = (data["end"] as? Message).flatMap { target.point($0) } ?? start
-    guard end == start || hitTest(end, target) else { throw Failure("Drag target obscured") }
-    if let lines = data["lines"] as? Int {
-      let event = CGEvent(
-        scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
-        wheel1: Int32(lines), wheel2: 0, wheel3: 0)
-      // Scroll wheels are routed by the window server at the hit point.
-      // A PID-directed event can go to the key view without scrolling it.
-      guard let event, !target.isDesktop, !Task.isCancelled,
-        hitTest(start, target, requireWindow: true), !IsSecureEventInputEnabled(),
-        Surface.front() == target
-      else { throw Failure("Scroll target changed") }
-      event.location = start
-      event.flags = []
-      event.setIntegerValueField(.eventSourceUserData, value: tag)
-      event.post(tap: .cgSessionEventTap)
-      return HostClock.nowNS
-    }
-    func click(_ count: Int) throws -> UInt64 {
-      func mouseEvent(_ kind: CGEventType, _ p: CGPoint) throws -> UInt64 {
-        let e = CGEvent(
-          mouseEventSource: nil, mouseType: kind, mouseCursorPosition: p, mouseButton: mouse)
-        e?.flags = option ? .maskAlternate : []
-        e?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
-        return try post(e, target)
-      }
-      _ = try mouseEvent(right ? .rightMouseDown : .leftMouseDown, start)
-      if end != start {
-        do { _ = try mouseEvent(.leftMouseDragged, end) } catch {
-          _ = try? mouseEvent(.leftMouseUp, start)
-          throw error
-        }
-      }
-      return try mouseEvent(right ? .rightMouseUp : .leftMouseUp, end)
-    }
-    let first = try click(1)
-    return button == "double" ? try click(2) : first
-  }
 }
 
 struct Failure: Error {
   let message: String
-  init(_ message: String) { self.message = message }
+  let foregroundCause: ForegroundCause?
+  init(_ message: String, foregroundCause: ForegroundCause? = nil) {
+    self.message = message
+    self.foregroundCause = foregroundCause
+  }
 }

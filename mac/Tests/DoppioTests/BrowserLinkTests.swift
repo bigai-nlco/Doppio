@@ -58,8 +58,9 @@ final class BrowserLinkTests: XCTestCase {
     let link = try XCTUnwrap(identity())
     XCTAssertTrue(link.accepts(["op": "press", "id": link.id], point: point, on: surface))
     var events: [CGEvent] = []
-    _ = try BrowserButton.deliver(
-      BrowserButton.makeEvents(at: point), permitted: { self.heading.contains(point) },
+    _ = try AgentPointer.deliver(
+      AgentPointer.events(for: .click, at: point, on: surface),
+      permitted: { self.heading.contains(point) },
       post: { events.append($0) })
     XCTAssertEqual(events.map(\.type), [.mouseMoved, .leftMouseDown, .leftMouseUp])
     XCTAssertTrue(events.allSatisfy { $0.location == point && $0.flags.isEmpty })

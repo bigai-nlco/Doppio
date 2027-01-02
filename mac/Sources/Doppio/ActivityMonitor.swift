@@ -17,7 +17,7 @@ import AppKit
     guard !available else { return }
     let events: NSEvent.EventTypeMask = [
       .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
-      .scrollWheel, .mouseMoved, .leftMouseDragged,
+      .scrollWheel, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
     ]
     global = NSEvent.addGlobalMonitorForEvents(matching: events) { input($0, false) }
     if local == nil {

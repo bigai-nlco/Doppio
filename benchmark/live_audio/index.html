@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Doppio Live · 远端麦克风</title>
+<link rel="stylesheet" href="/session.css">
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #fffcf2; color: #232238; font: 15px/1.6 system-ui, sans-serif;
+         display: grid; place-items: center; min-height: 100svh; padding: 20px }
+  main { width: min(100%, 368px); text-align: center }
+  svg { width: 88px; display: block; margin: auto; fill: #4346eb }
+  h1 { font-size: 32px; line-height: 1.2; letter-spacing: -1.4px; margin: 4px 0 12px }
+  p { color: #606073; margin: 0 0 26px }
+  input, button { width: 100%; font: inherit; border-radius: 14px; padding: 14px }
+  input { background: white; border: 1px solid #d6d5de; font-size: 24px; letter-spacing: .3em;
+          text-align: center; font-variant-numeric: tabular-nums; padding-left: calc(14px + .3em) }
+  input::placeholder { font-size: 16px; letter-spacing: .06em; color: #79798a }
+  button { cursor: pointer; background: #4346eb; color: white; border: none; font-weight: 600;
+           margin-top: 14px; font-size: 16px }
+  button:hover { filter: brightness(.94) }
+  button.stop { background: #b53140 }
+  :focus-visible { outline: 3px solid #8889f4; outline-offset: 3px }
+  output { display: block; margin: 14px 0; min-height: 1.6em; color: #4346eb }
+  output.error { color: #b53140 }
+  label { display: grid; align-items: center; grid-template-columns: 5em 1fr; text-align: left }
+  label + label { margin-top: 14px }
+  progress { width: 100%; accent-color: #4346eb }
+  small { color: #656471; font-size: 13px; display: block }
+</style>
+<main id="connection">
+  <svg viewBox="0 0 100 100" aria-hidden="true">
+    <path d="M50 26C44 26 40 14 28 14C12 14 5 39 5 58C5 79 22 86 50 86S95 79 95 58C95 39 88 14 72 14C60 14 56 26 50 26Z"/>
+    <path d="M37 50v6m26-6v6" stroke="#fffcf2" stroke-width="10" stroke-linecap="round"/>
+    <path d="M45 62q5 6 10 0" fill="none" stroke="#fffcf2" stroke-width="3.5" stroke-linecap="round"/>
+  </svg>
+  <h1>Doppio Live</h1>
+  <p>在目标 Mac 上点击 Doppio Live 的麦克风，<br>输入屏幕上的 8 位配对码。</p>
+  <form>
+    <input aria-label="配对码" type="text" inputmode="numeric" pattern="[0-9]{8}" required
+           autocomplete="off" maxlength="8" placeholder="8 位配对码">
+    <div id="meters" hidden>
+      <label>麦克风<progress id="mic" max="1" value="0"></progress></label>
+      <label>Doppio<progress id="reply" max="1" value="0"></progress></label>
+    </div>
+    <button>连接并启用麦克风</button>
+    <output role="status"></output>
+  </form>
+  <small>语音会发送给配置的模型，可操作目标 Mac。<br>配对后会显示 Session Log，包含本轮语音原文、共享窗口画面和操作参数，断开后清空。请在私密环境中使用，并确保在场人员同意。</small>
+</main>
+<section id="session" hidden aria-label="Session Log">
+  <header>
+    <div>
+      <div id="log-state" role="status">正在连接日志…</div>
+      <h2>Session Log</h2>
+      <div id="counts"></div>
+    </div>
+    <div class="tools">
+      <button type="button" id="issues" aria-pressed="false">只看异常</button>
+      <button type="button" id="collapse">收起全部</button>
+    </div>
+  </header>
+  <div id="hint">等待第一句语音。识别、模型调用和执行回执将在这里实时更新。</div>
+  <div id="turns"></div>
+  <footer>仅当前配对可见 · 断开后清空 · 画面按步骤取样，最多保留最近 24 张</footer>
+</section>
+<script type="module" src="/audio.js"></script>
+</html>

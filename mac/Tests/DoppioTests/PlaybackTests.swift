@@ -11,6 +11,38 @@ final class PlaybackTests: XCTestCase {
     return integers.withUnsafeBytes { Data($0) }
   }
 
+  func testOfflineRenderPausesAtTheNextSampleAndDropsOnlyOnDiscard() throws {
+    let engine = AVAudioEngine()
+    let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+    try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 256)
+    let output = try SpeechOutput(engine: engine, dedicated: false, meter: nil)
+    try engine.start()
+    defer {
+      output.stop()
+      engine.stop()
+    }
+    let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256))
+    func render() throws -> [Int] {
+      let status = try engine.renderOffline(128, to: buffer)
+      XCTAssertEqual(status, .success)
+      let pcm = try XCTUnwrap(buffer.floatChannelData)
+      return (0..<Int(buffer.frameLength)).map { Int((pcm[0][$0] * 32768).rounded()) }
+    }
+    let samples = (1...512).map { Int16($0).littleEndian }
+    output.playback("pause")
+    XCTAssertTrue(output.play(samples.withUnsafeBytes { Data($0) }))
+    XCTAssertTrue(try render().allSatisfy { $0 == 0 })
+    output.playback("resume")
+    XCTAssertTrue(try render() == Array(1...128))
+    output.playback("pause")
+    XCTAssertTrue(try render().allSatisfy { $0 == 0 })
+    output.playback("resume")
+    XCTAssertTrue(try render() == Array(129...256))
+    output.playback("discard")
+    output.playback("resume")
+    XCTAssertTrue(try render().allSatisfy { $0 == 0 })
+  }
+
   func testHeadsetRequiresSettledInputProfile() {
     var startup = HeadsetStartup()
     XCTAssertFalse(startup.input(rate: 48000, channels: 2, at: 0))

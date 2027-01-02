@@ -1,0 +1,109 @@
+[hidden] { display: none !important }
+body.paired {
+  --blue: #4346db; --line: #e2e3ec; --ink: #23243b; --dim: #666980;
+  --warn: #98540b; --bad: #b12138; --ok: #007054;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  display: block; min-height: 100vh; padding: 0; color: var(--ink); background: #f5f6fb;
+}
+.paired #connection {
+  width: 100%; background: #fff; border-bottom: 1px solid var(--line); position: sticky;
+  top: 0; z-index: 3; padding: 12px max(20px, (100% - 1080px)/2);
+  display: flex; gap: 12px; align-items: center; text-align: left;
+}
+.paired #connection svg { width: 40px; margin: 0 }
+.paired h1 { font-size: 21px; margin: 0; letter-spacing: -.7px }
+.paired #connection p, .paired #connection small { display: none }
+.paired form, .paired #meters, #session header, .tools, .headline, .stats, .event, .call-head {
+  display: flex; align-items: center; gap: 12px;
+}
+.paired form { flex: 1; justify-content: flex-end }
+.paired #meters { order: 2; gap: 20px }
+.paired label { font-size: 12px; color: var(--dim); display: block; margin: 0 }
+.paired progress { display: block; width: 96px; height: 9px; accent-color: #178364 }
+.paired #reply { accent-color: var(--blue) }
+.paired output { margin: 0 auto 0 5px; font-size: 12px; color: var(--dim) }
+.paired button {
+  order: 3; font-size: 13px; line-height: 1.5; width: auto; margin: 0; padding: 8px 14px;
+  border-radius: 10px; background: white; border: 1px solid #d7d9e6; color: var(--ink);
+}
+.paired button.stop { background: #fff1f2; color: var(--bad); border-color: #f4cdd1 }
+.paired button[aria-pressed=true] { background: var(--blue); border-color: var(--blue); color: white }
+#session { width: min(calc(100% - 40px), 1080px); margin: 30px auto 0; padding-bottom: 44px }
+#session header { justify-content: space-between; margin-bottom: 22px; flex-wrap: wrap }
+#log-state, #counts, #session footer { font-size: 13px; color: var(--dim) }
+#log-state::before { content: ""; background: currentColor; display: inline-block; width: 7px;
+  height: 7px; border-radius: 50%; margin-right: 8px; vertical-align: 1px }
+#session h2 { font-size: 32px; letter-spacing: -1.2px; line-height: 1.25; margin: 5px 0 8px }
+#session footer, #hint { text-align: center; margin-top: 22px }
+#hint { padding: 60px 15px; border-radius: 16px; color: var(--dim); border: 1px dashed #cbd0e0 }
+.turn {
+  background: white; border: 1px solid var(--line); border-radius: 17px; margin-bottom: 14px;
+  box-shadow: 0 2px 6px #23223804; scroll-margin-top: 96px;
+}
+.turn[open] { box-shadow: 0 4px 18px #1c234806 }
+.turn > summary { padding: 19px 24px 17px; display: block; cursor: pointer }
+.turn > summary::-webkit-details-marker { display: none }
+.headline { flex-wrap: wrap; gap: 7px 14px; margin-bottom: 9px }
+.headline::after { content:"⌄"; color: var(--dim); font: 20px/1 system-ui }
+.turn[open] .headline::after { transform: rotate(180deg) }
+.clock, .stat, .time, .duration, .phase, .ref { font: 12px/1.45 var(--mono); font-variant-numeric: tabular-nums }
+.clock, .time, .duration { color: var(--dim) }
+.ref { color: var(--blue); font-weight: bold }
+.status, .tag { font-weight: 600; font-size: 12px; padding: 3px 8px; border-radius: 7px;
+  background: #f0f1f6; color: var(--dim) }
+.status { margin-left: auto }
+#session .ok { color: var(--ok) }
+#session .bad { color: var(--bad) }
+#session .warn { color: var(--warn) }
+#session .live { color: var(--blue) }
+:is(.status, .tag).ok { background: #e4f7ed }
+:is(.status, .tag).bad { background: #ffebee }
+:is(.status, .tag).warn { background: #fff2d6 }
+:is(.status, .tag).live { background: #eeefff }
+.transcript { font-size: 18px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap }
+.problem:not(:empty) { margin-top: 6px; font: 13px/1.6 var(--mono); overflow-wrap: anywhere }
+.stats { margin-top: 12px; gap: 6px 18px; flex-wrap: wrap; color: var(--dim) }
+.stat b { color: var(--ink) }
+.timeline { border-top: 1px solid var(--line); padding: 10px 24px 16px }
+.event { align-items: flex-start; gap: 14px; padding: 7px 0; position: relative }
+.time { flex: 0 0 72px; text-align: right; padding-top: 3px }
+.event::before { content: ""; position: absolute; width: 1px; left: 89px; inset-block: 0; background: var(--line) }
+.event:first-child::before { top: 18px }
+.event:last-child::before { bottom: calc(100% - 18px) }
+.dot { margin-top: 8px; flex: 0 0 7px; height: 7px; border-radius: 50%;
+  background: currentColor; color: #989bab; outline: 3px solid #fff; z-index: 1 }
+.body { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14px }
+.call-head { gap: 5px 10px; flex-wrap: wrap }
+.duration { margin-left: auto }
+.phase { color: var(--dim) }
+.detail { white-space: pre-wrap; line-height: 1.6; margin: 4px 0 }
+.event details, .metrics { margin-top: 4px }
+.event details > summary, .metrics > summary { cursor: pointer; width: fit-content; font-size: 12px; color: var(--blue) }
+#session pre { font: 12px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  padding: 12px; border-radius: 10px; color: #31364d; background: #f5f6fa; max-height: 440px; overflow: auto }
+#session img { display: block; margin-top: 10px; max-width: 100%; max-height: 64vh; border-radius: 8px;
+  border: 1px solid var(--line); object-fit: contain; cursor: zoom-in }
+#session img.full { max-height: none; width: 100%; cursor: zoom-out }
+.metrics { border-top: 1px solid var(--line); padding: 10px 0 0; margin-top: 10px }
+.metrics pre { margin-bottom: 0 }
+@media (max-width: 810px) {
+  .paired #connection { flex-wrap: wrap; gap: 6px; padding: 8px 14px }
+  .paired #connection svg { width: 30px }
+  .paired form { flex-basis: 100%; justify-content: space-between; gap: 8px }
+  .paired progress { width: 20vw }
+  .paired output { position: absolute; top: 16px; right: 12px; max-width: 57vw;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  #session { width: calc(100% - 24px); margin-top: 22px }
+  .turn > summary { padding: 15px }
+  .timeline { padding: 8px 14px 14px }
+  .event { gap: 9px }
+  .time { font-size: 10px; flex-basis: 53px }
+  .event::before { left: 65px }
+  .headline { gap: 6px }
+  .ref, .clock { font-size: 11px }
+  .stats { gap: 5px 12px }
+  .stat { font-size: 11px }
+  .transcript { font-size: 16px }
+  #session h2 { font-size: 28px }
+  .tools { gap: 6px }
+}

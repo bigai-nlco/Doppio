@@ -6,13 +6,14 @@ from .core.ports import Voice
 from .domain.context import Frame
 from .providers.desktop import DesktopModels
 from .providers.gateway import Models
+from .services.live import SessionController as LiveController
 from .services.session import SessionController, describe
 from .speech import ConfiguredVoice
 
-__all__ = ["Frame", "Session", "NativeSession", "describe"]
+__all__ = ["Frame", "Session", "NativeSession", "LiveSession", "describe"]
 
 
-class Session(SessionController):
+class _GatewaySession:
     """Wire a live gateway and desktop message sink to the provider-independent controller."""
 
     def __init__(self, models: Models, output: Callable[[dict], None], *, voice: Voice | None = None):
@@ -41,8 +42,16 @@ class Session(SessionController):
         return self.scheduler.start(name, coro)
 
 
+class Session(_GatewaySession, SessionController):
+    """Single-plan controller for programmatic clients."""
+
+
+class LiveSession(_GatewaySession, LiveController):
+    """Foreground Mac workspace with duplex playback and verified continuations."""
+
+
 class NativeSession(Session):
-    """Signed Mac service. Standalone and guest clients retain their single-proposal port."""
+    """Native action-array interface for programmatic desktop clients."""
 
     def __init__(
         self, models: DesktopModels, output: Callable[[dict], None], *, voice: Voice | None = None

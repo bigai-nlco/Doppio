@@ -19,6 +19,8 @@ from .vision import review_point
 
 
 class Models:
+    responses_type = Responses
+
     def __init__(self, config: Config, metric: Metric = lambda name, ms: None):
         self.config = config
         self.metric = metric
@@ -40,7 +42,7 @@ class Models:
             lifetime.push_async_callback(self.detector.close)
             for role in SERVICES:
                 self.pool[role] = await lifetime.enter_async_context(connection())
-            self._reasoning = Responses(
+            self._reasoning = self.responses_type(
                 self.pool["reasoning"], cfg.reasoning, cfg.runtime.reasoning_timeout_s, self._record
             )
             self._decision = Choices(
@@ -66,6 +68,15 @@ class Models:
         self._request_index += 1
         self.metric("request_index", self._request_index)
         return await self._decision.ask(state, questions, image, fmt)
+
+    async def inspect(self, state: dict, image: str, *, effort: str | None = None) -> str:
+        return await self._reasoning.inspect(state, image, effort=effort)
+
+    async def clarify(self, state: dict) -> str:
+        return await self._reasoning.clarify(state)
+
+    async def chat(self, state: dict, *, effort: str | None = None) -> str:
+        return await self._reasoning.chat(state, effort=effort)
 
     async def reason(
         self,
@@ -116,6 +127,7 @@ class Models:
         fmt: str = "jpg",
         *,
         reviewer: Decisions | None = None,
+        review=select,
     ) -> Action:
         candidate = plan.alternatives[0]
         observation = None
@@ -131,4 +143,4 @@ class Models:
                     image,
                     point,
                 )
-        return await select(reviewer or self, plan, state, image, fmt, observation=observation)
+        return await review(reviewer or self, plan, state, image, fmt, observation=observation)

@@ -5,10 +5,12 @@ import json
 import math
 from pathlib import Path
 
-from doppio.metrics import DECISION_SIGNALS, NAMES, REVIEW_TIMINGS
+from doppio.inference import ROLES
+from doppio.metrics import DECISION_SIGNALS, EXECUTION_SIGNALS, NAMES, REVIEW_TIMINGS
 
 TIMINGS = {
     *REVIEW_TIMINGS,
+    *(name for name in EXECUTION_SIGNALS if name.endswith("_ms")),
     "plan_ms",
     "selection_ms",
     "goal_intent_ms",
@@ -44,6 +46,7 @@ TIMINGS = {
 }
 SIGNALS = {
     *DECISION_SIGNALS,
+    *EXECUTION_SIGNALS,
     "turn_step_limit",
     "turn_step",
     "dispatch_attempt",
@@ -82,11 +85,26 @@ SIGNALS = {
     "interrupted_tts",
     "takeover",
     "intent_ignore",
+    "intent_chat",
+    "intent_command",
     "speech_empty",
     "intent_stop",
     "intent_cancel",
     "intent_clarify",
     "job_error",
+}
+
+TOTALS = {"settle_frames", "settle_images", "settle_changes"}
+OBSERVATIONS = {
+    "controls_count",
+    "controls_empty_fields",
+    "controls_insert_fields",
+    "controls_focused_fields",
+    "window_candidate_count",
+    "window_spatial_matches",
+    "search_results",
+    "search_controls",
+    "click_browser",
 }
 
 
@@ -102,7 +120,7 @@ def summarize(records):
         epoch, turn = record.get("epoch"), record.get("turn")
         if (
             not isinstance(name, str)
-            or name not in NAMES
+            or (name not in NAMES and name != "turn_models")
             or any(type(n) is not int or not 0 <= n < 2**63 for n in (epoch, turn))
             or type(value) not in (int, float)
             or not 0 <= value <= 3_600_000
@@ -113,11 +131,43 @@ def summarize(records):
             quiet = None
         if name == "session_start":
             session += 1
+        if name == "turn_models":
+            if record.get("committed") is not True:
+                continue
+            row = turns.setdefault(
+                (session, epoch, turn), {"session": session, "epoch": epoch, "turn": turn}
+            )
+            for key, suffix in (("counts", "calls"), ("total_ms", "total_ms")):
+                values = record.get(key)
+                if isinstance(values, dict):
+                    for role in ROLES:
+                        n = values.get(role)
+                        if type(n) in (float, int) and 0 <= n <= 86_400_000 and math.isfinite(n):
+                            row[f"{role}_{suffix}"] = round(n, 2)
+            execution = record.get("execution")
+            if isinstance(execution, dict):
+                for field in (
+                    "sent",
+                    "accepted",
+                    "timestamped",
+                    "refused",
+                    "unanswered",
+                    "fields_verified",
+                    "folders_verified",
+                    "window_searches_verified",
+                    "launches_verified",
+                    "blocked",
+                    "unverified_effects",
+                ):
+                    count = execution.get(field)
+                    if type(count) is int and 0 <= count <= 1_000_000:
+                        row["execution_" + field] = count
+            continue
         if name == "turn_commit_ms":
             quiet = (epoch, turn, round(value, 2))
             continue
         if name not in TIMINGS | SIGNALS | {"speech_commit"} and not name.startswith(
-            ("proposal_", "receipt_")
+            ("proposal_", "receipt_", "window_", "input_", "delivery_", "recovery_")
         ):
             continue
         row = turns.setdefault(
@@ -128,7 +178,11 @@ def summarize(records):
             if quiet and quiet[:2] == (epoch, turn - 1):
                 row["turn_commit_ms"] = quiet[2]
             quiet = None
-        elif name in TIMINGS:
+        elif name in TOTALS:
+            row[name] = row.get(name, 0) + value
+        elif name in OBSERVATIONS:
+            row[name] = value
+        elif name in TIMINGS or name.endswith("_ms"):
             row.setdefault(name, round(value, 2))
             if name in REVIEW_TIMINGS or name == "review_ms":
                 count = name.removesuffix("_ms") + "_count"
@@ -140,11 +194,11 @@ def summarize(records):
 
 def read_metrics(path):
     with path.open("rb") as file:
-        if not path.is_file() or file.seek(0, 2) > 5_010_000:
+        if not path.is_file() or file.seek(0, 2) > 5_032_768:
             raise ValueError("Expected a single rotated numeric log")
         file.seek(0)
         for raw in file:
-            if len(raw) > 512:
+            if len(raw) > 32_768:
                 continue
             try:
                 yield json.loads(raw)

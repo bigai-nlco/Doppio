@@ -1,6 +1,18 @@
 # Session and wire protocol
 
-The [v3 schema](../protocol/doppio-protocol.v3.json) and [shared examples](../protocol/fixtures/messages.json) cover both directions. Version 3 adds unmodified Page Up and Page Down keys, timing events for first playback, first applied input and link arrival, and window and editor bindings. [Version 2](../protocol/doppio-protocol.v2.json) and [version 1](../protocol/doppio-protocol.v1.json) remain available for compatibility checks. Upgrade both peers together. After `make setup`, run `make test-protocol` on macOS to exchange synthetic records. See the [fixture guide](../protocol/README.md) for the Python checks, regeneration and CI compatibility rules.
+The [v4 schema](../protocol/doppio-protocol.v4.json) and [shared examples](../protocol/fixtures/messages.json) cover both directions. Version 4 adds reviewed file, application and tab operations, ordered playback controls, window identity, browser readback and typed input receipts. It retains the [v3](../protocol/doppio-protocol.v3.json) editor and window bindings, page keys and first-action timing. [Version 2](../protocol/doppio-protocol.v2.json) and [version 1](../protocol/doppio-protocol.v1.json) are retained for compatibility checks. Upgrade both peers together. After `make setup`, run `make test-protocol` on macOS to exchange synthetic records. See the [fixture guide](../protocol/README.md) for the Python checks, regeneration and CI compatibility rules.
+
+## Object effects and continued navigation
+
+All new control flags default to off. The Mac advertises them with continuous control. The controller keeps the requested effect separate from the proposed operation. A capability does not identify a target or grant consent.
+
+|Capability|Operations|Evidence|
+|---|---|---|
+|`file_control`|`file`, `save_image`|The host resolves literal components against Desktop or the foreground Finder directory. A recent named source can supply a reference for 120 seconds when the same file identity is still present. A replacement name and destination require new authority. No overwrite. Native image downloads require a reviewed same-origin HTTPS raster resource and byte verification.|
+|`tab_control`|`browser_tab`, `search_current`|An explicit same-tab query or refinement may reuse the selected document. The existing `search_window` path creates a fresh tab for independent searches. Closing and returning check native tab identity.|
+|`key_sequences`|`keys`|A bounded gesture contains 2–16 individual key events. Only the first key can be a Shift-letter shortcut. Enter and Escape can only end the gesture. The host rechecks focus and cancellation before each event. A new gesture requires another observation and review.|
+
+A scan may include `above` and `below`. Missing values mean unknown. Scroll proposals have bounded travel and require fresh evidence after dispatch. A heartbeat alone cannot prove progress. A streamed continuation can carry an intended gesture or semantic link, never reusable authority or a point from the previous document. Acknowledged effects remain in the turn history after a malformed tail. A missing or uncertain receipt cannot trigger a second delivery.
 
 ## Trust and lifetime
 
@@ -10,7 +22,7 @@ The parent launches exactly one service with inherited stdin and stdout. Each re
 |---|---|---|
 | Service → Mac | `ready`, `fatal` | Model IDs, destinations, missing roles and time budget, or a sanitized configuration failure |
 | Mac → Service | `control` | Strictly increasing epoch, start/pause/stop mode, sensor choices, app availability, pace and preferences |
-| Mac → Service | `frame` | Epoch, sequence, bundle, local window identity, JPEG base64 and optional `captured_at_ns`. `target` is an opaque key. `foreground` describes the selected surface. `windows` carries the first 16 eligible `{key,name,front}` entries with an optional opaque `reference` for local subject matching. Optional `additional_windows` continues the same ordered directory in the same frame. |
+| Mac → Service | `frame` | Epoch, sequence, bundle, local window identity, JPEG base64 and optional `captured_at_ns`. `target` is an opaque key. `foreground` describes the selected surface. `windows` carries up to 16 `{key,name,front}` entries with optional local-only `focused` (AX agreement) and `relations` (bounded direction labels). Further entries travel in `additional_windows`. The two arrays form one ordered directory. Missing relations cannot resolve spatial intent. |
 | Mac → Service | `view_changed` | Revoke the old binding, interrupt outstanding work and clear its annotations before streaming a user-selected view. |
 | Service → Mac | `frame_ack` | Releases one outstanding frame slot |
 | Service → Mac | `target_window` | Committed target key, presentation flag, source window, reviewed sequence, epoch, turn and a one-use receipt ID. [Window contract](windows.md) |
@@ -25,6 +37,8 @@ The parent launches exactly one service with inherited stdin and stdout. Each re
 | Service → Mac | `confirmation_onset`, `confirmation_text` | Signal new speech and its committed transcript for the same outstanding ID. Only the Mac can interpret the answer. |
 | Service → Mac | `utterance` | Committed nonempty ASR text on a new turn, sent locally after invalidation and before planning. It carries no authority. Exclude from logs. |
 | Service → Mac | `overlay`, `pcm` | Retained marks with optional `window` binding or 24 kHz PCM16 base64 for the active turn |
+| Service → Mac | `playback` | Ordered controls carry a stream and serial. Start, pause, resume, discard and aside manage audio. Task pause and resume gate desktop authority independently. |
+| Mac → Service | `playback_report` | Bound to epoch, turn, stream and serial. Reports pause, resume or drained and a sample position at 24 kHz. A stale report has no effect. |
 | Service → Mac | `pcm_end` | Successful synthesis reached EOF for this turn. The device may still have queued sound. Cancelled and failed producers do not send this event. |
 | Service → Mac | `action` | Random ID, epoch, turn, original window and sequence, one typed operation, optional `routine` eligibility or `approval` restriction |
 | Mac → Service | `receipt` | Same ID and current epoch, result, bounded readback and optional `posted_at_ns`. A timed foreground Chrome left click may carry `focus_verified`. Only the first matching receipt resolves the waiter. |
@@ -41,17 +55,13 @@ An empty `frame.image` can only reuse pixels and their original timestamp on the
 
 A task window changing visibility or geometry sends a new image with the previous opaque key in `rebound_from` and the committed turn in `binding_turn`. The fields travel together. The controller checks the preceding binding, turn, application and window directory. A normal `view_changed` still cancels work. A heartbeat cannot start a new binding.
 
-A native refusal can carry `result="Input refused"`, a fixed `reason` and a `delivery` value. Reasons are `repaint`, `held`, `obscured`, `foreground`, `background`, `target`, `permission`, `expired` and `interrupted`. The service rejects incomplete pairs and combinations with a success timestamp or focus verification. Only `none` permits recovery of a transient refusal. Both `started` and `unknown` end the input attempt. For a partially completed form, `started` may include `completed_fields` from 1 to 3. A missing receipt never establishes zero delivery. The legacy `View changed before dispatch` result qualifies for a [button recheck](backend.md#direct-and-general-control) only for a routine foreground press without a post timestamp. It cannot authorize another field edit.
+A native refusal can carry `result="Input refused"`, a fixed `reason` and a `delivery` value. Reasons are `repaint`, `held`, `obscured`, `foreground`, `background`, `target`, `permission`, `expired` and `interrupted`. The service rejects incomplete pairs and combinations with a success timestamp or focus verification. Only `none` permits recovery of a transient refusal. Both `started` and `unknown` end the input attempt. For a partially completed form, `started` may include `completed_fields` from 1 to 3. A missing receipt or a legacy generic view error never establishes zero delivery.
 
 A clear Finder desktop carries `desktop=true`, `window="finder-desktop"`, the Finder bundle ID and no window directory or target. `desktop_unavailable=true` has no image or capture time and revokes earlier pixel evidence. Neither desktop state accepts raw pointer or keyboard input.
 
-## SGLang-Omni speech transport
+The logical `desktop-workspace` has app `doppio.desktop`, both desktop flags set, and no pixels, timestamps, window candidates or control IDs. When the client advertises `desktop_folders`, a reviewed routine `create_folder(target="desktop", name)` accepts a single leaf or an empty string for the local default. A successful readback verifies directory type and owner. With the same capability, a separately reviewed `open_folder(target="desktop", selection, name)` can address a named leaf, the verified last creation or a unique visible directory. A named leaf must be in the request. Other selections require an empty name. The Mac rejects links, packages, replaced identities and ambiguity. It checks the focused Finder document before confirming navigation. When Finder explicitly returns no document URL, the Mac requires exactly one new Finder window, a unique foreground and AX focus match, the expected title, a standard non-minimized main window with a proxy icon and a second identity check. Existing same-title windows, changed identities, a conflicting document or another AX failure cannot use this fallback. The host wire carries one reviewed effect per message. Provider-side continuations never supply native handles or bypass the host gate.
 
-The provider adapter opens `/v1/realtime?intent=transcription` on the configured ASR base and sends `session.update` before any audio. The session requests server VAD, 300 ms of prefix audio, the configured silence threshold and partial decode interval, and an optional language hint. The client waits for `session.updated` confirming server VAD before emitting `listening`.
-
-The adapter appends base64 mono 16 kHz PCM16 in `input_audio_buffer.append` messages. The server's `input_audio_buffer.speech_started` event initiates the ordinary interruption policy. Each `transcription.segment` replaces the hypothesis for its segment ID. A revision can shorten or clear the speculative text. The service requires `input_audio_buffer.speech_stopped` and an immutable final on that segment before submission. Repeated finals cannot dispatch twice. A protocol error, timeout or disconnect ends recognition without replaying uncertain audio. The Mac pipe format stays the same.
-
-TTS uses `POST /audio/speech` with streaming raw 24 kHz PCM16. Cancellation closes the provider stream, discards buffered blocks and revokes the previous turn. See [speech configuration](models.md#sglang-omni) and [timing definitions](performance.md).
+Window candidates can carry `focus_evidence` alongside `focused`. A foreground refusal may supply `foreground_cause` to distinguish lost ownership, stale selection and conflicting or missing Accessibility evidence. These hints grant no authority.
 
 ## Answering an action question
 
@@ -69,11 +79,9 @@ A live scope decision distinguishes a single gesture from a requested outcome. F
 
 `controls.items` may carry `enabled` and `modal` flags. A modal scan excludes covered parent controls. Disabled controls cannot be selected. The optional `shortcut_scope` value (`timeline` or `drawing`) can nominate commands from a bounded list. The host checks the live workspace again before input. These hints confer no authority.
 
-An unfinished walk sends `controls` with `incomplete: true`, the observed `window` and `seq`, and empty `items`. It cannot carry a service, editor or shortcut hint. The service clears earlier bindings even on identical pixels. A heartbeat, a delayed scan or an unsequenced legacy record cannot restore them. Only a newer complete scan on the current surface can restore named actions. A normal empty scan omits `incomplete` and can clear the failure. The optional `incomplete` field was introduced in v2. Deploy the two peers together because older strict validators reject unknown keys.
+`search` accepts one bounded public query and uses Chrome if available. When the user specifies a Chrome window and the host advertises `window_search`, the controller narrows a reviewed search to `search_window` on the wire. The model cannot supply that verb. A result requires a verified query on the new document and a fresh post-submit capture on the original surface. An identical result image is acceptable with this proof. An empty heartbeat is insufficient. A partial refusal ends the attempt and can identify the last stage as `tab`, `address`, `readback` or `results`.
 
-An unfinished scan cannot establish label uniqueness, rule out a dialog or confirm a goal. The controller checks coverage again when a comparison returns. A fresh image alone does not resolve a known scan failure on the same surface. A new surface starts with no inherited bindings. The optional numeric `scan_incomplete` metric counts accepted invalidations.
-
-`search` accepts one bounded public query and uses Chrome if available. The Mac obtains `controls.service` from the same web area before and after a control scan. It distinguishes a registered service, a different web page (`other`) and an unidentified scope (absent). `controls.editor` reports whether the registered page has a recognized editor route. The URL and draft ID stay on the Mac.
+The Mac obtains `controls.service` from the same web area before and after a control scan. It distinguishes a registered service, a different web page (`other`) and an unidentified scope (absent). `controls.editor` reports whether the registered page has a recognized editor route. The URL and draft ID stay on the Mac.
 
 When a caret repaints the editor during a short scan, the host can report the editor route with an empty `items` array. This can verify a freshly observed transition after a click. It carries no field IDs. Pending edits still wait within their observation budget for usable controls. To resolve an edit, the Mac checks the focused field first, then nearby fields, then a bounded document scan. Each path requires the exact requested ID, role, document and hit target. A missing match never authorizes typing into the current focus by default.
 
@@ -202,12 +210,15 @@ The Mac waits silently for an actual reply or desktop action. It never schedules
 
 ## Screen evidence after input
 
+The optional `control.pointer_hover` flag defaults to false and requires continuous control. A typed or spoken request can propose one reviewed routine `hover(x,y)` on fresh foreground pixels. Coordinates use the same normalized window bounds as a click. Hover sends a mouse move only. The existing `move` action still means an arrow key.
+
 The Mac sends positive integer nanoseconds up to 2⁶³ − 1 from one monotonic host clock. `frame.captured_at_ns` comes from ScreenCaptureKit's display time, before JPEG encoding. A frame up to 32 ms early waits asynchronously for its display deadline. Missing, zero or implausible timestamps remain unknown. Duplicate images retain the first display time. A superseding sample invalidates a pending wake-up. `receipt.posted_at_ns` records the final native input, including the last key-up of a text insertion or the second mouse-up of a double click. A launch records the time just after its request. Permission grants, denied operations and adapter readbacks omit this field. Python keeps its own deadlines and never compares its clock to the Mac's.
 
 After the matching successful receipt, the controller checks the latest image and the sequence and time of its last distinct change. The image must follow proposal submission in sequence and its capture time must be strictly greater than the input time. A changed image that arrived before the receipt can qualify immediately after the configured pace. A delayed pre-input image, equal timestamp, missing capture time for a timed input, or heartbeat cannot establish a reaction. With an older client that omits the post time, a distinct image must arrive after the receipt callback. That compatibility rule cannot detect every delayed capture. Upgrade both processes together.
 
 | Operation | Evidence and deadline |
 |---|---|
+| Hover | Require a successful timed receipt. A final hover can finish without changed pixels. A follow-up step requires a changed view captured after the hover. |
 | Ordinary input with another step, delegated moves and hits | Keep the chosen pace or movement interval. Allow up to 1.5 seconds more for changed pixels on the same app and window. |
 | One timed manual arrow | Observe for up to 650 ms. Record `manual_changed`, `manual_unchanged` or `manual_unconfirmed` for a verified pixel change, identical view or change without qualifying timing. A stalled stream revokes the binding. Never repeat the key. |
 | Single document movement | A scroll uses signed lines. A viewport page uses `key` with `pageup` or `pagedown` and no modifiers. Only observed motion on the same foreground surface can supply the next movement reference. |
@@ -218,6 +229,8 @@ After the matching successful receipt, the controller checks the latest image an
 
 Takeover, cancellation and view revocation invalidate a wait. A timeout stops the operation without replaying it. During native continuous control the service reports an inconclusive outcome without asking the user to verify the operation. The conversation flags the attempted action as unconfirmed. An unrelated animation can still change pixels. Check the requested outcome independently. Numeric `settle_ms` includes pacing and waiting. `settle_timeout` counts exhausted response budgets. The additional signals `settle_no_frames`, `settle_unchanged` and `settle_wrong_view` distinguish a stalled stream, unchanged pixels and missing qualifying evidence. For nested views `editor_verified_ms` starts after the click receipt and includes the screen-change wait. `editor_unconfirmed` records an expired or ineffective attempt.
 
+A click with an unchanged view and no verified focus is a technical stop. No text follows it and no pending clarification invites the user to restate the task.
+
 ## State transitions
 
 - The host sends the initial `start` automatically when setup, the service and an eligible window are ready. Each start begins a new epoch, clears prior media and starts only requested sensors. Keyboard sessions have no microphone dependency. A typed command waits for a permitted frame. Pausing or hiding the bar cancels pending startup. A new typed request or microphone click can resume a paused session.
@@ -225,7 +238,7 @@ Takeover, cancellation and view revocation invalidate a wait. A timeout stops th
 - Pause drops media, work, leases, marks and playback. Only the context expiry timer continues. Each start sets a monotonic deadline using `runtime.session_minutes` (30 by default). A start before the deadline preserves the conversation and replaces the timer. The service checks the deadline again on start so a delayed callback cannot carry expired context into a new request.
 - At the deadline the service clears task context. It disarms an active session and emits `pause`, or expires an already paused conversation silently. The Mac also enforces the active session deadline and sends `stop` if its timer fires first.
 - Task cancel keeps the session and clears current task state. Double Escape and the Dock stop command end the session and clear model memory. Draft text in the bar remains editable. A physical stop never waits for a network response.
-- Outside a [pending action question](#answering-an-action-question), a typed correction invalidates prior work and TTS. With the default [selective interruption](turns.md#selective-interruption) setting, eligible work can stay on the same turn during speech. The service withholds new `action`, `target_window` and `pcm` events while deciding. Only a confirmed interruption or revocation invalidates that held turn. Voice onset and the final committed instruction can each advance the turn counter. The next plan may consult the interrupted request but must recheck unknown effects. An interrupted job never resumes itself. A provisional transcript can warm both the interruption and intent decisions. Only the committed instruction can trigger a new action. Resumed speech discards the prior prediction. Typed input supersedes any unfinished utterance. Rapid overlapping finals can supersede an unfinished maneuver, so ordered speech under load remains a release test.
+- Outside a [pending action question](#answering-an-action-question), speech onset pauses playback only. It does not advance the execution turn. An empty final or background speech automatically releases its own hold. A task remains paused until a resume decision. Side answers keep the writer and window binding. A confirmed correction or replacement advances the turn and requires fresh evidence. A provisional transcript may warm the intent decision. Resumed speech discards that prediction. Typed corrections, takeover and local cancellation retain immediate priority.
 - With proactive mode enabled, the idle observer can request one silent guidance step for a changed image after a quiet interval. A foreground command preempts this work. The proactive source cannot dispatch desktop input.
 - A review expires after 30 seconds, the service receipt wait after 39 seconds. An original observation over 12 seconds old cannot open a review. A window change or a newer command invalidates outstanding work.
 - A routine named button, link, empty field or insertion can survive a repaint when fresh evidence confirms the target. An insertion references the original native snapshot for its caret and length. Other image-bound proposals can wait up to 800 ms for the reviewed image. A transient preflight refusal can trigger one new plan and review within the original 12-second observation budget. Consecutive identical text insertions in one turn remain blocked after dispatch.
@@ -242,3 +255,30 @@ The Mac reports `first_applied_ms` on the first successful native receipt and `f
 One active planning task, one ASR task, one intent prediction and one playback task can run concurrently per session. Realtime ASR upload and download are separate coroutines. For request-based ASR the turn segmenter processes 32 ms frames while transcription and turn scoring run concurrently. The recognition queue holds 120 blocks and the Mac bounds queued media writes. Audio overflow pauses and reports an error. The player caps scheduled audio at 12 seconds. The controller retains the latest frame, 20 committed input spans, 12 recent operation records, eight folded task summaries and up to 24 marks. The Mac stores recent digests, without a screen recording.
 
 A closed response stream or malformed action stops that step. Provider errors produce a local diagnostic. A stale decision cannot grant authority on another window. A receipt means dispatch or adapter readback as specified by the operation. App-level completion and external delivery require independent evidence. See [backend development](backend.md) for the job lifecycle and [safety](safety.md) for the native authority checks.
+
+
+## Observation and effect extensions
+
+The optional `control.window_placement` flag defaults to false. With continuous control and explicit review the controller can issue `{"op":"place_window","side":"left"}` or its right-side counterpart. Coordinates and extra fields are invalid. The successful receipt carries `Verified window placement.` only after AX size and position readback. A target selection is a separate operation and never constitutes placement.
+
+A failed `target_window` receipt may include a fixed stage code from [WindowIssue](../mac/Sources/Doppio/WindowDirectory.swift) in `info`. The adapter logs only allowlisted codes. Missing or unsupported codes map to a generic refusal. A diagnostic never grants a retry. Keep the receipt, first nonempty frame and first accepted controls scan separate.
+
+During a repaint a short nonmodal scan can contribute a document-bound named link. A later image retires the binding. Before reuse, check the same document, uninterrupted surface, link order and uniqueness, and perform the native hit test. A bad streamed tail after an acknowledged navigation prefix may be corrected from a new landing observation. The correction covers only outstanding work.
+
+A host can attach an opaque `document` binding and the scan's first capture sequence `scan_start` to a sequence-bound controls message. These are local evidence. Heartbeats do not refresh a scan. A new image retires the old binding. An obscured action with confirmed zero delivery needs a new scan that began after refusal. A typed link refusal uses only `link_document`, `link_identity`, `link_hit` or `link_unavailable` in the detail field.
+
+A control epoch may advertise `launchables`, a local array of application keys, display names and bundle identifiers. Only a unique user-named candidate can supplement the fixed destinations in model context. `open` accepts a key only. Optional `folder_transfer` and `window_close` require continuous control. The former also requires `desktop_folders`. An authorized `move_folder` carries two Desktop leaves. A `close_window` has no arguments and its outer window and sequence identify the foreground target. Both actions are single, silent, terminal proposals requiring routine review and native readback. Older hosts omit these capabilities.
+
+## Chrome readback
+
+A successful, timestamped receipt can carry one optional `browser_effect` value from
+`navigation`, `route`, `popup`, `focus`, `checked`, `expanded`, `selected`, `scroll`
+or `value`. Only the focus result carries `focus_verified=true`. Bind it to the
+pending action ID, operation and foreground Chrome surface. A refusal cannot
+carry this field. A posted key or unknown delivery proves no browser result.
+
+The effect belongs to one settlement and does not become a reusable observation.
+A new scan can complete on the same capture sequence. A heartbeat never
+changes the capture time of the pixels. The resulting page still needs its own evidence
+for reading content, planning another step or declaring the task complete.
+See the [Chrome host](../browser/README.md) and [acceptance runs](../benchmark/browser_use/README.md).

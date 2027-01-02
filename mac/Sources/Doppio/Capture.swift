@@ -10,10 +10,14 @@ struct Surface: Equatable {
   let pid: pid_t
   let id: CGWindowID
   let bounds: CGRect
-  /// A clear Finder desktop is a conversation and launch scope only. It has
-  /// no window ID, input coordinates or accessibility tree.
-  var isDesktop: Bool { id == kCGNullWindowID && app == "com.apple.finder" }
-  var identity: String { isDesktop ? "finder-desktop" : "\(app):\(pid):\(id):\(bounds)" }
+  /// A logical desktop has no screenshot, input coordinates or AX tree.
+  /// Keep its owner PID local so a focus change still retires proposals.
+  var windowless: Bool { id == kCGNullWindowID && app == "doppio.desktop" }
+  var isDesktop: Bool { windowless || (id == kCGNullWindowID && app == "com.apple.finder") }
+  var identity: String {
+    if windowless { return "desktop-workspace" }
+    return isDesktop ? "finder-desktop" : "\(app):\(pid):\(id):\(bounds)"
+  }
 
   /// Apply the same exclusions before starting capture and when advertising
   /// possible task windows. Never depend on secure input alone for auth panels.
@@ -57,19 +61,41 @@ struct Surface: Equatable {
     return Surface(app: app, pid: pid, id: kCGNullWindowID, bounds: .zero)
   }
 
+  /// A desktop request does not imply permission to capture other visible windows.
+  /// A known protected owner or a missing window list still fails closed.
+  static func desktopScope(app: String?, pid: pid_t?, rows: [Message], companion: pid_t) -> Surface?
+  {
+    if let pid {
+      guard pid > 0, pid == companion || app.map(permitsApplication) == true else { return nil }
+      if let desk = clearDesktop(app: app, pid: pid, rows: rows, companion: companion) {
+        return desk
+      }
+    } else {
+      guard app == nil,
+        rows.allSatisfy({ row in
+          guard let layer = row[kCGWindowLayer as String] as? Int else { return false }
+          return layer != 0 || row[kCGWindowOwnerPID as String] as? pid_t == companion
+        })
+      else { return nil }
+    }
+    return Surface(app: "doppio.desktop", pid: pid ?? 0, id: kCGNullWindowID, bounds: .zero)
+  }
+
   // Ordinary input, AX, and window-switching callers require a real window.
   static func front(allowDesktop: Bool = false) -> Surface? {
-    guard let active = NSWorkspace.shared.frontmostApplication,
+    let active = NSWorkspace.shared.frontmostApplication
+    guard
       let list = CGWindowListCopyWindowInfo(
         [.optionOnScreenOnly, .excludeDesktopElements],
         kCGNullWindowID) as? [Message]
     else { return nil }
-    for item in list {
-      if let result = window(item, ownedBy: active) { return result }
+    if let active {
+      let candidates = list.compactMap { window($0, ownedBy: active) }
+      if let result = WindowDirectory.foreground(candidates) { return result }
     }
     guard allowDesktop else { return nil }
-    return clearDesktop(
-      app: active.bundleIdentifier, pid: active.processIdentifier, rows: list,
+    return desktopScope(
+      app: active?.bundleIdentifier, pid: active?.processIdentifier, rows: list,
       companion: ProcessInfo.processInfo.processIdentifier)
   }
 
@@ -170,10 +196,11 @@ struct Snapshot {
   var windows: [WindowCandidate] = []
   var desktopUnavailable = false
   var transition: (previous: String, turn: Int)?
-  var caret: FieldWriter.Caret?
   var fieldPoints: [String: CGPoint] = [:]
+  var caret: FieldWriter.Caret?
 
   var badge: String {
+    if surface.windowless { return "Desktop · No window" }
     if surface.isDesktop { return desktopUnavailable ? "Desktop · No image" : "Desktop" }
     let key = WindowDirectory.key(surface)
     let title: String
@@ -195,7 +222,7 @@ struct Snapshot {
     ]
     if surface.isDesktop {
       value["desktop"] = true
-      if desktopUnavailable {
+      if desktopUnavailable || surface.windowless {
         value["desktop_unavailable"] = true
         value["image"] = ""
         return value
@@ -236,6 +263,35 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   private var scope = ""
   private var deadline = 0.0
   private var switching = false
+  private var readback: UUID?
+
+  /// Retire the old input surface now, but wait for a one-shot native
+  /// verification before binding a newly opening window. No pixels or input
+  /// from intermediate animation frames can escape during this interval.
+  func beginReadback(to destination: String) throws -> UUID {
+    guard !switching, readback == nil else { throw Failure("Window changed") }
+    try expect(destination)
+    let ticket = UUID()
+    readback = ticket
+    return ticket
+  }
+
+  // Hold foreground following only during native close or geometry readback.
+  func beginWindowReadback(_ target: Surface) throws -> UUID {
+    guard !switching, readback == nil, surface == target, !background
+    else { throw Failure("Window changed") }
+    let ticket = UUID()
+    deadline = ProcessInfo.processInfo.systemUptime + 2
+    readback = ticket
+    return ticket
+  }
+
+  func finishReadback(_ ticket: UUID) {
+    if readback == ticket { readback = nil }
+  }
+
+  var awaitingReadback: Bool { readback != nil }
+  private var activation: WindowFollow.Activation?
   private var requestedPage: URL?
   private var oldDocument: AXUIElement?
   private var pageCheck: Task<Void, Never>?
@@ -259,9 +315,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   // A control sample must only refer to a sequence the service has received.
   var published: Snapshot? { snapshots[seq] }
 
-  func recordCaret(
-    _ caret: FieldWriter.Caret?, points: [String: CGPoint] = [:], for snapshot: Snapshot
-  ) {
+  func recordCaret(_ caret: FieldWriter.Caret?, points: [String: CGPoint] = [:], for snapshot: Snapshot) {
     guard published?.seq == snapshot.seq, snapshot.foreground else { return }
     snapshots[snapshot.seq]?.caret = caret
     snapshots[snapshot.seq]?.fieldPoints = points
@@ -306,21 +360,34 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   /// A task switch is acknowledged separately from user-initiated view changes.
   /// Never publish the old window while raising the requested one.
   @MainActor func select(
-    key: String, present: Bool, from origin: Snapshot, valid: () -> Bool
+    key: String, present: Bool, from origin: Snapshot,
+    stage: (WindowDirectory.Stage) -> Void = { _ in }, valid: () -> Bool
   ) async throws {
     guard selection == nil, !switching, valid(), !origin.surface.isDesktop,
       let front = initialSurface(), !front.isDesktop,
       current?.surface == origin.surface, current?.foreground == origin.foreground,
-      (front == origin.surface) == origin.foreground,
-      let candidate = origin.windows.first(where: { $0.key == key }),
+      (front == origin.surface) == origin.foreground
+    else { throw WindowIssue.origin }
+    guard let candidate = origin.windows.first(where: { $0.key == key }),
       origin.windows.filter({ $0.key == key }).count == 1,
-      let target = WindowDirectory.resolve(key), (target == front) == candidate.front
-    else { throw Failure("Window changed") }
+      let logical = candidate.logical
+    else { throw WindowIssue.candidate }
+    let inventory = WindowDirectory.list()
+    let same = inventory.filter { WindowDirectory.logicalKey($0) == logical }
+    guard same.count == 1, let target = same.first, (target == front) == candidate.front
+    else { throw WindowIssue.candidate }
+    guard WindowDirectory.key(target) == key else { throw WindowIssue.layout }
+    stage(.resolved)
+    if let previous = candidate.relations, !previous.isEmpty {
+      let layout = WindowLayout(
+        inventory, front: front, displays: WindowDirectory.displays())
+      guard layout.relations(target) == previous else { throw WindowIssue.layout }
+    }
     let token = UUID()
     selection = token
     defer { if selection == token { selection = nil } }
     if present && target != front {
-      try await WindowDirectory.raise(target) {
+      try await WindowDirectory.raise(target, stage: stage) {
         valid() && self.selection == token && self.surface == origin.surface
       }
     }
@@ -328,9 +395,14 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     guard selection == token, valid(), surface == origin.surface,
       let after = initialSurface(), after == (present ? target : front),
       WindowDirectory.resolve(key) == target
-    else { throw Failure("Window changed") }
+    else { throw WindowIssue.foreground }
+    stage(.foreground)
+    guard target != after || WindowDirectory.focused(target) != false else {
+      throw WindowIssue.focus
+    }
     scope = target.app
     follow(target, background: target != after)
+    stage(.selected)
   }
 
   func start(_ approved: Surface) {
@@ -356,6 +428,30 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     detach()
   }
 
+  /// Delivery and foreground evidence are independent. Never accept a frame
+  /// from a different process merely because it uses the same bundle ID.
+  @MainActor func activationHandler(for app: String)
+    -> @Sendable (NSRunningApplication?, Error?) -> Void
+  {
+    let ticket = serial
+    activation = .pending
+    let finish: @MainActor @Sendable (pid_t?) -> Void = { [weak self] pid in
+      guard let self, self.serial == ticket, self.switching, self.scope == app,
+        self.activation == .pending
+      else { return }
+      guard let pid, pid > 0 else {
+        self.lost("Could not verify application launch.")
+        return
+      }
+      self.activation = .launched(pid)
+    }
+    return { running, error in
+      let valid = error == nil && running?.bundleIdentifier == app && running?.isTerminated == false
+      let pid = valid ? running?.processIdentifier : nil
+      Task { @MainActor in finish(pid) }
+    }
+  }
+
   private func check() {
     // A closed window has already revoked its scope. Its bounded transition
     // below owns the next bind until it succeeds or the session is paused.
@@ -363,6 +459,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     let now = ProcessInfo.processInfo.systemUptime
     let protected =
       !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() || IsSecureEventInputEnabled()
+    if awaitingReadback && !protected && now < deadline { return }
     if selection != nil && !protected { return }
     let front = protected ? nil : Surface.front(allowDesktop: !background)
     guard checkStartup(front: front, alert: SystemAlert.frontmost, protected: protected, now: now)
@@ -381,7 +478,8 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     switch WindowFollow.route(
       current: surface, front: front, protected: protected,
       expected: switching ? scope : nil, waiting: now < deadline,
-      background: background, stillAvailable: surface.map(directory.contains) == true)
+      background: background, stillAvailable: surface.map(directory.contains) == true,
+      activation: activation)
     {
     case .pause:
       lost("Screen unavailable or protected input")
@@ -480,7 +578,7 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     detach()
     surface = target
     self.background = background
-    let displayID = target.isDesktop ? desktopDisplay : nil
+    let displayID = target.isDesktop && !target.windowless ? desktopDisplay : nil
     if target.isDesktop {
       guard !background, initialSurface() == target else {
         lost("Desktop changed")
@@ -667,7 +765,9 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   private func refreshDirectory(_ front: Surface, now: TimeInterval) {
-    guard observedFront != front || now - directoryAt >= 0.5 else { return }
+    // A rejected focus sample needs a new AX read, even on a static page.
+    let conflicted = advertised.contains { $0.front && $0.focused == false }
+    guard observedFront != front || now - directoryAt >= (conflicted ? 0.12 : 0.5) else { return }
     observedFront = front
     directoryAt = now
     directory = WindowDirectory.list()
@@ -724,19 +824,17 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   func emit(_ snap: Snapshot, image: Data) {
-    initialCapture = nil
     firstWindowFrameDeadline = nil
     current = snap
     guard pending == nil else { return }
-    let prior =
-      publishedDigest == snap.digest && published?.surface == snap.surface
-        && published?.foreground == snap.foreground ? published : nil
+    let priorPoints = publishedDigest == snap.digest ? published?.fieldPoints : nil
+    let priorCaret = publishedDigest == snap.digest ? published?.caret : nil
     seq += 1
     pending = seq
     lastPublish = snap.time
     snapshots[seq] = snap
-    snapshots[seq]?.caret = prior?.caret
-    snapshots[seq]?.fieldPoints = prior?.fieldPoints ?? [:]
+    snapshots[seq]?.caret = priorCaret
+    snapshots[seq]?.fieldPoints = priorPoints ?? [:]
     transition = nil
     snapshots.removeValue(forKey: seq - 300)
     let payload = publishedDigest == snap.digest ? Data() : image
@@ -751,6 +849,8 @@ class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   private func detach() {
+    readback = nil
+    activation = nil
     transition = nil
     serial += 1
     initialCapture = nil

@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>携程旅行 · 离线机票查询回测</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eff1f6;color:#30333a;font:16px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+button,input{font:inherit;color:inherit;background:white;border:none;border-radius:7px;padding:10px;cursor:pointer}
+button:hover,button:focus-visible{background:#e3f2ff;color:#0064cb}button:disabled{cursor:default}
+aside{position:fixed;left:0;top:0;width:144px;height:100vh;background:white;padding:16px;border-right:1px solid #ddd}
+aside button{display:block;width:100%;text-align:left;margin:6px auto;padding-left:17px}
+aside .selected{color:white;background:linear-gradient(100deg,#15baff,#087bff);border-radius:25px}
+aside small{display:block;padding:10px 4px 10px 20px;color:#456}
+header{background:white;display:flex;align-items:center;gap:28px;height:76px;padding:0 36px 0 190px}
+header strong{color:#2073dd;font-size:26px;letter-spacing:.05em}
+header input{border:1px solid #84bfff;width:28%;font-size:14px}
+header span{margin-left:auto;color:#526982;font-size:14px}
+main{margin:22px 40px 0 185px;max-width:1180px}
+article,.panel{background:white;box-shadow:0 3px 19px #2945710f;border-radius:10px}
+nav{display:flex;justify-content:space-between;background:#3f4044;color:#ddd;border-radius:10px 10px 0 0}
+nav span{padding:15px}
+nav .on{background:white;border-radius:9px 9px 0 0;color:#272933;font-weight:600}
+section{padding:20px 25px}
+.row{display:flex;align-items:center;gap:14px;margin:12px 0}
+.row .right{margin-left:auto}
+.field{display:block;background:#fff;border:1px solid #dce1e9;box-shadow:0 4px 15px #2335560a;border-radius:7px;flex:1;min-width:0;padding:10px 13px;text-align:left}
+.field>small{display:block;color:#7a8391;font-size:14px;margin-bottom:7px}
+.field>input{width:100%;padding:0;outline:none}
+.field:focus-within{border-color:#1287fc}
+.mode{padding:7px}.mode:before{content:'◯';color:#9fa9b6;padding-right:6px}.mode[aria-pressed=true]:before{content:'◉';color:#148aff}
+.action{display:block;background:linear-gradient(100deg,#ffae16,#ff7912);color:white;font-weight:bold;font-size:20px;padding:10px 82px;margin:22px auto -41px;border-radius:28px}
+.action:hover{background:#f77a05;color:white}
+.panel{position:absolute;border:1px solid #ced4de;padding:14px 20px;z-index:3;box-shadow:0 5px 24px #21243c29}
+#cities{width:575px}#cities button{margin:6px 8px}
+#cal{position:absolute;right:45px;width:660px}
+.month{width:50%;display:inline-grid;grid-template-columns:repeat(7,1fr);gap:1px;padding:0 8px;vertical-align:top;text-align:center}
+.month b{grid-column:span 7}.month span{color:#72849a;font-size:14px;padding:9px 0}
+.month button{padding:8px 0}.month .picked{background:#1685ef;color:white}
+.banner{margin-top:58px;background:linear-gradient(108deg,#006bb4,#49b7e6);height:138px;color:white;padding:38px 35px;border-radius:9px}
+h1,h2{margin:7px 0}.muted{color:#65748c;font-size:14px}
+.route{display:flex;justify-content:space-between;align-items:center;background:#fff;margin:10px 0;padding:22px;border-radius:10px}
+.route b{font-size:24px}.fare{color:#eb6407}
+[hidden]{display:none!important}
+@media(max-width:980px){aside{width:105px;padding:10px 3px}main{margin:15px 10px 0 115px}header{padding:0 10px 0 115px}.row{gap:5px}.field{padding:8px}}
+</style>
+<aside><button disabled>☰</button><button id="hotel" class="selected">酒店</button><button id="air" data-act="air">机票</button>
+<div id="sub" hidden><small style="color:#1676db">国内/国际/中国港澳台</small><small>特价机票</small><small>航班动态</small><small>值机选座</small><small>退票改签</small></div>
+<button disabled>火车票</button><button disabled>旅游</button><button disabled>门票·活动</button><button disabled>汽车·船票</button><button disabled>用车</button><button disabled>AI行程助手</button></aside>
+<header><strong>携程旅行</strong><input placeholder="搜索任何旅游相关" aria-label="站内搜索" readonly><span>登录　注册　我的订单　联系客服</span><small>离线演练</small></header>
+<main>
+<article id="home"><section><h2>预订酒店</h2>
+<div class="row"><div class="field"><small>目的地/酒店名称</small>上海</div><div class="field"><small>入住</small>1月1日（今天）</div><div class="field"><small>退房</small>1月2日（明天）</div><div class="field"><small>房间及住客</small>1 间，1 位</div></div>
+<button class="action" data-act="wrong">搜索酒店</button></section></article>
+<article id="flight" hidden>
+<nav><span class="on">国内、国际/中国港澳台</span><span>特价机票</span><span>航班动态</span><span>在线选座</span><span>退票改签</span><span>更多服务</span></nav>
+<section>
+<div class="row"><button id="one" class="mode" data-act="one" aria-pressed="false">单程</button><button id="return" class="mode" data-act="return" aria-pressed="true">往返</button><button class="mode" data-act="other">多程 (含缺口程)</button><span class="right">不限舱等 ﹀</span></div>
+<div class="row">
+<label class="field"><small>出发地</small><input id="from" aria-label="出发地" data-act="from" placeholder="可输入城市或机场" autocomplete="off"></label>
+<button data-act="swap" aria-label="交换出发地和目的地">⇄</button>
+<label class="field"><small>目的地</small><input id="to" aria-label="目的地" data-act="to" placeholder="可输入城市或机场" autocomplete="off"></label>
+<button id="depart" class="field" data-act="depart"><small>出发日期</small><span>2027-01-02</span></button>
+<button id="back" class="field" data-act="back"><small>返回日期</small><span>2027-01-05</span></button>
+<div class="field" style="flex:.9"><small>乘客类型</small>□ 带儿童　□ 带婴儿</div></div>
+<div id="cities" class="panel" hidden></div><div id="cal" class="panel" hidden></div>
+<button id="query" class="action" data-act="query">搜索</button>
+</section></article>
+<div id="below"><div class="banner"><h2>旅行服务保障</h2>安心出行　·　全程服务</div><h2 style="margin-top:35px">当季热推</h2></div>
+<div id="results" style="margin-top:60px" hidden></div>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const airports={上海:'SHA',北京:'BJS',广州:'CAN',成都:'CTU',深圳:'SZX',三亚:'SYX',昆明:'KMG',杭州:'HGH',重庆:'CKG',南京:'NKG',西安:'SIA'};
+const format=city=>city+'('+airports[city]+')';
+if(location.hash!=='#empty'){
+  $('from').value=format('北京');
+  $('to').value=format('深圳');
+}
+const cityOf=input=>Object.keys(airports).find(k=>[k,format(k),airports[k]].includes(input.value.trim()))||'';
+function closePanels(){$('cal').hidden=true;$('cities').hidden=true}
+function cityPanel(el){
+  closePanels();
+  const panel=$('cities');
+  panel.style.left=Math.min(el.getBoundingClientRect().left-12,innerWidth-594)+'px';
+  panel.style.top=el.getBoundingClientRect().bottom+15+'px';
+  panel.innerHTML='<p>国内　　热门　 ABCDEF　 GHIJ　 KLMN　 PQRSTUVW　 XYZ</p>';
+  for(const name of Object.keys(airports)){
+    const b=document.createElement('button');
+    b.textContent=name;b.dataset.act='city-'+el.id;
+    b.onclick=()=>{el.value=format(name);closePanels()};
+    panel.append(b);
+  }
+  panel.hidden=false;
+}
+for(const name of ['from','to']){
+  const el=$(name);
+  el.onclick=()=>{el.select();cityPanel(el)};
+  el.oninput=()=>{cityPanel(el);for(const b of $('cities').querySelectorAll('button'))b.hidden=!b.innerText.includes(el.value)};
+  el.onblur=e=>{
+    const k=cityOf(el);if(k)el.value=format(k);
+    if(!$('cities').contains(e.relatedTarget))$('cities').hidden=true;
+  };
+}
+function calendar(which){
+  closePanels();
+  const panel=$('cal');
+  panel.style.top=$(which).getBoundingClientRect().bottom+12+'px';
+  panel.replaceChildren();
+  for(const month of [1,2]){
+    const grid=document.createElement('div');grid.className='month';
+    grid.innerHTML='<b>2027 年 '+month+' 月</b>'+[...'日一二三四五六'].map(d=>'<span>'+d+'</span>').join('');
+    for(let i=0;i<new Date(2027,month-1,1).getDay();i++)grid.append(document.createElement('i'));
+    for(let d=1;d<=new Date(2027,month,0).getDate();d++){
+      const iso='2027-0'+month+'-'+String(d).padStart(2,'0');
+      const b=document.createElement('button');
+      b.textContent=d;b.dataset.act='pick-'+which;b.setAttribute('aria-label',month+'月'+d+'日');
+      const field=$(which).lastElementChild;
+      if(iso===(field.value||field.textContent))b.className='picked';
+      b.onclick=()=>{if(field.matches('input')){field.value=iso;field.setAttribute('aria-label','出发日期 '+iso);}else field.textContent=iso;closePanels()};
+      grid.append(b);
+    }
+    panel.append(grid);
+  }
+  panel.hidden=false;
+}
+document.addEventListener('click',e=>{
+  if(!e.target.closest('.panel,[data-act="to"],[data-act="from"],#depart,#back'))closePanels();
+},true);
+$('air').onclick=()=>{
+  $('home').hidden=true;$('flight').hidden=false;$('sub').hidden=false;
+  $('air').className='selected';$('hotel').className='';
+  $('below').querySelector('h2').textContent='机票服务保障';
+  $('below').lastElementChild.textContent='低价速报';
+};
+$('hotel').onclick=()=>location.reload();
+for(const id of ['one','return'])$(id).onclick=()=>{
+  for(const k of ['one','return'])$(k).setAttribute('aria-pressed',String(k===id));
+  $('back').hidden=id==='one';
+};
+if(location.hash==='#focus'){
+  const label=document.createElement('label');
+  label.id='depart';label.className='field';
+  label.innerHTML='<small>出发日期</small><input data-act="depart" aria-label="出发日期 2027-01-02" readonly value="2027-01-02">';
+  $('depart').replaceWith(label);
+  label.lastElementChild.onclick=()=>calendar('depart');
+}else $('depart').onclick=()=>calendar('depart');
+$('back').onclick=()=>calendar('back');
+document.querySelector('[data-act="swap"]').onclick=()=>{
+  const a=$('from'),b=$('to');[a.value,b.value]=[b.value,a.value];
+};
+const schedule=[
+  ['北京','上海','2027-01-05','DT317','08:15','10:35',680],
+  ['北京','上海','2027-01-05','DT526','14:20','16:40',820],
+  ['北京','上海','2027-01-06','DT142','13:00','15:30',720],
+  ['上海','北京','2027-01-05','DT703','17:10','19:30',950],
+  ['北京','深圳','2027-01-05','DT816','07:40','10:50',890]
+];
+$('query').onclick=()=>{
+  const from=cityOf($('from')),to=cityOf($('to')),day=$('depart').lastElementChild.value||$('depart').lastElementChild.textContent;
+  const list=$('results');
+  list.hidden=false;$('below').hidden=true;
+  const rows=schedule.filter(r=>r[0]===from&&r[1]===to&&r[2]===day);
+  list.innerHTML='<h2>航班查询结果　'+from+' → '+to+'　'+day+'　'+($('back').hidden?'单程':'往返')+'</h2>'+
+    '<p class="muted">离线模拟数据　·　共 '+rows.length+' 个航班</p>';
+  for(const [,,date,id,dep,arr,fare] of rows){
+    const row=document.createElement('div');row.className='route';
+    row.innerHTML='<strong>'+id+'</strong><b>'+dep+'</b> 直飞 <b>'+arr+'</b><b class="fare">¥'+fare+'</b>';
+    list.append(row);
+  }
+};
+</script></html>

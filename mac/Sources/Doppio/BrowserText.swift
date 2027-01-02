@@ -124,7 +124,9 @@ struct BrowserText {
     return proof
   }
 
-  @MainActor func perform(_ data: Message, on target: Surface, valid: () -> Bool) throws -> UInt64 {
+  @MainActor func perform(
+    _ data: Message, on target: Surface, pointer: AgentPointer, valid: () -> Bool
+  ) async throws -> UInt64 {
     guard valid(), let current = Self.resolve(data, on: target),
       current.gesture == gesture, CFEqual(element, current.element),
       CFEqual(document, current.document),
@@ -136,7 +138,7 @@ struct BrowserText {
     else { throw Failure("Text selection changed before input") }
     switch gesture {
     case .select(let path):
-      return try BrowserCanvas.post(path, on: target, valid: valid) {
+      return try await pointer.drag(path, on: target, valid: valid) {
         field(at: $0, on: target) != nil
       }
     case .key(let name, let mods):

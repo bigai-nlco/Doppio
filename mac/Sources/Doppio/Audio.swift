@@ -298,7 +298,9 @@ class Audio {
   }
 
   func play(_ data: Data) -> Bool { device?.play(data) ?? false }
-  func setPlaybackHeld(_ held: Bool) { device?.setPlaybackHeld(held) }
+  func setPlaybackHeld(_ held: Bool) { device?.playback(held ? "pause" : "resume") }
+  var renderedSamples: Int { device?.renderedSamples ?? 0 }
+  func playback(_ phase: String, stream: Int, serial: Int) { device?.playback(phase) }
   func silence() { device?.silence() }
   func stop() {
     device?.stop()
@@ -313,12 +315,14 @@ private final class AudioDevice {
   private let engine = AVAudioEngine()
   var running: Bool { engine.isRunning && (output?.engine.isRunning ?? true) }
   var outputReady: Bool { output?.engine.isRunning == true }
+  var renderedSamples: Int { output?.renderedSamples ?? 0 }
   var playbackPending: Bool { !pending.isEmpty || (output?.queued ?? 0) > 0 }
   private let meter: PlaybackMeter?
   private var output: SpeechOutput?
   private var outputObserver: NSObjectProtocol?
   private var startup = HeadsetStartup()
   private var pending: [Data] = []
+  private var pendingControls: [(Int, String)] = []
   private var pendingSamples = 0
   private var observer: NSObjectProtocol?
   private let route: AudioRoute
@@ -346,7 +350,6 @@ private final class AudioDevice {
     let speaker = try SpeechOutput(engine: hardware, dedicated: dedicated, meter: meter)
     speaker.level = { [weak self] in self?.playbackLevel($0) }
     speaker.audibleBlock = { [weak self] in self?.audibleBlock() }
-    speaker.setHeld(held)
     output = speaker
     if dedicated {
       outputObserver = NotificationCenter.default.addObserver(
@@ -379,12 +382,17 @@ private final class AudioDevice {
       // Construct the engine here, never while the capture graph is still
       // negotiating a switch from stereo playback to the headset profile.
       try attachOutput(to: AVAudioEngine(), dedicated: true)
-      for block in pending {
+      for (index, block) in pending.enumerated() {
+        for control in pendingControls where control.0 == index { output?.playback(control.1) }
         guard output?.play(block) == true else {
           interrupted()
           return
         }
       }
+      for control in pendingControls where control.0 == pending.count {
+        output?.playback(control.1)
+      }
+      pendingControls.removeAll()
       pending.removeAll()
       pendingSamples = 0
     } catch {
@@ -497,15 +505,18 @@ private final class AudioDevice {
     return true
   }
 
-  private var held = false
-
-  func setPlaybackHeld(_ value: Bool) {
-    held = value
-    output?.setHeld(value)
+  func playback(_ phase: String) {
+    if let output {
+      output.playback(phase)
+    } else if pendingControls.count < 128 {
+      pendingControls.append((pending.count, phase))
+    } else {
+      interrupted()
+    }
   }
 
   func silence() {
-    held = false
+    pendingControls.removeAll()
     pending.removeAll()
     pendingSamples = 0
     output?.silence()

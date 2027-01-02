@@ -7,11 +7,11 @@ import sys
 from .adapters.doctor import doctor
 from .adapters.stdio import serve, write
 from .config import config_path, load
-from .providers.desktop import DesktopModels
 from .providers.gateway import Models
+from .providers.live import LiveModels
 
 
-async def main():
+async def main(*, desktop=serve):
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "command", choices=["serve", "doctor", "model-settings"], default="serve", nargs="?"
@@ -35,11 +35,11 @@ async def main():
         else:
             print(message, file=sys.stderr)
         return 2
-    provider = DesktopModels if args.command == "serve" else Models
+    provider = LiveModels if args.command == "serve" else Models
     async with provider(config) as models:
         if args.command == "doctor":
             return await doctor(models, args.live)
-        await serve(models)
+        await desktop(models)
     return 0
 
 

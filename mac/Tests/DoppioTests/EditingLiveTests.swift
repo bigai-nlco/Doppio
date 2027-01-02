@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import XCTest
 
 @testable import Doppio
@@ -71,6 +72,9 @@ final class EditingLiveTests: XCTestCase {
       }
       let result = incoming.removeFirst()
       if ["error", "fatal"].contains(result["event"] as? String ?? "") {
+        let code = SHA256.hash(data: Data((result["message"] as? String ?? "").utf8))
+          .prefix(5).map { String(format: "%02x", $0) }.joined()
+        print("Editor stopped with code \(code)")
         throw Failure("Live controller stopped. No step was retried.")
       }
       return result
@@ -117,7 +121,8 @@ final class EditingLiveTests: XCTestCase {
         try frame(caret: true)
       } else {
         guard event["event"] as? String == "question" else {
-          throw Failure("Missing clarification")
+          XCTFail("Missing clarification")
+          return
         }
       }
       guard field.string == before + (request.1 ?? "") else {
